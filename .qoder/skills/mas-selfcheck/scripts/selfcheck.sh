@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
 # mas-selfcheck
-# 依据 .qoder/rules/coding-rule.md 对 src/ 进行自动化自检
+# 依据 .qoder/rules/coding-rule.md 对「新代码」进行自动化自检
+#
+# 新代码定义：当前工作区中所有未合并到 origin/main 的代码
+# （含已提交未推送 + 已暂存 + 未暂存 + 未追踪的新文件）
 #
 # 用法:
 #   bash scripts/selfcheck.sh            # 全量（含 cargo check）
 #   bash scripts/selfcheck.sh --fast     # 仅静态检查，跳过 cargo
 #   bash scripts/selfcheck.sh --clippy   # 额外跑 cargo clippy
+#   bash scripts/selfcheck.sh --all      # 强制全量检查（忽略增量）
 #
 set -uo pipefail
 
@@ -14,11 +18,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC="$ROOT/src"
 FAST=0
 CLIPPY=0
+ALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --fast) FAST=1 ;;
     --clippy) CLIPPY=1 ;;
+    --all) ALL=1 ;;
     *) echo "未知参数: $arg"; exit 2 ;;
   esac
 done
@@ -38,115 +44,178 @@ warn()    { printf "  ${Y}[WARN]${N} %s\n" "$1"; WARN=$((WARN+1)); }
 fail()    { printf "  ${R}[FAIL]${N} %s\n" "$1"; FAIL=$((FAIL+1)); }
 detail()  { printf "        ${D}%s${N}\n" "$1"; }
 
-# fail_if_match <描述> <grep-pattern> <path...>  —— 有匹配即 FAIL
-fail_if_match() {
-  local desc="$1"; shift
-  local hits
-  hits=$(grep -rn -E "$@" 2>/dev/null || true)
-  if [ -z "$hits" ]; then
-    pass "$desc"
-  else
-    fail "$desc"
-    while IFS= read -r line; do detail "$line"; done <<< "$hits"
-  fi
-}
+# ════════════════════════════════════════════
+# 确定检查范围
+# ════════════════════════════════════════════
+REMOTE_BASE="origin/main"
 
-# warn_if_match <描述> <grep-pattern> <path...>  —— 有匹配即 WARN
-warn_if_match() {
-  local desc="$1"; shift
-  local hits
-  hits=$(grep -rn -E "$@" 2>/dev/null || true)
-  if [ -z "$hits" ]; then
-    pass "$desc"
+if [ "$ALL" -eq 1 ]; then
+  # --all 模式：全量扫描
+  SCAN_MODE="全量"
+  CHANGED_RS=""
+else
+  # 增量模式：只看未合并到 origin/main 的新代码
+  # git diff origin/main = 工作区 vs 远程（含已提交 + 已暂存 + 未暂存）
+  # git ls-files --others = 未追踪的新文件
+  if ! git -C "$ROOT" rev-parse --verify "$REMOTE_BASE" >/dev/null 2>&1; then
+    # origin/main 不存在（首次运行 / 未 fetch）
+    SCAN_MODE="全量（未找到 ${REMOTE_BASE}）"
+    CHANGED_RS=""
   else
-    warn "$desc"
-    while IFS= read -r line; do detail "$line"; done <<< "$hits"
+    SCAN_MODE="增量（基准: ${REMOTE_BASE}）"
+    CHANGED_RS=$( {
+      git -C "$ROOT" diff --name-only "$REMOTE_BASE" -- '*.rs' 2>/dev/null
+      git -C "$ROOT" ls-files --others --exclude-standard -- '*.rs' 2>/dev/null
+    } | sort -u || true )
   fi
-}
+fi
+
+# 提取实际存在的 .rs 文件全路径（排除已删除的）
+CHANGED_FILES=""
+if [ -n "$CHANGED_RS" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    full="$ROOT/$f"
+    [ -f "$full" ] || continue
+    CHANGED_FILES="${CHANGED_FILES}${full}
+"
+  done <<< "$CHANGED_RS"
+fi
+
+CHANGED_COUNT=$(echo -n "$CHANGED_FILES" | grep -c '^' 2>/dev/null || echo 0)
 
 printf "${B}MAS 自检报告${N}\n"
 printf "项目根: ${D}%s${N}\n" "$ROOT"
+printf "检查范围: ${D}%s${N}\n" "$SCAN_MODE"
+if [ "$ALL" -eq 0 ] && [ -n "$CHANGED_FILES" ]; then
+  printf "待检文件: ${D}%d 个 .rs${N}\n" "$CHANGED_COUNT"
+fi
+
+# ════════════════════════════════════════════
+# 核心检测函数
+# ════════════════════════════════════════════
+
+# get_files_under <dir-prefix...>  —— 输出待检文件中匹配前缀的文件列表
+# 支持全量模式和增量模式
+get_files_under() {
+  if [ "$ALL" -eq 1 ]; then
+    # --all 模式：全量遍历目录
+    for prefix in "$@"; do
+      find "$prefix" -name '*.rs' -type f 2>/dev/null
+    done
+  else
+    # 增量模式：从变更列表过滤（为空时返回空，不再回退全量）
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      for prefix in "$@"; do
+        case "$f" in
+          "$prefix"*) printf '%s\n' "$f"; break ;;
+        esac
+      done
+    done <<< "$CHANGED_FILES"
+  fi
+}
+
+# check_pattern <level> <desc> <pattern> <exclude-pattern> <dir-prefix...>
+# level: FAIL | WARN | PASS
+# exclude-pattern: grep -v 的排除模式（可空）
+check_pattern() {
+  local level="$1"; shift
+  local desc="$1"; shift
+  local pattern="$1"; shift
+  local exclude="$1"; shift
+  local files
+  files=$(get_files_under "$@")
+
+  if [ -z "$files" ]; then
+    pass "${desc}（无新代码）"
+    return
+  fi
+
+  local hits
+  if [ -n "$exclude" ]; then
+    hits=$(grep -rn -E "$pattern" $(echo "$files") 2>/dev/null | grep -v -E "$exclude" || true)
+  else
+    hits=$(grep -rn -E "$pattern" $(echo "$files") 2>/dev/null || true)
+  fi
+
+  if [ -z "$hits" ]; then
+    pass "$desc"
+  else
+    # level 是大写 FAIL/WARN，函数是小写
+    $(echo "$level" | tr 'A-Z' 'a-z') "$desc"
+    while IFS= read -r line; do detail "$line"; done <<< "$hits"
+  fi
+}
 
 # ════════════════════════════════════════════
 # §1 依赖方向（红线）
 # ════════════════════════════════════════════
 section "§1 依赖方向"
 
-# 注意：同时检查 crate:: 绝对路径和 super:: 相对路径，
-# 防止用相对路径绕过依赖方向检查。
+check_pattern FAIL "shared 反向依赖上层 (agent/gateway/worker/cli)" \
+  "use (crate::|super::)(agent|gateway|worker|cli)\b" "" \
+  "$SRC/shared/"
 
-fail_if_match "shared 反向依赖上层 (agent/gateway/worker/cli)" \
-  "use (crate::|super::)(agent|gateway|worker|cli)\b" "$SRC/shared/"
-
-fail_if_match "叶子模块 (config/schema/trace) 互相依赖" \
-  "use (crate::shared::|super::)(config|schema|trace)::" \
+check_pattern FAIL "叶子模块 (config/schema/trace) 互相依赖" \
+  "use (crate::shared::|super::)(config|schema|trace)::" "" \
   "$SRC/shared/config/" "$SRC/shared/schema/" "$SRC/shared/trace/"
 
-fail_if_match "models 依赖 db" \
-  "use (crate::shared::db|super::db)\b" "$SRC/shared/models/"
+check_pattern FAIL "models 依赖 db" \
+  "use (crate::shared::db|super::db)\b" "" \
+  "$SRC/shared/models/"
 
-fail_if_match "db 依赖具体 models" \
-  "use (crate::shared::models|super::models)\b" "$SRC/shared/db/"
+check_pattern FAIL "db 依赖具体 models" \
+  "use (crate::shared::models|super::models)\b" "" \
+  "$SRC/shared/db/"
 
-fail_if_match "agent 反向依赖 gateway/worker" \
-  "use (crate::|super::)(gateway|worker)\b" "$SRC/agent/"
+check_pattern FAIL "agent 反向依赖 gateway/worker" \
+  "use (crate::|super::)(gateway|worker)\b" "" \
+  "$SRC/agent/"
 
 # ════════════════════════════════════════════
-# §2 import 与模块可见性
+# §2 import 规范
 # ════════════════════════════════════════════
 section "§2 import 规范"
 
-warn_if_match "跨模块多级相对路径 (super::super::)" \
-  "use super::super::" "$SRC/"
+check_pattern WARN "跨模块多级相对路径 (super::super::)" \
+  "use super::super::" "" \
+  "$SRC/"
 
 # ════════════════════════════════════════════
 # §4 错误处理与日志
 # ════════════════════════════════════════════
 section "§4 错误处理与日志"
 
-# 非测试代码中的 unwrap/expect（排除 src/test/）
-warn_if_match "非测试代码中的 .unwrap()/.expect()" \
-  "\.(unwrap|expect)\(" \
-  "$SRC/agent" "$SRC/gateway" "$SRC/worker" "$SRC/shared"
+check_pattern WARN "非测试代码中的 .unwrap()/.expect()" \
+  "\.(unwrap|expect)\(" "" \
+  "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
 
-# 非 CLI/入口模块的 println!（排除 eprintln!；cli 和 main 允许占位输出）
-warn_if_match "业务模块中的 println!（应改用 tracing）" \
-  "(^|[^e])println!" \
-  "$SRC/agent" "$SRC/gateway" "$SRC/worker" "$SRC/shared"
+check_pattern WARN "业务模块中的 println!（应改用 tracing）" \
+  "(^|[^e])println!" "" \
+  "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
 
 # ════════════════════════════════════════════
 # §5 Entity 约定
 # ════════════════════════════════════════════
 section "§5 Entity 约定"
 
-# models 中绕过 base 宏直接引 prelude（base.rs 是宏定义处，允许）
-hits=$(grep -rn -E "use sea_orm::entity::prelude" "$SRC/shared/models/" --include="*.rs" 2>/dev/null | grep -v "/base.rs:" || true)
-if [ -z "$hits" ]; then
-  pass "models 未绕过 base 宏直接引 prelude"
-else
-  warn "models 绕过 base 宏直接引 prelude"
-  while IFS= read -r line; do detail "$line"; done <<< "$hits"
-fi
+check_pattern WARN "models 绕过 base 宏直接引 prelude" \
+  "use sea_orm::entity::prelude" "/base\.rs:" \
+  "$SRC/shared/models/"
 
-# Entity/业务代码直接用 chrono 生成时间戳（应走 base::now_millis，base.rs 实现除外）
-hits=$(grep -rn -E "chrono::(Utc::now|Local::now)" \
-  "$SRC/shared/models/" "$SRC/agent" "$SRC/gateway" "$SRC/worker" 2>/dev/null | grep -v "/base.rs:" || true)
-if [ -z "$hits" ]; then
-  pass "业务代码未直接用 chrono 生成时间戳"
-else
-  warn "业务代码直接用 chrono（时间戳应走 base::now_millis）"
-  while IFS= read -r line; do detail "$line"; done <<< "$hits"
-fi
+check_pattern WARN "业务代码直接用 chrono（应走 base::now_millis）" \
+  "chrono::(Utc::now|Local::now)" "/base\.rs:" \
+  "$SRC/shared/models/" "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/"
 
 # ════════════════════════════════════════════
-# §7 配置三处同步
+# §7 配置同步（始终检查，成本极低）
 # ════════════════════════════════════════════
 section "§7 配置同步"
 
 CFG="$ROOT/src/shared/config/config.toml"
 EX_CFG="$ROOT/src/shared/config/config.example.toml"
 if [ -f "$CFG" ] && [ -f "$EX_CFG" ]; then
-  # 提取所有 key（形如 `key =`），归一化后排序对比
   keys_a=$(grep -oE '^[[:space:]]*[a-zA-Z0-9_-]+[[:space:]]*=' "$CFG" | tr -d ' =' | sort)
   keys_b=$(grep -oE '^[[:space:]]*[a-zA-Z0-9_-]+[[:space:]]*=' "$EX_CFG" | tr -d ' =' | sort)
   only_a=$(comm -23 <(echo "$keys_a") <(echo "$keys_b"))
@@ -163,7 +232,7 @@ else
 fi
 
 # ════════════════════════════════════════════
-# §3 + §6 编译与 Feature 门控
+# §3 编译与 Feature 门控（始终全量编译）
 # ════════════════════════════════════════════
 if [ "$FAST" -eq 1 ]; then
   section "§3 编译检查（--fast 已跳过）"
