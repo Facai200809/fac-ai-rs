@@ -10,7 +10,20 @@ pub mod conversation {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::user::Entity",
+            from = "Column::UserId",
+            to = "crate::shared::models::system::user::Column::Id"
+        )]
+        User,
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }
@@ -27,7 +40,20 @@ pub mod message {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::conversation::Entity",
+            from = "Column::ConversationId",
+            to = "super::conversation::Column::Id"
+        )]
+        Conversation,
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }

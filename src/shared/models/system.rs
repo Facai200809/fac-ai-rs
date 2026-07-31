@@ -12,7 +12,20 @@ pub mod access_log {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::user::Entity",
+            from = "Column::UserId",
+            to = "super::user::Column::Id"
+        )]
+        User,
+        #[sea_orm(
+            belongs_to = "super::tenant::Entity",
+            from = "Column::TenantId",
+            to = "super::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }
@@ -29,7 +42,20 @@ pub mod agent_log {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::chat::conversation::Entity",
+            from = "Column::ConversationId",
+            to = "crate::shared::models::chat::conversation::Column::Id"
+        )]
+        Conversation,
+        #[sea_orm(
+            belongs_to = "super::tenant::Entity",
+            from = "Column::TenantId",
+            to = "super::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }
@@ -59,7 +85,14 @@ pub mod group {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::tenant::Entity",
+            from = "Column::TenantId",
+            to = "super::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }
@@ -78,7 +111,20 @@ pub mod user {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::group::Entity",
+            from = "Column::GroupId",
+            to = "super::group::Column::Id"
+        )]
+        Group,
+        #[sea_orm(
+            belongs_to = "super::tenant::Entity",
+            from = "Column::TenantId",
+            to = "super::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }
@@ -93,7 +139,14 @@ pub mod role {
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {}
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::tenant::Entity",
+            from = "Column::TenantId",
+            to = "super::tenant::Column::Id"
+        )]
+        Tenant,
+    }
 
     impl ActiveModelBehavior for ActiveModel {}
 }

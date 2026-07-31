@@ -8,6 +8,10 @@ mod gateway;
 #[cfg(feature = "worker")]
 mod worker;
 
+// migration 依赖 shared::db + shared::models，仅在 gateway / worker feature 下编译
+#[cfg(any(feature = "gateway", feature = "worker"))]
+mod migration;
+
 mod test;
 
 #[derive(Parser)]
@@ -27,6 +31,9 @@ enum Commands {
     /// 启动后台 Worker
     #[cfg(feature = "worker")]
     Worker,
+    /// 执行数据库迁移（自动建表）
+    #[cfg(any(feature = "gateway", feature = "worker"))]
+    Migration,
     /// 启动全部服务（gateway + worker）
     Serve,
     /// 运行测试套件
@@ -46,6 +53,8 @@ pub fn run() -> anyhow::Result<()> {
         Commands::Gateway => gateway::run(),
         #[cfg(feature = "worker")]
         Commands::Worker => worker::run(),
+        #[cfg(any(feature = "gateway", feature = "worker"))]
+        Commands::Migration => migration::run(),
         Commands::Serve => serve(),
         Commands::Test { command } => test::run(command),
     }

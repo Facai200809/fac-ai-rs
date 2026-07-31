@@ -1,3 +1,4 @@
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -71,35 +72,37 @@ pub struct RedisConfig {
 }
 
 impl DatabaseConfig {
-    /// 构造数据库连接 URL，如 `postgres://postgres:postgres@localhost:5432/mas`
+    /// 构造数据库连接 URL，如 `postgres://mas:****@localhost:5432/mas`
+    ///
+    /// 用户名和密码均经过 percent-encoding 处理，确保 `#`、`@`、`/` 等特殊字符
+    /// 不会被 URL 解析器误认为结构分隔符。
     pub fn url(&self) -> String {
+        let user = utf8_percent_encode(&self.username, NON_ALPHANUMERIC);
+        let pwd = utf8_percent_encode(&self.password, NON_ALPHANUMERIC);
         match self.driver.as_str() {
-            "postgres" | "postgresql" => format!(
-                "postgres://{}:{}@{}:{}/{}",
-                self.username, self.password, self.host, self.port, self.db
-            ),
-            "mysql" => format!(
-                "mysql://{}:{}@{}:{}/{}",
-                self.username, self.password, self.host, self.port, self.db
-            ),
-            other => format!(
-                "{}://{}:{}@{}:{}/{}",
-                other, self.username, self.password, self.host, self.port, self.db
-            ),
+            "postgres" | "postgresql" => {
+                format!("postgres://{user}:{pwd}@{}:{}/{}", self.host, self.port, self.db)
+            }
+            "mysql" => {
+                format!("mysql://{user}:{pwd}@{}:{}/{}", self.host, self.port, self.db)
+            }
+            other => {
+                format!("{other}://{user}:{pwd}@{}:{}/{}", self.host, self.port, self.db)
+            }
         }
     }
 }
 
 impl RedisConfig {
-    /// 构造 Redis 连接 URL，如 `redis://:password@localhost:6379/0`
+    /// 构造 Redis 连接 URL，如 `redis://:****@localhost:6379/0`
+    ///
+    /// 密码经过 percent-encoding 处理，确保 `#`、`@` 等特殊字符不会破坏 URL 解析。
     pub fn url(&self) -> String {
         if self.password.is_empty() {
             format!("redis://{}:{}/{}", self.host, self.port, self.db)
         } else {
-            format!(
-                "redis://:{}@{}:{}/{}",
-                self.password, self.host, self.port, self.db
-            )
+            let pwd = utf8_percent_encode(&self.password, NON_ALPHANUMERIC);
+            format!("redis://:{pwd}@{}:{}/{}", self.host, self.port, self.db)
         }
     }
 }

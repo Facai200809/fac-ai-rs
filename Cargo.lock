@@ -1661,6 +1661,7 @@ dependencies = [
  "clap",
  "deadpool-redis",
  "jsonwebtoken",
+ "percent-encoding",
  "redis",
  "rs-snowflake",
  "sea-orm",

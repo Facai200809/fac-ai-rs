@@ -1,8 +1,10 @@
 //! `shared/config` 模块单元测试。
 //!
-//! 当前聚焦 [`AppConfig::collect_errors`] 的语义校验：合法配置通过、字符串空值收集、
-//! 数值零值收集、豁免字段（`redis.db` / `redis.password` / `database.password`）
-//! 正确跳过、以及嵌套对象字段路径拼接（含 serde rename 后的 kebab-case 路径）。
+//! 覆盖两块功能：
+//! 1. [`AppConfig::collect_errors`] 的语义校验：合法配置通过、字符串空值收集、
+//!    数值零值收集、豁免字段正确跳过、嵌套对象字段路径拼接（含 serde rename）。
+//! 2. `DatabaseConfig::url()` / `RedisConfig::url()` 的 percent-encoding：密码中
+//!    `#`、`@`、`/`、`:` 等特殊字符被正确编码，不会破坏 URL 结构。
 
 use crate::shared::config::loader::{
     AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, LlmConfig, RedisConfig, WorkerConfig,
@@ -151,4 +153,98 @@ fn 多个错误同时收集() {
     assert!(errors.contains(&"database.driver 不能为空".to_string()));
     assert!(errors.contains(&"database.max-connections 必须大于 0".to_string()));
     assert_eq!(errors.len(), 4);
+}
+
+// ────────────────────────────────────────────────────────────────────
+// url() percent-encoding 测试
+// ────────────────────────────────────────────────────────────────────
+
+/// 构造一个用于 url() 测试的 DatabaseConfig，密码含多种 URL 特殊字符。
+fn db_config_with_special_chars() -> DatabaseConfig {
+    DatabaseConfig {
+        driver: "postgres".into(),
+        host: "db.example.com".into(),
+        port: 5432,
+        username: "mas".into(),
+        password: "Fa^Cai!0316#Mas.".into(), // 含 ^ ! # . 四种特殊字符
+        db: "mas".into(),
+        max_connections: 10,
+    }
+}
+
+#[test]
+fn database_url_密码特殊字符被编码() {
+    let cfg = db_config_with_special_chars();
+    let url = cfg.url();
+
+    // 核心断言：密码中的 # 不能以明文出现在 URL 中（否则被当成 fragment 分隔符）
+    assert!(!url.contains('#'), "URL 中不应出现未编码的 #：{url}");
+    // 其他 URI 保留字符同样不应以明文出现在密码段
+    assert!(
+        url.contains("Fa%5ECai%210316%23Mas"),
+        "密码未被正确 percent-encode：{url}"
+    );
+
+    // 验证 host / port / db 不受编码影响
+    assert!(url.contains("db.example.com:5432/mas"));
+    assert!(url.starts_with("postgres://"));
+}
+
+#[test]
+fn database_url_at符号被编码不与host分隔符混淆() {
+    let cfg = DatabaseConfig {
+        driver: "postgres".into(),
+        host: "localhost".into(),
+        port: 5432,
+        username: "user".into(),
+        password: "p@ss".into(),
+        db: "db".into(),
+        max_connections: 5,
+    };
+    let url = cfg.url();
+
+    // @ 必须编码为 %40，否则 URL 解析器会把密码和 host 的分界搞乱
+    assert!(url.contains("user:p%40ss@localhost"), "@ 未正确编码：{url}");
+}
+
+#[test]
+fn database_url_mysql_driver前缀() {
+    let mut cfg = db_config_with_special_chars();
+    cfg.driver = "mysql".into();
+    let url = cfg.url();
+    assert!(url.starts_with("mysql://"));
+    assert!(url.contains("db.example.com:5432/mas"));
+}
+
+#[test]
+fn redis_url_密码特殊字符被编码() {
+    let cfg = RedisConfig {
+        host: "124.222.38.109".into(),
+        port: 26789,
+        password: "Fa^Redis!0316#Mas.".into(),
+        db: 0,
+    };
+    let url = cfg.url();
+
+    assert!(!url.contains('#'), "URL 中不应出现未编码的 #：{url}");
+    assert!(
+        url.contains("Fa%5ERedis%210316%23Mas"),
+        "密码未被正确 percent-encode：{url}"
+    );
+    assert!(url.contains("124.222.38.109:26789/0"));
+    assert!(url.starts_with("redis://"));
+}
+
+#[test]
+fn redis_url_空密码时不包含密码段() {
+    let cfg = RedisConfig {
+        host: "localhost".into(),
+        port: 6379,
+        password: String::new(),
+        db: 0,
+    };
+    let url = cfg.url();
+
+    // 空密码时应直接 redis://host:port/db，不出现 :@
+    assert_eq!(url, "redis://localhost:6379/0");
 }

@@ -8,3 +8,7 @@ pub mod db;
 
 #[cfg(any(feature = "gateway", feature = "worker"))]
 pub mod models;
+
+// redis 依赖 deadpool-redis / redis crate，仅在 gateway feature 下编译
+#[cfg(feature = "gateway")]
+pub mod redis;
