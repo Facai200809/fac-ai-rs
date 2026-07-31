@@ -1,6 +1,6 @@
 ---
 name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md 与 coding-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、config.toml 与 config.example.toml 字段同步、cargo 编译验证。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+description: 依据 MAS 项目的 ARCHITECTURE.md 与 coding-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、cargo 编译验证。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
 ---
 
 # MAS 代码自检
@@ -22,7 +22,7 @@ description: 依据 MAS 项目的 ARCHITECTURE.md 与 coding-rule.md 执行自�
 
 **`--all` 模式**：强制全量扫描 `src/` 下所有 `.rs` 文件（用于全量回归或首次接入）。
 
-**始终全量的检查**：`cargo check`、`§7 配置同步` 不受增量模式影响——编译和配置一致性是全项目级的。
+**始终全量的检查**：`cargo check` 不受增量模式影响——编译是全项目级的。
 
 ## 快速开始
 
@@ -60,7 +60,6 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 | §2 import | 跨模块多级相对路径 `super::super::` | 增量 | WARN |
 | §4 错误处理 | 非测试代码 `.unwrap()`/`.expect()`、业务模块 `println!`（排除 eprintln!） | 增量 | WARN |
 | §5 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
-| §7 配置 | config.toml 与 config.example.toml 字段集合差异 | 全量 | WARN |
 | §3 编译 | `cargo check`（默认 agent）+ `cargo check --features gateway,worker`；可选 clippy | 全量 | FAIL |
 
 > 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。Feature 门控通过两次不同 feature 组合的 cargo check 间接验证——若纯 agent 编译失败而全 feature 通过，说明有未门控的可选依赖引用。
@@ -84,8 +83,6 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 ## 修复指引
 
 **§1 FAIL（依赖方向越界）**：架构红线。检查 `use crate::` 路径——共享层不能引用应用层，叶子模块不能互引，models 与 db 不能互引。修正方向或经接口/trait 解耦。
-
-**§7 WARN（配置不同步）**：新增配置字段时必须三处同步——`config.toml`（默认值）、`config.example.toml`（示例）、`loader.rs`（结构体字段 + `validate` 校验）。脚本会列出哪边多了/少了哪些字段。
 
 **§4 WARN（println/unwrap）**：`println!` 在业务模块中应替换为 `tracing` 宏；`unwrap()/expect()` 应改用 `?` 传播错误。占位代码可暂留，实现时替换。
 

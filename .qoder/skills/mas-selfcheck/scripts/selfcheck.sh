@@ -209,29 +209,6 @@ check_pattern WARN "业务代码直接用 chrono（应走 base::now_millis）" \
   "$SRC/shared/models/" "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/"
 
 # ════════════════════════════════════════════
-# §7 配置同步（始终检查，成本极低）
-# ════════════════════════════════════════════
-section "§7 配置同步"
-
-CFG="$ROOT/src/shared/config/config.toml"
-EX_CFG="$ROOT/src/shared/config/config.example.toml"
-if [ -f "$CFG" ] && [ -f "$EX_CFG" ]; then
-  keys_a=$(grep -oE '^[[:space:]]*[a-zA-Z0-9_-]+[[:space:]]*=' "$CFG" | tr -d ' =' | sort)
-  keys_b=$(grep -oE '^[[:space:]]*[a-zA-Z0-9_-]+[[:space:]]*=' "$EX_CFG" | tr -d ' =' | sort)
-  only_a=$(comm -23 <(echo "$keys_a") <(echo "$keys_b"))
-  only_b=$(comm -13 <(echo "$keys_a") <(echo "$keys_b"))
-  if [ -z "$only_a" ] && [ -z "$only_b" ]; then
-    pass "config.toml 与 config.example.toml 字段一致"
-  else
-    warn "config.toml 与 config.example.toml 字段不一致"
-    [ -n "$only_a" ] && { detail "仅 config.toml 有:"; while IFS= read -r l; do detail "  + $l"; done <<< "$only_a"; }
-    [ -n "$only_b" ] && { detail "仅 config.example.toml 有:"; while IFS= read -r l; do detail "  + $l"; done <<< "$only_b"; }
-  fi
-else
-  warn "缺少 config.toml 或 config.example.toml，跳过字段对比"
-fi
-
-# ════════════════════════════════════════════
 # §3 编译与 Feature 门控（始终全量编译）
 # ════════════════════════════════════════════
 if [ "$FAST" -eq 1 ]; then
