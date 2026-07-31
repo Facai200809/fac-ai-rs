@@ -11,6 +11,7 @@ a2a-enable = true
 base-url = ""
 provider = "openai"
 api-key = ""
+model = ""
 
 [worker]
 max-concurrency = 100
