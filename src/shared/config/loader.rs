@@ -1,8 +1,8 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// 应用配置根结构
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
     pub gateway: GatewayConfig,
     pub agent: AgentConfig,
@@ -12,14 +12,14 @@ pub struct AppConfig {
 }
 
 /// Gateway（HTTP 网关）配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct GatewayConfig {
     pub host: String,
     pub port: u16,
 }
 
 /// Agent 配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AgentConfig {
     #[serde(rename = "mcp-enable")]
     pub mcp_enable: bool,
@@ -31,7 +31,7 @@ pub struct AgentConfig {
 }
 
 /// LLM Provider 配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct LlmConfig {
     #[serde(rename = "base-url")]
     pub base_url: String,
@@ -42,14 +42,14 @@ pub struct LlmConfig {
 }
 
 /// Worker 配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct WorkerConfig {
     #[serde(rename = "max-concurrency")]
     pub max_concurrency: usize,
 }
 
 /// 数据库配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct DatabaseConfig {
     pub driver: String,
     pub host: String,
@@ -62,7 +62,7 @@ pub struct DatabaseConfig {
 }
 
 /// Redis 配置
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct RedisConfig {
     pub host: String,
     pub port: u16,
@@ -108,84 +108,101 @@ impl AppConfig {
     /// 从 TOML 文件加载配置
     pub fn from_file(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path.as_ref())?;
-        Self::from_str(&content)
+        Self::from_toml_str(&content)
     }
 
-    /// 从字符串解析配置
-    pub fn from_str(content: &str) -> anyhow::Result<Self> {
+    /// 从 TOML 字符串解析配置
+    ///
+    /// 方法名显式带 `_toml` 后缀，避免与 `std::str::FromStr::from_str` 混淆。
+    pub fn from_toml_str(content: &str) -> anyhow::Result<Self> {
         let config: AppConfig = toml::from_str(content)?;
         Ok(config)
     }
 
     /// 校验配置：所有字段必填，缺失或非法值统一收集后打印并直接退出进程。
     ///
-    /// 注意：字段是否“存在”由 serde 在解析阶段保证（缺字段会直接报错）；
-    /// 这里负责语义校验（非空、取值范围等），任一校验不过即 `exit(1)`。
+    /// 实现方式：将配置序列化为 JSON 后递归遍历所有叶子字段，按类型统一判定——
+    /// 字符串字段 `trim()` 后不得为空，数值字段不得为 0，bool 字段无需校验。
+    /// 需要豁免的字段（如密码可空、`redis.db` 可为 0）集中声明在 [`Self::EXEMPT_FIELDS`]。
+    ///
+    /// 注意：字段是否"存在"由 serde 在解析阶段保证（缺字段会直接报错）；
+    /// 这里负责语义校验，任一校验不过即 `exit(1)`。
     pub fn validate(&self) {
-        let mut errors: Vec<String> = Vec::new();
-
-        // gateway
-        if self.gateway.host.trim().is_empty() {
-            errors.push("gateway.host 不能为空".into());
-        }
-        if self.gateway.port == 0 {
-            errors.push("gateway.port 必须大于 0".into());
-        }
-
-        // agent.llm
-        let llm = &self.agent.llm;
-        if llm.base_url.trim().is_empty() {
-            errors.push("agent.llm.base-url 不能为空".into());
-        }
-        if llm.provider.trim().is_empty() {
-            errors.push("agent.llm.provider 不能为空".into());
-        }
-        if llm.api_key.trim().is_empty() {
-            errors.push("agent.llm.api-key 不能为空".into());
-        }
-        if llm.model.trim().is_empty() {
-            errors.push("agent.llm.model 不能为空".into());
-        }
-
-        // worker
-        if self.worker.max_concurrency == 0 {
-            errors.push("worker.max-concurrency 必须大于 0".into());
-        }
-
-        // database
-        if self.database.driver.trim().is_empty() {
-            errors.push("database.driver 不能为空".into());
-        }
-        if self.database.host.trim().is_empty() {
-            errors.push("database.host 不能为空".into());
-        }
-        if self.database.port == 0 {
-            errors.push("database.port 必须大于 0".into());
-        }
-        if self.database.username.trim().is_empty() {
-            errors.push("database.username 不能为空".into());
-        }
-        if self.database.db.trim().is_empty() {
-            errors.push("database.db 不能为空".into());
-        }
-        if self.database.max_connections == 0 {
-            errors.push("database.max-connections 必须大于 0".into());
-        }
-
-        // redis
-        if self.redis.host.trim().is_empty() {
-            errors.push("redis.host 不能为空".into());
-        }
-        if self.redis.port == 0 {
-            errors.push("redis.port 必须大于 0".into());
-        }
-
+        let errors = self.collect_errors();
         if !errors.is_empty() {
             eprintln!("配置校验失败：");
             for e in &errors {
                 eprintln!("  - {e}");
             }
             std::process::exit(1);
+        }
+    }
+
+    /// 收集所有语义校验错误（不打印、不退出进程）。
+    ///
+    /// 与 [`validate()`](Self::validate) 共用核心校验逻辑，但仅返回错误列表，
+    /// 便于单元测试断言。返回空 Vec 表示配置合法。
+    ///
+    /// 唯一的副作用分支：配置序列化失败（结构定义有误时才会发生）会直接 `exit(1)`，
+    /// 因为此时无法执行任何语义校验。
+    pub fn collect_errors(&self) -> Vec<String> {
+        let mut errors: Vec<String> = Vec::new();
+
+        match serde_json::to_value(self) {
+            Ok(value) => Self::collect_field_errors(&value, String::new(), &mut errors),
+            Err(e) => {
+                // 序列化已成功反序列化的配置结构几乎不可能失败；若失败说明结构定义有误，
+                // 此时配置校验阶段日志通常尚未初始化，直接输出到 stderr 后退出。
+                eprintln!("配置序列化失败，无法执行语义校验: {e}");
+                std::process::exit(1);
+            }
+        }
+
+        errors
+    }
+
+    /// 豁免非空 / 非零校验的字段，路径为 serde 序列化后的 kebab-case 全路径。
+    ///
+    /// 这些字段允许取"空"值（空字符串或 0），不参与通用语义校验。
+    const EXEMPT_FIELDS: &[&str] = &[
+        "database.password", // 密码可能为空（本地无密码开发环境）
+        "redis.password",    // 同上
+        "redis.db",          // db 编号 0 是合法默认值
+    ];
+
+    /// 递归遍历配置 JSON，按字段类型收集空字符串 / 零值错误。
+    ///
+    /// - `Value::Object`：拼接路径后继续下钻；
+    /// - `Value::String`：`trim()` 后为空则报错（豁免字段除外）；
+    /// - `Value::Number`：值为 0 则报错（豁免字段除外）；
+    /// - bool / null / 数组等不做非空校验。
+    fn collect_field_errors(value: &serde_json::Value, path: String, errors: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, val) in map {
+                    let full_path = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    Self::collect_field_errors(val, full_path, errors);
+                }
+            }
+            serde_json::Value::String(s) => {
+                if s.trim().is_empty() && !Self::EXEMPT_FIELDS.contains(&path.as_str()) {
+                    errors.push(format!("{path} 不能为空"));
+                }
+            }
+            serde_json::Value::Number(n) => {
+                if let Some(num) = n.as_u64()
+                    && num == 0
+                    && !Self::EXEMPT_FIELDS.contains(&path.as_str())
+                {
+                    errors.push(format!("{path} 必须大于 0"));
+                }
+            }
+            // bool / null / 数组等不做非空校验
+            _ => {}
         }
     }
 }

@@ -209,6 +209,41 @@ check_pattern WARN "业务代码直接用 chrono（应走 base::now_millis）" \
   "$SRC/shared/models/" "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/"
 
 # ════════════════════════════════════════════
+# §测试代码规范（禁止业务源码散落测试代码）
+# 依据 .qoder/rules/test-rule.md §1：测试代码必须归口到 src/test/ 模块树
+# ════════════════════════════════════════════
+section "§测试代码规范"
+
+# 收集 src/ 下除 src/test/ 外的待检文件
+NON_TEST_FILES=""
+if [ "$ALL" -eq 1 ]; then
+  NON_TEST_FILES=$(find "$SRC" -name '*.rs' -type f 2>/dev/null | grep -v "^$SRC/test/")
+else
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    case "$f" in "$SRC/test/"*) continue ;; esac
+    NON_TEST_FILES="${NON_TEST_FILES}${f}
+"
+  done <<< "$CHANGED_FILES"
+fi
+
+if [ -z "$NON_TEST_FILES" ]; then
+  pass "业务源码无散落测试代码（无新代码）"
+else
+  # 测试标识：#[test]、#[tokio::test]、#[xxx::test] 等测试函数标注
+  # 注意：不检查 #[cfg(test)] 本身——它只是条件编译门控，#[cfg(test)] mod test; 这种
+  # 挂载 src/test/ 模块树的入口声明是合法的，真正的测试代码由 #[test] 标注体现
+  TEST_HITS=$(grep -rn -E '#\[(test|[a-z_]+::test)\]' \
+    $(echo "$NON_TEST_FILES") 2>/dev/null || true)
+  if [ -z "$TEST_HITS" ]; then
+    pass "业务源码（src/test/ 外）无散落测试代码"
+  else
+    fail "业务源码中发现测试代码，必须移入 src/test/ 模块树（test-rule.md §1）"
+    while IFS= read -r line; do detail "$line"; done <<< "$TEST_HITS"
+  fi
+fi
+
+# ════════════════════════════════════════════
 # §3 编译与 Feature 门控（始终全量编译）
 # ════════════════════════════════════════════
 if [ "$FAST" -eq 1 ]; then

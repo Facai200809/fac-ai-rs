@@ -7,3 +7,6 @@ pub mod gateway;
 
 #[cfg(feature = "worker")]
 pub mod worker;
+
+#[cfg(test)]
+mod test;

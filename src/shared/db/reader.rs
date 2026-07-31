@@ -60,7 +60,7 @@ where
     let total_pages = if total == 0 {
         0
     } else {
-        (total + pagination.per_page - 1) / pagination.per_page
+        total.div_ceil(pagination.per_page)
     };
 
     Ok(PaginatedResult {

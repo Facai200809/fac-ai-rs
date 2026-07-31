@@ -1,11 +1,11 @@
 ---
 name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md 与 coding-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、cargo 编译验证。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md 与 test-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、cargo 编译验证。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
 ---
 
 # MAS 代码自检
 
-依据 `ARCHITECTURE.md`（架构边界）和 `.qoder/rules/coding-rule.md`（编码规则），对**新代码**执行自动化 + 人工 review。
+依据 `ARCHITECTURE.md`（架构边界）、`.qoder/rules/coding-rule.md`（编码规则）和 `.qoder/rules/test-rule.md`（测试规范），对**新代码**执行自动化 + 人工 review。
 
 ## 检查范围
 
@@ -60,6 +60,7 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 | §2 import | 跨模块多级相对路径 `super::super::` | 增量 | WARN |
 | §4 错误处理 | 非测试代码 `.unwrap()`/`.expect()`、业务模块 `println!`（排除 eprintln!） | 增量 | WARN |
 | §5 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
+| §测试代码 | `src/test/` 外的业务源码散落测试函数（`#[test]`/`#[tokio::test]`/`#[xxx::test]` 等） | 增量 | FAIL |
 | §3 编译 | `cargo check`（默认 agent）+ `cargo check --features gateway,worker`；可选 clippy | 全量 | FAIL |
 
 > 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。Feature 门控通过两次不同 feature 组合的 cargo check 间接验证——若纯 agent 编译失败而全 feature 通过，说明有未门控的可选依赖引用。
@@ -85,6 +86,8 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 **§1 FAIL（依赖方向越界）**：架构红线。检查 `use crate::` 路径——共享层不能引用应用层，叶子模块不能互引，models 与 db 不能互引。修正方向或经接口/trait 解耦。
 
 **§4 WARN（println/unwrap）**：`println!` 在业务模块中应替换为 `tracing` 宏；`unwrap()/expect()` 应改用 `?` 传播错误。占位代码可暂留，实现时替换。
+
+**§测试代码 FAIL（业务源码散落测试）**：测试代码只能放 `src/test/` 模块树（见 `test-rule.md` §1）。将散落在业务文件中的 `#[test]` 函数 / `#[cfg(test)] mod tests` 移入 `src/test/unit/` 下按功能点命名的独立文件。
 
 ## 结果汇报格式
 
