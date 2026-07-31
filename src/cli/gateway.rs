@@ -1,0 +1,7 @@
+/// Gateway 子命令启动入口
+///
+/// 未来可在此扩展 gateway 特有的命令行参数（如 --port、--cors 等），
+/// 当前直接转发到业务模块。
+pub fn run() -> anyhow::Result<()> {
+    crate::gateway::run()
+}

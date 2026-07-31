@@ -1,0 +1,31 @@
+[gateway]
+host = "0.0.0.0"
+port = 8080
+
+[agent]
+mcp-enable = true
+skill-enable = true
+a2a-enable = true
+
+[agent.llm]
+base-url = ""
+provider = "openai"
+api-key = ""
+
+[worker]
+max-concurrency = 100
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "mas"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
