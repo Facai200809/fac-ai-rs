@@ -2,26 +2,18 @@
 //!
 //! 使用方式：
 //! ```bash
-//! cargo run --features gateway -- migration
+//! cargo run -- migration
 //! ```
 //!
-//! 执行流程：加载 config.toml → 校验配置 → 连接数据库 → 调用 `migration::auto::migrate_up`。
-//! 不在任何服务启动时自动触发，必须手动调用。
+//! 执行流程：连接数据库 → 调用 `migration::auto::migrate_up`。
+//! 配置由入口加载后传入，不再自行读文件（coding-rule §7）。
 
 use crate::migration::auto;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::connector;
 
 /// Migration 子命令入口
-pub fn run() -> anyhow::Result<()> {
-    let path = format!(
-        "{}/src/shared/config/config.toml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-
-    let cfg = AppConfig::from_file(&path)?;
-    cfg.validate();
-
+pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
     println!("正在连接数据库 {}:{}", cfg.database.host, cfg.database.port);
 
     let rt = tokio::runtime::Runtime::new()?;

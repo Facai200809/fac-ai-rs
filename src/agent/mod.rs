@@ -6,7 +6,9 @@
 //! - LLM Provider 适配层
 //! - Session 管理
 
-pub fn run() -> anyhow::Result<()> {
+use crate::shared::config::loader::AppConfig;
+
+pub fn run(_cfg: &AppConfig) -> anyhow::Result<()> {
     tracing::info!("Agent CLI 启动（待实现）");
     println!("MAS Agent CLI - 待实现");
     println!("未来这里将启动 master loop 交互式对话");

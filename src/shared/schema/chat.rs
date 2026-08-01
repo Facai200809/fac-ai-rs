@@ -6,6 +6,7 @@
 //! - DB 映射 DTO：持久化 + API 对外传输
 
 use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 
 // ── agent 运行时类型 ──
 
@@ -48,7 +49,7 @@ pub struct Conversation {
 }
 
 /// 对话消息（持久化记录）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Message {
     pub id: i64,
     pub tenant_id: i64,
@@ -58,4 +59,41 @@ pub struct Message {
     pub token_count: Option<i32>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+// ── API 请求 / 响应 DTO ──
+
+/// 创建消息请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateMessageRequest {
+    pub conversation_id: i64,
+    pub role: String,
+    pub content: String,
+    pub token_count: Option<i32>,
+}
+
+/// 更新消息请求（所有字段可选，未提供的不更新）
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateMessageRequest {
+    pub role: Option<String>,
+    pub content: Option<String>,
+    pub token_count: Option<i32>,
+}
+
+/// 消息列表查询参数（支持按会话过滤 + 分页）
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct ListMessageQuery {
+    pub conversation_id: Option<i64>,
+    #[serde(default = "default_page")]
+    pub page: u64,
+    #[serde(default = "default_per_page")]
+    pub per_page: u64,
+}
+
+fn default_page() -> u64 {
+    1
+}
+
+fn default_per_page() -> u64 {
+    20
 }

@@ -7,7 +7,8 @@
 //!    `#`、`@`、`/`、`:` 等特殊字符被正确编码，不会破坏 URL 结构。
 
 use crate::shared::config::loader::{
-    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, LlmConfig, RedisConfig, WorkerConfig,
+    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, LlmConfig, RedisConfig, SystemConfig,
+    WorkerConfig,
 };
 
 /// 构造一份各字段均合法的基准配置，供各测试在其基础上篡改单个字段。
@@ -16,6 +17,12 @@ use crate::shared::config::loader::{
 /// 这里取“空 / 零”值仍视为合法配置。
 fn valid_config() -> AppConfig {
     AppConfig {
+        system: SystemConfig {
+            log_level: "info".into(),
+            snowflake_machine_id: 1,
+            snowflake_node_id: 1,
+            mode: "dev".into(),
+        },
         gateway: GatewayConfig {
             host: "0.0.0.0".into(),
             port: 8080,
@@ -153,6 +160,45 @@ fn 多个错误同时收集() {
     assert!(errors.contains(&"database.driver 不能为空".to_string()));
     assert!(errors.contains(&"database.max-connections 必须大于 0".to_string()));
     assert_eq!(errors.len(), 4);
+}
+
+// ────────────────────────────────────────────────────────────────────
+// system.mode 枚举校验测试
+// ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn system_mode_dev合法() {
+    let mut cfg = valid_config();
+    cfg.system.mode = "dev".into();
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn system_mode_product合法() {
+    let mut cfg = valid_config();
+    cfg.system.mode = "product".into();
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn system_mode_非法值时收集错误() {
+    let mut cfg = valid_config();
+    cfg.system.mode = "staging".into();
+    assert_eq!(
+        cfg.collect_errors(),
+        vec!["system.mode 只允许 dev 或 product，当前为 staging"]
+    );
+}
+
+#[test]
+fn system_mode_空值由通用校验收集() {
+    // 空值走通用非空校验路径，不重复触发枚举校验
+    let mut cfg = valid_config();
+    cfg.system.mode = String::new();
+    assert_eq!(
+        cfg.collect_errors(),
+        vec!["system.mode 不能为空"]
+    );
 }
 
 // ────────────────────────────────────────────────────────────────────

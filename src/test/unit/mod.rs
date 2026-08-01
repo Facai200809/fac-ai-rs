@@ -7,10 +7,12 @@
 //! - [`migration`]：`migration` 模块（索引命名、关联声明完整性）。
 //! - [`endpoint`]：`gateway::handler::endpoint` 模块（body 反序列化、path 提取）。
 //! - [`group`]：`gateway::handler::group` 模块（路径参数提取、类型判断）。
+//! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
 
 pub mod base;
 pub mod config;
 pub mod endpoint;
 pub mod group;
+pub mod logger;
 pub mod migration;
 pub mod pagination;

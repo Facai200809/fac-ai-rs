@@ -15,7 +15,6 @@
 //! 参见 [`example`]：以 Tenant 为资源的完整 CRUD（`#[utoipa::path]` 注解模式）。
 
 pub mod endpoint;
-pub mod example;
 pub mod group;
 pub mod message;
 

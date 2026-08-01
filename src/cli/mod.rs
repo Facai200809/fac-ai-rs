@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
 
+use crate::shared::config::loader::AppConfig;
+
 mod agent;
 mod gateway;
 mod migration;
@@ -32,23 +34,25 @@ enum Commands {
     },
 }
 
-/// 解析命令行参数并分发到对应模块
-pub fn run() -> anyhow::Result<()> {
+/// 解析命令行参数并分发到对应模块。
+///
+/// 配置由入口（main.rs）加载校验后传入，子命令不再自行读文件（coding-rule §7）。
+pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Agent => agent::run(),
-        Commands::Gateway => gateway::run(),
-        Commands::Worker => worker::run(),
-        Commands::Migration => migration::run(),
-        Commands::Serve => serve(),
+        Commands::Agent => agent::run(&cfg),
+        Commands::Gateway => gateway::run(&cfg),
+        Commands::Worker => worker::run(&cfg),
+        Commands::Migration => migration::run(&cfg),
+        Commands::Serve => serve(&cfg),
         Commands::Test { command } => test::run(command),
     }
 }
 
 /// 启动全部服务（gateway + worker）
-fn serve() -> anyhow::Result<()> {
-    crate::gateway::run()?;
-    crate::worker::run()?;
+fn serve(cfg: &AppConfig) -> anyhow::Result<()> {
+    crate::gateway::run(cfg)?;
+    crate::worker::run(cfg)?;
     Ok(())
 }

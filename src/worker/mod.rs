@@ -5,7 +5,9 @@
 //! - 调用 agent 执行长任务
 //! - 结果写回 DB
 
-pub fn run() -> anyhow::Result<()> {
+use crate::shared::config::loader::AppConfig;
+
+pub fn run(_cfg: &AppConfig) -> anyhow::Result<()> {
     tracing::info!("Worker 启动（待实现）");
     println!("MAS Worker - 待实现");
     println!("未来这里将启动后台任务处理循环");

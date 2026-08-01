@@ -52,3 +52,13 @@ impl From<sea_orm::DbErr> for ApiError {
         ApiError::Internal(e.into())
     }
 }
+
+// anyhow 错误 → Internal (500)
+//
+// shared::db 的 reader / operator 返回 anyhow::Result，handler 中用 `?` 向上传播时
+// 自动转换。避免在每个 handler 手写 .map_err()。
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError::Internal(e)
+    }
+}

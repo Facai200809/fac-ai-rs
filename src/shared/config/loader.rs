@@ -5,11 +5,25 @@ use std::path::Path;
 /// 应用配置根结构
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
+    pub system: SystemConfig,
     pub gateway: GatewayConfig,
     pub agent: AgentConfig,
     pub worker: WorkerConfig,
     pub database: DatabaseConfig,
     pub redis: RedisConfig,
+}
+
+/// 系统级配置（日志级别、雪花 ID、运行模式等）
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct SystemConfig {
+    #[serde(rename = "log-level")]
+    pub log_level: String,
+    #[serde(rename = "snowflake-machine-id")]
+    pub snowflake_machine_id: i32,
+    #[serde(rename = "snowflake-node-id")]
+    pub snowflake_node_id: i32,
+    /// 运行模式：`dev`（开发，console + file 双路）或 `product`（生产，仅 file）
+    pub mode: String,
 }
 
 /// Gateway（HTTP 网关）配置
@@ -159,6 +173,13 @@ impl AppConfig {
                 eprintln!("配置序列化失败，无法执行语义校验: {e}");
                 std::process::exit(1);
             }
+        }
+
+        // mode 枚举校验：通用非空校验只覆盖空字符串，取值合法性在此补充。
+        // 空值已由上面的通用校验收集，此处跳过避免重复报错。
+        match self.system.mode.as_str() {
+            "" | "dev" | "product" => {}
+            other => errors.push(format!("system.mode 只允许 dev 或 product，当前为 {other}")),
         }
 
         errors
