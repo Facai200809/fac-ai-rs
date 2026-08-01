@@ -15,14 +15,14 @@ trigger: always_on
 
 **禁止的 import，出现即视为违规：**
 - `shared/` 内不得出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli`。
-- `shared/config`、`shared/schema`、`shared/trace` 三个叶子模块之间不得互相 import。
+- `shared/config`、`shared/schema`、`shared/logger` 三个叶子模块之间不得互相 import。
 - `shared/models/` 不得 import `shared::db::*`；Entity 只描述结构，不含查询逻辑。
 - `shared/db/` 不得 import `shared::models::*`；查询层用泛型 `E: EntityTrait`，不绑定具体 entity。
 - `agent/` 不得 import `gateway` 或 `worker`；应用层模块之间只经接口/channel 协作。
 
 **允许的依赖方向（仅此白名单）：**
 ```
-main.rs → cli, shared::trace
+main.rs → cli, shared::logger
 cli → agent, gateway, worker, shared
 agent → shared
 gateway → shared, agent(仅接口)
@@ -47,7 +47,7 @@ shared::models → shared::models::base（仅内部）
 
 ## 4. 错误处理与日志
 
-- 默认返回 `anyhow::Result<T>`；需要自定义错误变体时使用 `shared::trace::error::{AppError, AppResult}`。
+- 默认返回 `anyhow::Result<T>`；gateway handler 使用 `Result<Res, ApiError>`（见 `gateway/handler/error.rs`），通过 `From` 自动转换底层错误。
 - 错误向上传播用 `?`，不要用 `.unwrap()` / `.expect()` 处理可能失败的操作（测试代码除外）。
 - 日志用 `tracing` 宏（`info!` / `warn!` / `error!` / `debug!`），不要用 `println!`（CLI 占位输出除外）。
 - 日志中涉及连接串、密钥等敏感信息时，不要打印完整明文。
@@ -96,7 +96,7 @@ shared::models → shared::models::base（仅内部）
 
 ```bash
 grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
-grep -rn -E "use crate::shared::(config|schema|trace)::" src/shared/config/ src/shared/schema/ src/shared/trace/
+grep -rn -E "use crate::shared::(config|schema|logger)::" src/shared/config/ src/shared/schema/ src/shared/logger/
 grep -rn "use crate::shared::db" src/shared/models/
 grep -rn "use crate::shared::models" src/shared/db/
 ```

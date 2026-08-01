@@ -1,4 +1,14 @@
-use serde::Serialize;
+//! 系统模块 DTO。
+//!
+//! 与 `models/system` 的 DB Entity 一一对应，但：
+//! - 剥离 `deleted_at`（内部软删字段，不对外暴露）
+//! - `User` 剥离 `password_hash`（敏感信息）
+//! - 保留 `id` / `tenant_id` / `created_at` / `updated_at`（雪花 ID + 毫秒时间戳）
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+// ── 系统级 DTO（非 DB 映射） ──
 
 /// 系统健康检查响应
 #[derive(Debug, Clone, Serialize)]
@@ -13,4 +23,79 @@ pub struct SystemInfo {
     pub version: String,
     pub uptime_seconds: u64,
     pub feature_flags: Vec<String>,
+}
+
+// ── DB 映射 DTO ──
+
+/// 租户（根实体，无 tenant_id）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Tenant {
+    pub id: i64,
+    pub name: String,
+    pub status: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 用户（不含 password_hash）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct User {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub group_id: Option<i64>,
+    pub status: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 角色
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 用户组（用于群体记忆，如家庭 / 班级 / 开发小组）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Group {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 访问日志
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AccessLog {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub user_id: i64,
+    pub method: String,
+    pub path: String,
+    pub status_code: i32,
+    pub ip: String,
+    pub duration_ms: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 智能体日志
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AgentLog {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub conversation_id: i64,
+    pub level: String,
+    pub module: String,
+    pub message: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }

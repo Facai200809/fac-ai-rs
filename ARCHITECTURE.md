@@ -17,7 +17,7 @@
 │  应用层    agent/   gateway/   worker/       │
 ├─────────────────────────────────────────────┤
 │  共享层    shared/                           │
-│            ├─ config/   schema/   trace/     │  ← 叶子（零跨模块依赖）
+│            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
 │            ├─ models/                        │  ← 自包含（仅内部 base）
 │            └─ db/                            │  ← 依赖 config + schema
 └─────────────────────────────────────────────┘
@@ -52,7 +52,7 @@
 |--------|------|------|
 | `config/` | 配置结构定义 + TOML 加载 + `validate` | **叶子**，不依赖 shared 内任何其他模块 |
 | `schema/` | 纯数据结构（DTO / 分页 `common.rs` / 请求响应体），无 IO | **叶子** |
-| `trace/` | 日志初始化、`AppError` / `AppResult` | **叶子** |
+| `logger/` | 日志初始化 | **叶子** |
 | `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
 | `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`） | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
 
@@ -75,7 +75,7 @@ shared::db         → shared::config, shared::schema
 shared::models     → shared::models::base（仅内部）
 shared::config     → （无）
 shared::schema     → （无）
-shared::trace      → （无）
+shared::logger     → （无）
 ```
 
 ### 3.2 禁止的反向 / 跨层依赖（红线）
@@ -85,7 +85,7 @@ shared::trace      → （无）
 1. **共享层不得依赖应用层或入口层**
    - `shared::*` 中出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli` → 禁止。
 2. **叶子模块不得依赖同层其他模块**
-   - `config` / `schema` / `trace` 之间不得互相 `use crate::shared::xxx`。
+   - `config` / `schema` / `logger` 之间不得互相 `use crate::shared::xxx`。
    - 例如 `config` 不许 `use crate::shared::schema::*`。
 3. **models 不得依赖 db**
    - Entity 定义（`models/`）只描述结构，不含查询逻辑；`use crate::shared::db::*` 在 `models/` 中 → 禁止。
@@ -106,7 +106,7 @@ shared::trace      → （无）
 grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
 
 # 叶子模块是否互相依赖（应无输出）
-grep -rn -E "use crate::shared::(config|schema|trace)::" src/shared/config/ src/shared/schema/ src/shared/trace/
+grep -rn -E "use crate::shared::(config|schema|logger)::" src/shared/config/ src/shared/schema/ src/shared/logger/
 
 # models 是否依赖 db（应无输出）
 grep -rn "use crate::shared::db" src/shared/models/

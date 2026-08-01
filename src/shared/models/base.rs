@@ -27,10 +27,17 @@ pub fn now_millis() -> i64 {
 
 // ── Entity 基础宏 ──
 
-/// 生成带 Base 字段（id + created_at + updated_at + deleted_at）的完整 entity
+/// 生成带 Base 字段（id + created_at + updated_at + deleted_at）的完整 entity。
+///
+/// 宏同时生成 `ActiveModelBehavior` 实现，在 ORM 层自动管理时间戳：
+/// - insert 时自动填充 `created_at` 和 `deleted_at = None`
+/// - 每次 save 自动刷新 `updated_at`
+///
+/// 业务代码无需手动设置这三个字段，构造 ActiveModel 时用 `..Default::default()` 省略。
 macro_rules! entity_base {
     ($table:literal, { $($(#[$m:meta])* $name:ident: $ty:ty),* $(,)? }) => {
         use sea_orm::entity::prelude::*;
+        use sea_orm::Set;
         use serde::Serialize;
 
         #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize)]
@@ -46,14 +53,33 @@ macro_rules! entity_base {
                 pub $name: $ty,
             )*
         }
+
+        #[async_trait::async_trait]
+        impl ActiveModelBehavior for ActiveModel {
+            async fn before_save<C>(mut self, _db: &C, insert: bool) -> Result<Self, DbErr>
+            where
+                C: ConnectionTrait,
+            {
+                let now = crate::shared::models::base::now_millis();
+                self.updated_at = Set(now);
+                if insert {
+                    self.created_at = Set(now);
+                    self.deleted_at = Set(None);
+                }
+                Ok(self)
+            }
+        }
     };
 }
 pub(crate) use entity_base;
 
-/// 生成带 Base + tenant_id 字段的完整 entity
+/// 生成带 Base + tenant_id 字段的完整 entity。
+///
+/// 时间戳自动管理机制同 [`entity_base!`]。
 macro_rules! entity_base_with_tenant {
     ($table:literal, { $($(#[$m:meta])* $name:ident: $ty:ty),* $(,)? }) => {
         use sea_orm::entity::prelude::*;
+        use sea_orm::Set;
         use serde::Serialize;
 
         #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize)]
@@ -69,6 +95,22 @@ macro_rules! entity_base_with_tenant {
                 $(#[$m])*
                 pub $name: $ty,
             )*
+        }
+
+        #[async_trait::async_trait]
+        impl ActiveModelBehavior for ActiveModel {
+            async fn before_save<C>(mut self, _db: &C, insert: bool) -> Result<Self, DbErr>
+            where
+                C: ConnectionTrait,
+            {
+                let now = crate::shared::models::base::now_millis();
+                self.updated_at = Set(now);
+                if insert {
+                    self.created_at = Set(now);
+                    self.deleted_at = Set(None);
+                }
+                Ok(self)
+            }
         }
     };
 }

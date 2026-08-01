@@ -1,6 +1,6 @@
 ---
 name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md 与 test-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、cargo 编译验证。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md 与 test-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
 ---
 
 # MAS 代码自检
@@ -23,6 +23,24 @@ description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md 与 test-rule
 **`--all` 模式**：强制全量扫描 `src/` 下所有 `.rs` 文件（用于全量回归或首次接入）。
 
 **始终全量的检查**：`cargo check` 不受增量模式影响——编译是全项目级的。
+
+## 治理流程（检验 → 订正 → 校验 → 提交推送）
+
+本技能遵循**闭环治理**原则：发现问题必须自动订正，订正后重新校验，循环迭代直到全部通过才可提交。**不可中途停止、不可跳过校验直接提交。**
+
+```
+检验（运行 selfcheck.sh）
+  ├─ FAIL = 0 且 WARN 全部确认/修复 → 全部通过 → 提交并推送
+  └─ 有 FAIL 或待修 WARN → 自动订正 → 重新检验（回到起点）
+```
+
+1. **检验**：运行自检脚本，收集全部 FAIL / WARN
+2. **订正**：对每个 FAIL 立即修复；对每个 WARN 判断是否为误报或可接受——需修复的立即订正，确认为误报/占位的在汇报中说明理由
+3. **校验**：修复后重新运行自检脚本，确认问题已消除
+4. **循环**：若仍有未通过项，重复步骤 2-3，直到 **FAIL = 0 且无待处理 WARN**
+5. **提交并推送**：全部通过后，执行 `git add` → `git commit` → `git push`
+
+> 红线：未经最终校验通过的代码不得提交。每次订正后必须重新运行脚本确认，不可凭主观判断跳过校验。
 
 ## 快速开始
 
@@ -61,6 +79,7 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 | §4 错误处理 | 非测试代码 `.unwrap()`/`.expect()`、业务模块 `println!`（排除 eprintln!） | 增量 | WARN |
 | §5 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
 | §测试代码 | `src/test/` 外的业务源码散落测试函数（`#[test]`/`#[tokio::test]`/`#[xxx::test]` 等） | 增量 | FAIL |
+| §测试覆盖度 | 含可测逻辑（`pub fn`）的业务模块缺少测试覆盖（无内联测试也无外部测试引用） | 增量 | WARN |
 | §3 编译 | `cargo check`（默认 agent）+ `cargo check --features gateway,worker`；可选 clippy | 全量 | FAIL |
 
 > 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。Feature 门控通过两次不同 feature 组合的 cargo check 间接验证——若纯 agent 编译失败而全 feature 通过，说明有未门控的可选依赖引用。
@@ -88,6 +107,8 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 **§4 WARN（println/unwrap）**：`println!` 在业务模块中应替换为 `tracing` 宏；`unwrap()/expect()` 应改用 `?` 传播错误。占位代码可暂留，实现时替换。
 
 **§测试代码 FAIL（业务源码散落测试）**：测试代码只能放 `src/test/` 模块树（见 `test-rule.md` §1）。将散落在业务文件中的 `#[test]` 函数 / `#[cfg(test)] mod tests` 移入 `src/test/unit/` 下按功能点命名的独立文件。
+
+**§测试覆盖度 WARN（缺少测试覆盖）**：该文件含 `pub fn` 可测逻辑，但既无内联 `#[cfg(test)] mod tests`，也无 `src/test/` 下测试文件引用。建议按功能点在 `src/test/unit/` 新增测试文件。纯转发 / 占位 / 需活体资源的集成逻辑可人工确认后忽略。
 
 ## 结果汇报格式
 

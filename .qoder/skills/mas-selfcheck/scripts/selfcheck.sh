@@ -157,9 +157,9 @@ check_pattern FAIL "shared 反向依赖上层 (agent/gateway/worker/cli)" \
   "use (crate::|super::)(agent|gateway|worker|cli)\b" "" \
   "$SRC/shared/"
 
-check_pattern FAIL "叶子模块 (config/schema/trace) 互相依赖" \
-  "use (crate::shared::|super::)(config|schema|trace)::" "" \
-  "$SRC/shared/config/" "$SRC/shared/schema/" "$SRC/shared/trace/"
+check_pattern FAIL "叶子模块 (config/schema/logger) 互相依赖" \
+  "use (crate::shared::|super::)(config|schema|logger)::" "" \
+  "$SRC/shared/config/" "$SRC/shared/schema/" "$SRC/shared/logger/"
 
 check_pattern FAIL "models 依赖 db" \
   "use (crate::shared::db|super::db)\b" "" \
@@ -244,35 +244,97 @@ else
 fi
 
 # ════════════════════════════════════════════
-# §3 编译与 Feature 门控（始终全量编译）
+# §测试覆盖度
+# 检查含可测逻辑（pub fn）的业务模块是否有对应测试覆盖
+# 覆盖判定：文件内联 #[cfg(test)] 或 src/test/ 下测试文件引用了该模块
+# ════════════════════════════════════════════
+section "§测试覆盖度"
+
+# 全部测试文件路径（检查引用时需全量扫描，不受增量限制）
+ALL_TEST_FILES=""
+if [ -d "$SRC/test" ]; then
+  ALL_TEST_FILES=$(find "$SRC/test" -name '*.rs' -type f 2>/dev/null | grep -v '/mod\.rs$' || true)
+fi
+
+# 收集待检查的业务源码文件（排除 test/ 目录和 mod.rs 入口）
+COVERAGE_SRC=""
+if [ "$ALL" -eq 1 ]; then
+  COVERAGE_SRC=$(find "$SRC" -name '*.rs' -type f 2>/dev/null \
+    | grep -v "^$SRC/test/" | grep -v '/mod\.rs$' | sort || true)
+else
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    case "$f" in "$SRC/test/"*) continue ;; esac
+    case "$f" in */mod.rs) continue ;; esac
+    COVERAGE_SRC="${COVERAGE_SRC}${f}
+"
+  done <<< "$CHANGED_FILES"
+fi
+
+if [ -z "$COVERAGE_SRC" ]; then
+  pass "测试覆盖度检查（无新代码）"
+else
+  UNCOVERED=0
+  while IFS= read -r src_file; do
+    [ -z "$src_file" ] && continue
+
+    # 跳过 Entity 结构定义文件（含 DeriveEntityModel，纯结构无独立逻辑）
+    grep -q 'DeriveEntityModel' "$src_file" 2>/dev/null && continue
+
+    # 跳过不含可测逻辑的文件（无 pub fn）
+    grep -qE 'pub (\(crate\) )?(async )?fn ' "$src_file" 2>/dev/null || continue
+
+    has_cov=0
+
+    # 方式1：文件内含内联测试（#[cfg(test)]）
+    grep -q '#\[cfg(test)\]' "$src_file" 2>/dev/null && has_cov=1
+
+    # 方式2：src/test/ 下测试文件引用了该模块路径
+    if [ "$has_cov" -eq 0 ] && [ -n "$ALL_TEST_FILES" ]; then
+      rel="${src_file#$SRC/}"
+      mod_path="crate::$(echo "$rel" | sed 's|/|::|g; s|\.rs$||')"
+      if echo "$ALL_TEST_FILES" | xargs grep -rl "$mod_path" 2>/dev/null | grep -q .; then
+        has_cov=1
+      fi
+    fi
+
+    if [ "$has_cov" -eq 0 ]; then
+      rel_show="${src_file#$ROOT/}"
+      warn "$(basename "$src_file") 含可测逻辑（pub fn）但缺少测试覆盖"
+      detail "$rel_show"
+      detail "建议：在 src/test/unit/ 新增对应测试，或在该文件末尾内联 #[cfg(test)] mod tests"
+      UNCOVERED=$((UNCOVERED + 1))
+    fi
+  done <<< "$COVERAGE_SRC"
+
+  if [ "$UNCOVERED" -eq 0 ]; then
+    pass "待检业务模块均有测试覆盖"
+  fi
+fi
+
+# ════════════════════════════════════════════
+# §3 编译检查
 # ════════════════════════════════════════════
 if [ "$FAST" -eq 1 ]; then
   section "§3 编译检查（--fast 已跳过）"
   warn "已跳过 cargo check / clippy"
 else
-  section "§3 编译与 Feature 门控"
+  section "§3 编译检查"
   cd "$ROOT"
 
   if cargo check 2>&1 | tail -1 | grep -q "Finished"; then
-    pass "cargo check (默认 agent feature) 通过"
+    pass "cargo check 通过"
   else
-    fail "cargo check (默认) 失败，可能存在 feature 门控问题"
+    fail "cargo check 失败"
     cargo check 2>&1 | grep -E "^error" | head -10 | while IFS= read -r l; do detail "$l"; done
   fi
 
-  if cargo check --features gateway,worker 2>&1 | tail -1 | grep -q "Finished"; then
-    pass "cargo check --features gateway,worker 通过"
-  else
-    fail "cargo check --features gateway,worker 失败"
-    cargo check --features gateway,worker 2>&1 | grep -E "^error" | head -10 | while IFS= read -r l; do detail "$l"; done
-  fi
-
   if [ "$CLIPPY" -eq 1 ]; then
-    if cargo clippy --features gateway,worker -- -D warnings 2>&1 | tail -1 | grep -q "Finished"; then
+    if cargo clippy -- -D warnings 2>&1 | tail -1 | grep -q "Finished"; then
       pass "cargo clippy 无警告"
     else
       warn "cargo clippy 有告警（非阻断）"
-      cargo clippy --features gateway,worker 2>&1 | grep -E "^warning" | head -10 | while IFS= read -r l; do detail "$l"; done
+      cargo clippy 2>&1 | grep -E "^warning" | head -10 | while IFS= read -r l; do detail "$l"; done
     fi
   fi
 fi

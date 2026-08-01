@@ -18,8 +18,6 @@ pub mod cold {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod warm {
@@ -42,8 +40,6 @@ pub mod warm {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod hot {
@@ -66,6 +62,4 @@ pub mod hot {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }

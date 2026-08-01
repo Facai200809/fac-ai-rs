@@ -1,5 +1,7 @@
+use utoipa::ToSchema;
+
 /// 分页参数
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, ToSchema)]
 pub struct Pagination {
     pub page: u64,
     pub per_page: u64,
@@ -20,7 +22,7 @@ impl Pagination {
 }
 
 /// 分页查询结果
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct PaginatedResult<T> {
     pub items: T,
     pub total: u64,

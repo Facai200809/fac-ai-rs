@@ -5,15 +5,9 @@
 //!
 //! 手动运行示例：
 //! ```bash
-//! cargo test --features gateway --lib -- tmp --ignored --nocapture
+//! cargo test --lib -- tmp --ignored --nocapture
 //! ```
 
-// 以下子模块依赖 sea-orm / deadpool-redis，仅在 gateway feature 下编译
-#[cfg(feature = "gateway")]
 pub mod db_conn;
-
-#[cfg(feature = "gateway")]
 pub mod migrate;
-
-#[cfg(feature = "gateway")]
 pub mod redis_conn;

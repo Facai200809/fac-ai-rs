@@ -26,8 +26,6 @@ pub mod access_log {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod agent_log {
@@ -56,8 +54,6 @@ pub mod agent_log {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod tenant {
@@ -71,8 +67,6 @@ pub mod tenant {
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod group {
@@ -93,8 +87,6 @@ pub mod group {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod user {
@@ -125,8 +117,6 @@ pub mod user {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod role {
@@ -147,6 +137,4 @@ pub mod role {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }

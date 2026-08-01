@@ -24,8 +24,6 @@ pub mod conversation {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
 
 pub mod message {
@@ -54,6 +52,4 @@ pub mod message {
         )]
         Tenant,
     }
-
-    impl ActiveModelBehavior for ActiveModel {}
 }
