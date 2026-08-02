@@ -12,6 +12,8 @@ pub mod message;
 pub mod tool;
 /// 工具注册中心（步骤 2）：ToolRegistry + ToolSpec
 pub mod registry;
+/// Hook 引擎（步骤 3）：PreToolUse / PostToolUse 拦截点
+pub mod hook;
 
 pub mod provider;
 
