@@ -10,6 +10,8 @@
 pub mod message;
 /// 核心数据结构（步骤 1）：Tool trait 及其周边类型
 pub mod tool;
+/// 工具注册中心（步骤 2）：ToolRegistry + ToolSpec
+pub mod registry;
 
 pub mod provider;
 
