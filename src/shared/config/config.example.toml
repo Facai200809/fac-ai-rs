@@ -16,8 +16,9 @@ skill-enable = true
 a2a-enable = true
 
 [agent.llm]
+# provider 可选值：openai / deepseek / anthropic / gemini / ollama
 base-url = ""
-provider = "openai"
+provider = "deepseek"
 api-key = ""
 model = ""
 

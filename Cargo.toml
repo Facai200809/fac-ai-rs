@@ -50,6 +50,9 @@ sea-orm-migration = { version = "2.0.0", features = [
     "runtime-tokio-rustls",
 ] }
 
+# ── LLM Provider ──
+genai = "0.6"
+
 # ── 认证 ──
 jsonwebtoken = "11.0.0"
 argon2 = "0.5"

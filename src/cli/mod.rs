@@ -19,7 +19,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// 启动 Agent CLI 交互
-    Agent,
+    Agent {
+        /// 演示类型：chat / tool / structured（默认 chat）
+        #[arg(long)]
+        demo: Option<String>,
+    },
     /// 启动 HTTP Gateway 服务
     Gateway,
     /// 启动后台 Worker
@@ -47,7 +51,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Agent => agent::run(&cfg),
+        Commands::Agent { demo } => agent::run(&cfg, demo),
         Commands::Gateway => gateway::run(&cfg),
         Commands::Worker => worker::run(&cfg),
         Commands::Migration => migration::run(&cfg),

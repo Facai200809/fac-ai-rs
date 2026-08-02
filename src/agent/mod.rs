@@ -1,16 +1,30 @@
-//! Agent 核心运行时占位
+//! Agent 核心运行时
 //!
+//! 当前阶段：LLM Provider 验证 demo（基于 genai）
 //! 未来这里会包含：
 //! - master loop 状态机（reason → tool → feedback）
 //! - Tool trait + ToolRegistry
-//! - LLM Provider 适配层
 //! - Session 管理
+
+pub mod provider;
 
 use crate::shared::config::loader::AppConfig;
 
-pub fn run(_cfg: &AppConfig) -> anyhow::Result<()> {
-    tracing::info!("Agent CLI 启动（待实现）");
-    println!("MAS Agent CLI - 待实现");
-    println!("未来这里将启动 master loop 交互式对话");
+/// Agent 子命令入口
+///
+/// `demo` 参数决定运行哪个验证场景：
+/// - `chat`（默认）：流式对话，验证连通性
+/// - `tool`：tool calling 完整闭环
+/// - `structured`：JSON Schema vs Example 对比
+pub async fn run(cfg: &AppConfig, demo: Option<String>) -> anyhow::Result<()> {
+    let client = provider::build_client(&cfg.agent.llm)?;
+    let model = &cfg.agent.llm.model;
+
+    match demo.as_deref() {
+        Some("tool") => provider::run_tool_demo(&client, model).await?,
+        Some("structured") => provider::run_structured_demo(&client, model).await?,
+        _ => provider::run_chat_demo(&client, model).await?,
+    }
+
     Ok(())
 }
