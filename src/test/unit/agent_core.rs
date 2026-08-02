@@ -1,0 +1,290 @@
+//! `agent` 核心数据结构（步骤 1）单元测试。
+//!
+//! 聚焦纯逻辑：
+//! - `tool`：ContentBlock serde tag、ToolResult 构造、Tool trait 默认行为
+//! - `message`：Message 各构造函数、ConversationHistory 管理
+
+use crate::agent::message::{ConversationHistory, Message, MessageRole};
+use crate::agent::tool::{ContentBlock, Tool, ToolCall, ToolContext, ToolResult};
+use serde_json::json;
+use std::path::PathBuf;
+
+// ── ContentBlock serde ────────────────────────────────────
+
+#[test]
+fn 文本内容块_序列化带type标签() {
+    let block = ContentBlock::Text {
+        text: "你好".into(),
+    };
+    let v: serde_json::Value = serde_json::to_value(&block).unwrap();
+    assert_eq!(v["type"], "text");
+    assert_eq!(v["text"], "你好");
+}
+
+#[test]
+fn 工具调用内容块_序列化字段完整() {
+    let block = ContentBlock::ToolUse {
+        id: "call_1".into(),
+        name: "get_weather".into(),
+        input: json!({"city": "北京"}),
+    };
+    let v: serde_json::Value = serde_json::to_value(&block).unwrap();
+    assert_eq!(v["type"], "tool_use");
+    assert_eq!(v["id"], "call_1");
+    assert_eq!(v["name"], "get_weather");
+    assert_eq!(v["input"]["city"], "北京");
+}
+
+#[test]
+fn 工具结果内容块_序列化字段完整() {
+    let block = ContentBlock::ToolResult {
+        tool_use_id: "call_1".into(),
+        content: "28°C".into(),
+        is_error: false,
+    };
+    let v: serde_json::Value = serde_json::to_value(&block).unwrap();
+    assert_eq!(v["type"], "tool_result");
+    assert_eq!(v["tool_use_id"], "call_1");
+    assert_eq!(v["content"], "28°C");
+    assert_eq!(v["is_error"], false);
+}
+
+#[test]
+fn 内容块_序列化反序列化往返() {
+    let block = ContentBlock::Text { text: "test".into() };
+    let json_str = serde_json::to_string(&block).unwrap();
+    let de: ContentBlock = serde_json::from_str(&json_str).unwrap();
+    assert!(matches!(de, ContentBlock::Text { ref text } if text == "test"));
+}
+
+// ── ToolResult ────────────────────────────────────────────
+
+#[test]
+fn 工具结果_ok构造_is_error为false() {
+    let r = ToolResult::ok("call_1", "成功");
+    assert_eq!(r.tool_use_id, "call_1");
+    assert_eq!(r.content, "成功");
+    assert!(!r.is_error);
+}
+
+#[test]
+fn 工具结果_error构造_is_error为true() {
+    let r = ToolResult::error("call_1", "失败");
+    assert_eq!(r.tool_use_id, "call_1");
+    assert_eq!(r.content, "失败");
+    assert!(r.is_error);
+}
+
+// ── MessageRole serde ─────────────────────────────────────
+
+#[test]
+fn 消息角色_序列化为小写() {
+    assert_eq!(serde_json::to_value(MessageRole::User).unwrap(), "user");
+    assert_eq!(
+        serde_json::to_value(MessageRole::Assistant).unwrap(),
+        "assistant"
+    );
+    assert_eq!(serde_json::to_value(MessageRole::System).unwrap(), "system");
+    assert_eq!(serde_json::to_value(MessageRole::Tool).unwrap(), "tool");
+}
+
+#[test]
+fn 消息角色_反序列化往返() {
+    let role: MessageRole = serde_json::from_str("\"tool\"").unwrap();
+    assert!(matches!(role, MessageRole::Tool));
+}
+
+// ── Message 构造函数 ──────────────────────────────────────
+
+#[test]
+fn 用户消息_角色正确且含单个文本块() {
+    let msg = Message::user("你好");
+    assert!(matches!(msg.role, MessageRole::User));
+    assert_eq!(msg.content.len(), 1);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Text { text } if text == "你好"
+    ));
+}
+
+#[test]
+fn 系统消息_角色正确() {
+    let msg = Message::system("你是助手");
+    assert!(matches!(msg.role, MessageRole::System));
+    assert_eq!(msg.content.len(), 1);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Text { text } if text == "你是助手"
+    ));
+}
+
+#[test]
+fn 助手文本消息_角色正确() {
+    let msg = Message::assistant_text("回答");
+    assert!(matches!(msg.role, MessageRole::Assistant));
+    assert_eq!(msg.content.len(), 1);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Text { text } if text == "回答"
+    ));
+}
+
+#[test]
+fn 助手工具调用消息_转换调用列表为工具使用块() {
+    let calls = vec![
+        ToolCall {
+            id: "call_1".into(),
+            name: "get_weather".into(),
+            args: json!({"city": "北京"}),
+        },
+        ToolCall {
+            id: "call_2".into(),
+            name: "get_time".into(),
+            args: json!({}),
+        },
+    ];
+    let msg = Message::assistant_tool_use(calls);
+    assert!(matches!(msg.role, MessageRole::Assistant));
+    assert_eq!(msg.content.len(), 2);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::ToolUse { id, name, .. } if id == "call_1" && name == "get_weather"
+    ));
+    assert!(matches!(
+        &msg.content[1],
+        ContentBlock::ToolUse { id, name, .. } if id == "call_2" && name == "get_time"
+    ));
+}
+
+#[test]
+fn 工具结果消息_从成功结果构造() {
+    let result = ToolResult::ok("call_1", "28°C");
+    let msg = Message::tool_result(&result);
+    assert!(matches!(msg.role, MessageRole::Tool));
+    assert_eq!(msg.content.len(), 1);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::ToolResult { tool_use_id, content, is_error }
+            if tool_use_id == "call_1" && content == "28°C" && !*is_error
+    ));
+}
+
+#[test]
+fn 工具结果消息_错误结果保留is_error() {
+    let result = ToolResult::error("call_1", "失败");
+    let msg = Message::tool_result(&result);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::ToolResult { is_error, .. } if *is_error
+    ));
+}
+
+// ── ConversationHistory ───────────────────────────────────
+
+#[test]
+fn 对话历史_default为空() {
+    let history = ConversationHistory::default();
+    assert!(history.messages.is_empty());
+}
+
+#[test]
+fn 对话历史_new含system消息() {
+    let history = ConversationHistory::new("你是助手");
+    assert_eq!(history.messages.len(), 1);
+    assert!(matches!(history.messages[0].role, MessageRole::System));
+}
+
+#[test]
+fn 对话历史_append追加单条() {
+    let mut history = ConversationHistory::new("你是助手");
+    history.append(Message::user("问题"));
+    assert_eq!(history.messages.len(), 2);
+    assert!(matches!(history.messages[1].role, MessageRole::User));
+}
+
+#[test]
+fn 对话历史_extend批量追加() {
+    let mut history = ConversationHistory::new("你是助手");
+    history.extend([
+        Message::user("问题1"),
+        Message::assistant_text("回答1"),
+        Message::user("问题2"),
+    ]);
+    assert_eq!(history.messages.len(), 4);
+}
+
+// ── Tool trait（mock 工具验证默认行为与执行）────────────────
+
+/// mock 只读工具——覆盖 read_only 为 true
+struct EchoTool;
+
+#[async_trait::async_trait]
+impl Tool for EchoTool {
+    fn name(&self) -> &str {
+        "echo"
+    }
+    fn description(&self) -> &str {
+        "回显输入"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object"})
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    async fn call(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        ToolResult::ok("call_mock", args.to_string())
+    }
+}
+
+/// mock 有状态工具——不覆盖 read_only，验证默认 false
+struct WriteTool;
+
+#[async_trait::async_trait]
+impl Tool for WriteTool {
+    fn name(&self) -> &str {
+        "write"
+    }
+    fn description(&self) -> &str {
+        "写入数据"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object"})
+    }
+    async fn call(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        ToolResult::ok("call_mock", "written")
+    }
+}
+
+fn mock_ctx() -> ToolContext {
+    ToolContext {
+        session_id: "s1".into(),
+        workspace: PathBuf::from("/tmp/ws"),
+        turn: 1,
+    }
+}
+
+#[tokio::test]
+async fn 只读工具_read_only覆盖默认值为true() {
+    let tool = EchoTool;
+    assert!(tool.read_only(), "EchoTool 应覆盖 read_only 为 true");
+}
+
+#[tokio::test]
+async fn 有状态工具_read_only默认为false() {
+    let tool = WriteTool;
+    assert!(
+        !tool.read_only(),
+        "未覆盖 read_only 时应默认 false（安全默认）"
+    );
+}
+
+#[tokio::test]
+async fn 工具call返回成功结果() {
+    let tool = EchoTool;
+    let ctx = mock_ctx();
+    let result = tool.call(json!({"msg": "hi"}), &ctx).await;
+    assert_eq!(result.tool_use_id, "call_mock");
+    assert!(!result.is_error);
+    assert!(result.content.contains("hi"));
+}

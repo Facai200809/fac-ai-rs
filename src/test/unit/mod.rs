@@ -10,7 +10,9 @@
 //! - [`namespace`]：`gateway::handler::namespace` 模块（路径参数提取、类型判断）。
 //! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
 //! - [`user_role`]：`UserRole` 枚举（DB 字符串转换、serde snake_case）。
+//! - [`agent_core`]：`agent` 核心数据结构（ContentBlock / Message / Tool trait）。
 
+pub mod agent_core;
 pub mod base;
 pub mod config;
 pub mod endpoint;

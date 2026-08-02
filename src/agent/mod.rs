@@ -6,6 +6,11 @@
 //! - Tool trait + ToolRegistry
 //! - Session 管理
 
+/// 核心数据结构（步骤 1）：Tool trait 及消息类型，loop 各模块的通用语言
+pub mod message;
+/// 核心数据结构（步骤 1）：Tool trait 及其周边类型
+pub mod tool;
+
 pub mod provider;
 
 use crate::shared::config::loader::AppConfig;
