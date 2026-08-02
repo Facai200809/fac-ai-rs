@@ -1,7 +1,7 @@
 # 步骤 3：Hook 引擎（PreToolUse / PostToolUse）
 
-> 文件：`src/agent/hook.rs`
-> 依赖：[步骤 1](./01-core-types.md)（ToolCall、ToolResult）
+> 文件：`src/agent/hook/`（多文件模块）
+> 依赖：[步骤 1](./01-core-types.md)（ToolCall、ToolResult，来自 shared/schema/chat）
 
 ---
 
@@ -18,16 +18,36 @@
 ## 模块结构
 
 ```
-src/agent/
-└── hook.rs    ← HookEngine + Hook trait + HookContext
+src/agent/hook/
+├── mod.rs         ← HookEngine 调度器 + 模块出口
+├── trait.rs       ← Hook trait + HookPoint + HookDecision + HookContext
+├── audit.rs       ← AuditHook（审计日志）
+└── doom_loop.rs   ← DoomLoopHook（死循环检测）
 ```
+
+### 现状 → 目标迁移
+
+> ✅ **本步骤已实现**（全部内容在单文件 `src/agent/hook.rs`），实现时按以下拆分映射迁移：
+>
+> | 内容 | 现状位置 | 目标位置 |
+> |------|---------|---------|
+> | `HookEngine`（调度器） | `hook.rs` 第 75-148 行 | `hook/mod.rs` |
+> | `Hook` trait + `HookPoint` + `HookDecision` + `HookContext` | `hook.rs` 第 14-73 行 | `hook/trait.rs` |
+> | `AuditHook` | `hook.rs` 第 152-176 行 | `hook/audit.rs` |
+> | `DoomLoopHook` | `hook.rs` 第 178-245 行 | `hook/doom_loop.rs` |
+>
+> 拆分后 `hook/mod.rs` 负责：
+> - 声明 `#[path = "trait.rs"] pub mod hook_trait;` + `pub mod audit; pub mod doom_loop;`
+> - `pub use hook_trait::{Hook, HookPoint, HookDecision, HookContext};`
+> - `pub use audit::AuditHook; pub use doom_loop::DoomLoopHook;`
+> - 保证外部访问路径不变：`crate::agent::hook::HookEngine` / `crate::agent::hook::Hook` 等
 
 ---
 
 ## 3.1 Hook trait
 
 ```rust
-use crate::agent::tool::{ToolCall, ToolResult};
+use crate::shared::schema::chat::{ToolCall, ToolResult};
 
 /// Hook 拦截点
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,9 +150,9 @@ impl HookEngine {
 
 ---
 
-## 3.3 内置 Hook 示例
+## 3.3 内置 Hook（audit.rs / doom_loop.rs）
 
-### AuditHook（审计日志）
+### AuditHook（审计日志，audit.rs）
 
 ```rust
 /// 审计 hook——记录每次工具调用
@@ -155,7 +175,7 @@ impl Hook for AuditHook {
 }
 ```
 
-### DoomLoopHook（死循环检测）
+### DoomLoopHook（死循环检测，doom_loop.rs）
 
 ```rust
 /// 死循环检测 hook——检测 agent 重复调用相同工具+参数

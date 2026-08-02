@@ -16,6 +16,16 @@
 ```
 src/agent/
 ├── mod.rs              ← 改造：run() 接收用户输入，组装并启动 LoopEngine
+├── tool/               ← 工具子系统（步骤 1/2/7/8 产出）
+│   ├── mod.rs          ←   pub use trait::* / registry::*; pub mod builtin;
+│   ├── trait.rs        ←   Tool trait + ToolContext + ToolSpec
+│   ├── registry.rs     ←   ToolRegistry
+│   └── builtin/        ←   内置工具 + register_builtin_tools()
+├── hook/               ← Hook 引擎（步骤 3）
+├── session.rs          ← Session（步骤 4）
+├── loop_engine.rs      ← LoopEngine（步骤 6）
+└── provider/           ← LLM Provider（步骤 5）
+
 src/cli/
 ├── agent.rs            ← 改造：agent run 子命令解析用户输入
 
@@ -41,14 +51,11 @@ pub async fn run(cfg: &AppConfig, demo: Option<String>) -> anyhow::Result<()> {
 
 ```rust
 // src/agent/mod.rs
-pub mod tool;
-pub mod message;
-pub mod registry;
-pub mod hook;
-pub mod session;
-pub mod loop_engine;
-pub mod provider;
-pub mod tools;
+pub mod tool;         // 工具子系统：trait + registry + builtin
+pub mod hook;         // Hook 引擎
+pub mod session;      // 会话与预算
+pub mod loop_engine;  // 状态机核心循环
+pub mod provider;     // LLM Provider 适配
 
 use crate::shared::config::loader::AppConfig;
 
@@ -74,10 +81,10 @@ async fn run_loop(cfg: &AppConfig, user_input: &str, max_turns: usize) -> anyhow
     let provider = provider::build_provider(&cfg.agent.llm)?;
 
     // 2. 构造工具注册表
-    let mut registry = registry::ToolRegistry::new();
+    let mut registry = tool::ToolRegistry::new();
     let workspace = PathBuf::from(&cfg.agent.workspace);
     let deno_path = PathBuf::from(&cfg.agent.deno_path);
-    tools::register_builtin_tools(&mut registry, &workspace, &deno_path);
+    tool::builtin::register_builtin_tools(&mut registry, &workspace, &deno_path);
 
     // 3. 构造 Hook 引擎
     let mut hooks = hook::HookEngine::new();
@@ -327,14 +334,11 @@ mas agent run "做一个复杂任务" --max-turns 2
 //! - HookEngine：工具调用拦截/审计
 //! - Session：会话状态与预算
 
-pub mod tool;
-pub mod message;
-pub mod registry;
-pub mod hook;
-pub mod session;
-pub mod loop_engine;
-pub mod provider;
-pub mod tools;
+pub mod tool;         // 工具子系统：trait + registry + builtin
+pub mod hook;         // Hook 引擎
+pub mod session;      // 会话与预算
+pub mod loop_engine;  // 状态机核心循环
+pub mod provider;     // LLM Provider 适配
 ```
 
 ---

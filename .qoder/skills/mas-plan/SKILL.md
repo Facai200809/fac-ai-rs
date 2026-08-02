@@ -139,19 +139,52 @@ src/xxx/
 - **ASCII 图要简洁**：调用关系图控制在 15 行以内，只画核心链路
 - **设计要点说"为什么"**：不要复述"是什么"（代码已经说明了），要说设计理由
 
-### 跨层类型复用（教训）
+### 复用优先决策流程（强制）
 
-> 教训来源：master loop 步骤 1 将消息类型放在 `agent/message.rs`，与 `shared/schema/chat.rs` 中已有的消息类型形成了两套平行实现，导致后续持久化时 gateway 与 agent 数据脱节。
+> 核心铁律：**能复用的绝不造轮子。**
+> 教训来源：master loop 步骤 1 将消息类型放在 `agent/message.rs`，与 `shared/schema/chat.rs` 中已有的消息类型形成了两套平行实现，导致 gateway 与 agent 数据脱节。
+>
+> 为避免重蹈覆辙，设计每个类型/函数/模块时，**必须先搜索现有代码**，按以下决策树判断：
 
-**核心原则**：当 `shared/` 中已有同类领域类型，发现其不满足新需求时，**应改造 shared 令其适配，而非在应用层（agent/gateway/worker）另起一套**。
+#### 决策树
 
-具体表现：
+```
+设计一个新类型/函数/模块时：
+
+  第一步：全局搜索 src/ 下是否已有功能相近的实现
+  │
+  ├─ 找不到任何相近实现
+  │     → 直接新建，无需确认
+  │
+  ├─ 在 shared/ 中已有相近实现，且完全满足需求
+  │     → 直接复用（use crate::shared::...），无需确认
+  │
+  ├─ 在 shared/ 中已有相近实现，但不满足需求（缺字段/接口不同）
+  │     → 必须 AskUserQuestion 向用户确认：
+  │        选项 A：改造 shared 中的现有实现以适配新需求（推荐）
+  │        选项 B：在应用层新建一套独立实现
+  │     在计划中记录用户的决策和理由
+  │
+  ├─ 在其他应用层模块（agent/gateway/worker）已有相近实现，但引用它会违反依赖方向
+  │     → 必须 AskUserQuestion 向用户确认：
+  │        选项 A：将该实现下沉到 shared/，两边共用（推荐）
+  │        选项 B：在当前模块新建一份独立实现（接受重复）
+  │     在计划中记录用户的决策和理由
+  │
+  └─ 在当前模块内已有相近实现
+        → 改造/扩展现有实现，不重复建设
+```
+
+#### 具体表现（反面教训）
+
 - agent 需要结构化 content（`Vec<ContentBlock>`），而 shared/schema 的 Message content 是 String
-- 错误做法：在 agent 新建一套独立的 Message 类型
+- 错误做法：在 agent 新建一套独立的 Message 类型（违反决策树第 3 分支，未确认就另建）
 - 正确做法：将 ContentBlock 上提到 shared/schema，改造现有 Message 适配，agent 和 gateway 共用一套
 
-计划阶段的检查：
-1. 设计每个类型时，先检查 `shared/schema/` 和 `shared/models/` 是否已有同类类型
-2. 如果已有但不满足需求，计划中应写明"改造现有类型"而非"新建"
-3. 跨层共享的领域类型放 `shared/schema/`，纯运行时接口（如 Tool trait）才留在应用层
-4. DB 列类型与 DTO 类型对齐（如 content 用 JSONB，model 用 `Json`，DTO 用 `Vec<ContentBlock>`）
+#### 计划阶段的检查清单
+
+1. 设计每个类型时，先全局搜索 `src/` 下是否已有同类类型/函数/模块
+2. 如果已有但差异明显，**不要擅自决定**，用 AskUserQuestion 让用户在"改造/下沉"与"另建"之间做决策
+3. 用户决策后，在计划文件的「设计要点」中记录：复用了什么、改造了什么、为什么这么选
+4. 跨层共享的领域类型放 `shared/schema/`，纯运行时接口（如 Tool trait）才留在应用层
+5. DB 列类型与 DTO 类型对齐（如 content 用 JSONB，model 用 `Json`，DTO 用 `Vec<ContentBlock>`）

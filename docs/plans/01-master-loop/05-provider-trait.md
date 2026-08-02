@@ -46,8 +46,7 @@ pub enum StopReason {
 ## 5.2 ProviderResponse（Provider 返回的统一结果）
 
 ```rust
-use crate::agent::tool::ToolCall;
-use crate::agent::message::Message;
+use crate::shared::schema::chat::{Message, ToolCall};
 
 /// Provider 执行一次推理后的统一返回
 #[derive(Debug, Clone)]
@@ -82,8 +81,8 @@ impl ProviderResponse {
 ## 5.3 LlmProvider trait
 
 ```rust
-use crate::agent::message::ConversationHistory;
-use crate::agent::registry::ToolSpec;
+use crate::shared::schema::chat::ConversationHistory;
+use crate::agent::tool::ToolSpec;
 
 /// LLM Provider 统一接口
 ///
@@ -169,10 +168,11 @@ fn calculate_cost(usage: &genai::chat::Usage, model: &str) -> f64 { ... }
 ```rust
 // src/agent/provider/mod.rs
 
-pub mod trait_def;  // trait 定义（注意避开 Rust 关键字，用 trait_def 或 provider_trait）
+// trait 定义文件名为 trait.rs；因 `trait` 是保留字，mod 声明用 path 属性转义
+#[path = "trait.rs"] pub mod provider_trait;
 pub mod genai;
 
-pub use trait_def::{LlmProvider, ProviderResponse, StopReason};
+pub use provider_trait::{LlmProvider, ProviderResponse, StopReason};
 
 /// 从 AppConfig 构造 Provider（工厂函数）
 pub fn build_provider(cfg: &LlmConfig) -> anyhow::Result<Box<dyn LlmProvider>> {
@@ -207,7 +207,7 @@ LoopEngine 内：
 
 ## 5.7 设计要点
 
-1. **trait 文件命名**：Rust 中 `trait.rs` 不是关键字冲突，但 `trait` 是保留字。建议用 `provider_trait.rs` 或将 trait 定义放在 `mod.rs` 中。实际编码时按团队习惯确定。
+1. **trait 文件命名**：文件名用 `trait.rs`（语义清晰），但 `trait` 是 Rust 保留字不能直接 `mod trait;`。统一用 `#[path = "trait.rs"] pub mod provider_trait;` 声明，再 `pub use` 重导出，外部仍用 `crate::agent::provider::LlmProvider` 访问。该约定适用于 `tool/trait.rs`、`hook/trait.rs` 等所有 trait 定义文件。
 
 2. **转换逻辑隔离**：`convert_history_to_genai` 和 `convert_genai_response` 是 genai 特定的适配代码，全部封装在 `genai.rs` 内。未来增加 OpenAI 原生 provider 或 Anthropic 原生 provider 时，各自有独立的转换函数。
 

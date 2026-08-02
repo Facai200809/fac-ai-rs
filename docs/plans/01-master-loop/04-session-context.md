@@ -1,7 +1,7 @@
 # 步骤 4：Session 管理与上下文管理
 
 > 文件：`src/agent/session.rs`
-> 依赖：[步骤 1](./01-core-types.md)（Message、ConversationHistory）
+> 依赖：[步骤 1](./01-core-types.md)（Message、ConversationHistory 来自 shared/schema/chat）
 
 ---
 
@@ -98,7 +98,7 @@ impl Budget {
 ## 4.3 Session（会话状态）
 
 ```rust
-use crate::agent::message::ConversationHistory;
+use crate::shared::schema::chat::{Message, ConversationHistory};
 use crate::agent::tool::ToolContext;
 use uuid::Uuid;
 

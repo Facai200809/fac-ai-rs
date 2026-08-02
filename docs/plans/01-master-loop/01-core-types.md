@@ -1,7 +1,12 @@
 # 步骤 1：核心数据结构
 
-> 文件：`src/agent/tool.rs` + `src/agent/message.rs`
+> 文件：`src/agent/tool/trait.rs`（Tool trait + ToolContext + ToolSpec）
 > 依赖：无（一切的基础）
+>
+> **消息类型（`ContentBlock` / `MessageRole` / `Message` / `ConversationHistory` /
+> `ToolResult` / `ToolCall`）已在 `shared/schema/chat.rs` 定义**，agent 和 gateway 两头复用。
+> 本步骤只负责 agent 侧的 Tool trait。下面列出消息类型的定义供理解，
+> 但实现时从 `crate::shared::schema::chat` 引入。
 
 ---
 
@@ -14,14 +19,32 @@
 ## 模块结构
 
 ```
-src/agent/
-├── tool.rs        ← Tool trait + ToolResult + ContentBlock + ToolCall
-└── message.rs     ← Message / MessageRole / ConversationHistory
+src/agent/tool/
+└── trait.rs    ← Tool trait + ToolContext + ToolSpec（本步骤产出）
+
+（消息类型已在 shared/schema/chat.rs，本步骤不产出）
 ```
+
+### 现状 → 目标迁移
+
+> ✅ **本步骤已实现**（单文件形态），实现时按以下路径迁移：
+>
+> | 内容 | 现状位置 | 目标位置 | 动作 |
+> |------|---------|---------|------|
+> | `Tool` trait + `ToolContext` | `src/agent/tool.rs` | `src/agent/tool/trait.rs` | 拆为目录模块 |
+> | `ToolSpec` | `src/agent/registry.rs` | `src/agent/tool/trait.rs` | 搬入 trait.rs（与 Tool 同侧） |
+>
+> - `tool.rs` + `tool/` 子目录并存时，`tool.rs` 充当模块根（Rust 2018 风格），
+>   在其中声明 `#[path = "trait.rs"] pub mod trait_def;` + `pub use trait_def::*;`
+> - 消息类型（`ContentBlock`/`Message`/`ToolResult`/`ToolCall`/`ConversationHistory`）
+>   **现状已在 `shared/schema/chat.rs`**，无需迁移，直接引用
 
 ---
 
-## 1.1 tool.rs：Tool trait 与结果类型
+## 1.1 Tool trait 与结果类型（tool/trait.rs）
+
+> 以下 `ContentBlock` / `ToolResult` / `ToolCall` 已定义在 `shared/schema/chat.rs`，
+> 此处仅作类型说明，实现时 `use crate::shared::schema::chat::{ContentBlock, ToolResult, ToolCall};`。
 
 ### ContentBlock（内容块）
 
@@ -115,7 +138,7 @@ pub struct ToolContext {
 }
 ```
 
-### ToolCall（解析后的工具调用）
+### ToolCall（解析后的工具调用，shared/schema/chat.rs）
 
 ```rust
 /// 从 LLM 响应中解析出的工具调用
@@ -127,9 +150,25 @@ pub struct ToolCall {
 }
 ```
 
+### ToolSpec（工具规格摘要，tool/trait.rs）
+
+```rust
+/// 工具规格——传递给 LLM 的工具描述（不含执行逻辑）
+/// Registry 汇总所有工具的 ToolSpec 供 Provider 注入 LLM
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: serde_json::Value,
+}
+```
+
 ---
 
-## 1.2 message.rs：消息与对话历史
+## 1.2 消息类型（已迁 shared/schema/chat.rs）
+
+> 以下类型**不在 agent 层产出**，已在 `shared/schema/chat.rs` 定义。
+> agent 侧用 `use crate::shared::schema::chat::{Message, MessageRole, ConversationHistory};` 引入。
 
 ### MessageRole
 
@@ -195,13 +234,14 @@ impl ConversationHistory {
 ## 调用关系
 
 ```
-message.rs                 tool.rs
-  Message                    Tool (trait)
-  ├─ ContentBlock::Text      ToolResult
-  ├─ ContentBlock::ToolUse   ToolCall
-  └─ ContentBlock::ToolResult  ToolContext
-       ↑                          ↑
-       └──────────┬───────────────┘
+shared/schema/chat.rs          agent/tool/trait.rs
+  Message                        Tool (trait)
+  ├─ ContentBlock::Text          ToolSpec
+  ├─ ContentBlock::ToolUse       ToolContext
+  └─ ContentBlock::ToolResult
+  ToolResult / ToolCall
+       ↑                              ↑
+       └──────────┬───────────────────┘
                   │
           LoopEngine 使用
           Registry 存储 Tool 实现
@@ -216,4 +256,4 @@ message.rs                 tool.rs
 2. **ToolResult 的 `is_error` 默认 `false`**：只有可恢复的工具失败才设 `true`，让 agent 自我修正。
 3. **ContentBlock 用 `#[serde(tag = "type")]`**：与 Claude/OpenAI 的 content block 结构对齐，方便序列化。
 4. **Message 的 content 是 `Vec<ContentBlock>`**：一条消息可含多个块（如 Assistant 消息同时有文本和工具调用）。
-5. **不引入 genai 类型**：message.rs 和 tool.rs 是纯领域模型，不依赖任何 provider 库。转换在 provider 层完成（步骤 5）。
+5. **不引入 genai 类型**：`shared/schema/chat.rs` 和 `tool/trait.rs` 是纯领域模型，不依赖任何 provider 库。转换在 provider 层完成（步骤 5）。

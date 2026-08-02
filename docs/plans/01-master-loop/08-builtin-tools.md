@@ -1,6 +1,6 @@
 # 步骤 8：基础内置工具集
 
-> 文件：`src/agent/tools/{data,http,search,memory,control}.rs`
+> 文件：`src/agent/tool/builtin/{data,http,search,memory,control}.rs`
 > 依赖：[步骤 1](./01-core-types.md)（Tool trait）、[步骤 2](./02-tool-registry.md)（注册）
 
 ---
@@ -14,9 +14,9 @@
 ## 模块结构
 
 ```
-src/agent/tools/
-├── mod.rs          ← 模块登记 + 统一注册函数
-├── script.rs       ← 步骤 7（已完成）
+src/agent/tool/builtin/
+├── mod.rs          ← 模块登记 + 统一注册函数 register_builtin_tools()
+├── script/         ← 步骤 7（已完成，多文件模块）
 ├── data.rs         ← read_data / write_data
 ├── http.rs         ← http_request
 ├── search.rs       ← web_search / web_fetch
@@ -26,7 +26,7 @@ src/agent/tools/
 
 ---
 
-## 8.1 tools/mod.rs：统一注册
+## 8.1 tool/builtin/mod.rs：统一注册
 
 ```rust
 //! 内置工具模块
@@ -38,7 +38,7 @@ pub mod search;
 pub mod memory;
 pub mod control;
 
-use crate::agent::registry::ToolRegistry;
+use crate::agent::tool::ToolRegistry;
 use std::sync::Arc;
 
 /// 注册全部内置工具到 Registry
@@ -49,7 +49,7 @@ pub fn register_builtin_tools(
     workspace: &Path,
     deno_path: &Path,
 ) {
-    // 脚本运行时（步骤 7）
+    // 脚本运行时（步骤 7，script/ 多文件模块）
     registry.register(Arc::new(
         script::ScriptTool::new(deno_path.to_path_buf(), workspace.to_path_buf())
     ));

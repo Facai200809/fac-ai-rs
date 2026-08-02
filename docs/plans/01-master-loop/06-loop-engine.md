@@ -15,7 +15,7 @@
 
 ```
 src/agent/
-└── loop_engine.rs    ← LoopEngine
+└── loop_engine.rs    ← LoopEngine（状态机核心，单文件足够）
 ```
 
 ---
@@ -24,10 +24,10 @@ src/agent/
 
 ```rust
 use crate::agent::provider::LlmProvider;
-use crate::agent::registry::ToolRegistry;
+use crate::agent::tool::ToolRegistry;
 use crate::agent::hook::HookEngine;
 use crate::agent::session::Session;
-use crate::agent::tool::{ToolCall, ToolResult};
+use crate::shared::schema::chat::{ToolCall, ToolResult};
 
 /// Master Loop 引擎——工具使用状态机的核心实现
 pub struct LoopEngine {

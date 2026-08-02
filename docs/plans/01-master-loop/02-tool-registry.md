@@ -1,7 +1,7 @@
 # 步骤 2：ToolRegistry 工具注册中心
 
-> 文件：`src/agent/registry.rs`
-> 依赖：[步骤 1](./01-core-types.md)（Tool trait）
+> 文件：`src/agent/tool/registry.rs`
+> 依赖：[步骤 1](./01-core-types.md)（Tool trait + ToolSpec）
 
 ---
 
@@ -14,16 +14,30 @@
 ## 模块结构
 
 ```
-src/agent/
-└── registry.rs    ← ToolRegistry
+src/agent/tool/
+├── trait.rs       ← 步骤 1（Tool trait + ToolSpec）
+└── registry.rs    ← 步骤 2（ToolRegistry）
 ```
+
+### 现状 → 目标迁移
+
+> ✅ **本步骤已实现**，实现时按以下路径迁移：
+>
+> | 内容 | 现状位置 | 目标位置 | 动作 |
+> |------|---------|---------|------|
+> | `ToolSpec` | `src/agent/registry.rs` | `src/agent/tool/trait.rs` | 与步骤 1 同侧（由步骤 1 负责搬迁） |
+> | `ToolRegistry` | `src/agent/registry.rs` | `src/agent/tool/registry.rs` | 整体移入 tool/ 下 |
+>
+> - 迁移后 `agent/mod.rs` 删除 `pub mod registry;`，改由 `tool/mod.rs` 声明 `pub mod registry;`
+> - 外部访问路径从 `crate::agent::registry::ToolRegistry` 变为 `crate::agent::tool::ToolRegistry`（经 mod.rs re-export）
+> - 同步更新 `registry.rs` 内 `use crate::agent::tool::Tool` 为 `use super::Tool`（同模块内）
 
 ---
 
 ## 2.1 ToolRegistry 结构
 
 ```rust
-use crate::agent::tool::Tool;
+use crate::agent::tool::{Tool, ToolSpec};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -62,17 +76,8 @@ impl ToolRegistry {
 }
 ```
 
-### ToolSpec（工具规格摘要）
-
-```rust
-/// 工具规格——传递给 LLM 的工具描述（不含执行逻辑）
-#[derive(Debug, Clone)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    pub schema: serde_json::Value,
-}
-```
+> `ToolSpec` 定义在 `tool/trait.rs`（步骤 1），本步骤直接引用。
+> `tool_specs()` 遍历注册表汇总各工具的规格供 Provider 注入 LLM。
 
 ---
 

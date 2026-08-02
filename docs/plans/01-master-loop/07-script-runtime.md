@@ -1,6 +1,6 @@
 # 步骤 7：脚本运行时工具（run_script + Deno 沙箱 + 安全校验）
 
-> 文件：`src/agent/tools/script.rs` + `src/agent/tools/sandbox/`
+> 文件：`src/agent/tool/builtin/script/`（多文件模块）
 > 依赖：[步骤 1](./01-core-types.md)（Tool trait）、[步骤 2](./02-tool-registry.md)（注册）
 
 ---
@@ -14,15 +14,15 @@
 ## 模块结构
 
 ```
-src/agent/tools/
-├── mod.rs                  ← 工具模块登记（pub mod script; 等）
-├── script.rs               ← ScriptTool：Tool trait 实现
-└── sandbox/
-    ├── mod.rs              ← 沙箱模块出口
-    ├── runner.rs           ← DenoRunner：实际执行 Deno 进程
-    ├── validator.rs        ← ScriptValidator：静态安全校验
-    └── allowlist.rs        ← 依赖白名单配置
+src/agent/tool/builtin/script/
+├── mod.rs              ← ScriptTool：Tool trait 实现 + 模块出口
+├── runner.rs           ← DenoRunner：实际执行 Deno 进程
+├── validator.rs        ← ScriptValidator：静态安全校验
+└── allowlist.rs        ← 依赖白名单配置
 ```
+
+> 沙箱组件是 `run_script` 的内部实现，不再独立为 `sandbox/` 顶层目录，
+> 而是作为 `script/` 模块内的同级文件，内聚更紧。
 
 ---
 
@@ -35,8 +35,9 @@ src/agent/tools/
 > 不是 LLM 可以配置的参数。
 
 ```rust
-use crate::agent::tool::{Tool, ToolResult, ToolContext};
-use crate::agent::tools::sandbox::{DenoRunner, ScriptValidator};
+use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::chat::ToolResult;
+use super::{DenoRunner, ScriptValidator};  // 同模块内 runner / validator
 
 /// 脚本执行工具——agent 的核心通用能力
 pub struct ScriptTool {

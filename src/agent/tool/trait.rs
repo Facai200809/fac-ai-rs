@@ -1,8 +1,9 @@
-//! Master loop 工具接口与执行上下文
+//! 工具接口定义——Tool trait + ToolContext + ToolSpec
 //!
-//! 定义 [`Tool`] trait 和 [`ToolContext`]——agent 运行时的工具调度接口。
-//! 消息领域的共享类型（`ContentBlock` / `ToolResult` / `ToolCall` / `Message` 等）
-//! 已上提到 `shared::schema::chat`，agent 和 gateway 两头复用。
+//! Tool trait 是 agent 运行时的统一工具调度接口；
+//! ToolSpec 是传递给 LLM 的工具描述（不含执行逻辑）。
+//! 消息领域的共享类型（ContentBlock / ToolResult / ToolCall / Message 等）
+//! 已上提到 shared::schema::chat，agent 和 gateway 两头复用。
 
 use crate::shared::schema::chat::ToolResult;
 
@@ -51,4 +52,19 @@ pub trait Tool: Send + Sync {
     /// - `args`：LLM 生成的调用参数（JSON Value）
     /// - `ctx`：执行上下文（session_id、workspace 路径等）
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
+}
+
+/// 工具规格——传递给 LLM 的工具描述（不含执行逻辑）
+///
+/// 由 [`ToolRegistry::tool_specs`] 生成，供 Provider 层注入 LLM 的 tools 参数。
+/// [`ToolSpec`] 与 [`Tool`] trait 分离：前者只承载 name + description + schema，
+/// 让 Provider 层无需接触 [`Tool`] 的执行逻辑。
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    /// 工具名称
+    pub name: String,
+    /// 工具描述
+    pub description: String,
+    /// 参数 JSON Schema
+    pub schema: serde_json::Value,
 }

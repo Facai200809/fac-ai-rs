@@ -6,10 +6,8 @@
 //! - Tool trait + ToolRegistry
 //! - Session 管理
 
-/// Tool trait + ToolContext（步骤 1）；消息类型已上提到 `shared::schema::chat`
+/// 工具子系统（步骤 1+2）：Tool trait + ToolContext + ToolSpec + ToolRegistry
 pub mod tool;
-/// 工具注册中心（步骤 2）：ToolRegistry + ToolSpec
-pub mod registry;
 /// Hook 引擎（步骤 3）：PreToolUse / PostToolUse 拦截点
 pub mod hook;
 
