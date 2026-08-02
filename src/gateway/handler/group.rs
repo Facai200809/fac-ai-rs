@@ -1,6 +1,4 @@
 //! Group（用户组）handler：用户组资源的增删改查（声明式 View 框架）。
-//!
-//! 文件名为 `group_mgr` 以避免与框架层 `handler/group.rs`（路由组基础设施）混淆。
 
 use sea_orm::Set;
 

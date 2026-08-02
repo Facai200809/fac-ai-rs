@@ -18,7 +18,7 @@
 pub mod auth;
 pub mod conversation;
 pub mod endpoint;
-pub mod group_mgr;
+pub mod group;
 pub mod log;
 pub mod memory;
 pub mod message;

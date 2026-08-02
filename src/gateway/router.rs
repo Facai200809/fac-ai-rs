@@ -8,7 +8,7 @@ use axum::middleware::from_fn_with_state;
 use axum::Router;
 
 use crate::gateway::handler::{
-    auth, conversation, group_mgr, log, memory, message, role, tenant, user,
+    auth, conversation, group, log, memory, message, role, tenant, user,
 };
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
@@ -26,7 +26,7 @@ pub fn build_router(state: AppState) -> Router {
     let router = conversation::group().initialize(router);
     let router = tenant::group().initialize(router);
     let router = user::group().initialize(router);
-    let router = group_mgr::group().initialize(router);
+    let router = group::group().initialize(router);
     let router = role::group().initialize(router);
     let router = log::access::group().initialize(router);
     let router = log::agent::group().initialize(router);
