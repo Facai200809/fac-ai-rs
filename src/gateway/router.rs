@@ -5,6 +5,8 @@
 //! 最后挂载全局 JWT 认证中间件（白名单路径放行，其余需携带有效 token）。
 //! 新增资源时，只需在 [`build_router`] 的 `namespaces` 列表中追加一项。
 
+// selfcheck:ignore-coverage
+
 use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
 use utoipa::openapi::{InfoBuilder, OpenApiBuilder};

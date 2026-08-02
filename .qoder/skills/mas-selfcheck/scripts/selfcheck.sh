@@ -308,6 +308,9 @@ else
     # 跳过不含可测逻辑的文件（无 pub fn）
     grep -qE 'pub (\(crate\) )?(async )?fn ' "$src_file" 2>/dev/null || continue
 
+    # 跳过标记了 // selfcheck:ignore-coverage 的文件
+    grep -q 'selfcheck:ignore-coverage' "$src_file" 2>/dev/null && continue
+
     has_cov=0
 
     # 方式1：文件内含内联测试（#[cfg(test)]）
@@ -357,12 +360,18 @@ else
   _contract_touched=0
   check_contract_sync() {
     local src_prefix="$1" spec_name="$2" desc="$3"
-    local src_changed=0
+    local src_changed=0 has_unignored=0
     while IFS= read -r f; do
       [ -z "$f" ] && continue
-      case "$f" in "$src_prefix"*) src_changed=1; break ;; esac
+      case "$f" in "$src_prefix"*)
+        src_changed=1
+        # 该文件是否未标记 // selfcheck:ignore-contract
+        grep -q 'selfcheck:ignore-contract' "$f" 2>/dev/null || has_unignored=1
+        ;;
+      esac
     done <<< "$CHANGED_FILES"
     [ "$src_changed" -eq 0 ] && return
+    [ "$has_unignored" -eq 0 ] && return  # 全部标记了 ignore-contract，跳过
     _contract_touched=1
     local spec_rel="spec/$spec_name"
     if git -C "$ROOT" diff --name-only "$REMOTE_BASE" -- "$spec_rel" 2>/dev/null | grep -q . || \

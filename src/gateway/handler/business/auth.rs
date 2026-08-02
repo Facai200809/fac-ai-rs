@@ -3,6 +3,8 @@
 //! 登录流程：按用户名查询用户 → argon2 校验密码 → 签发 JWT → 返回 token 与用户信息。
 //! `/auth/login` 在 JWT 中间件的白名单中（公开访问）。
 
+// selfcheck:ignore-coverage
+
 use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 

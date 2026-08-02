@@ -2,6 +2,8 @@
 //!
 //! Tenant 是根实体（无 tenant_id），Create 使用 `active_from_body!` 而非 tenant 版本。
 
+// selfcheck:ignore-coverage
+
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body, Create, Delete, Detail, List, Update};

@@ -2,6 +2,8 @@
 //!
 //! 路由注册通过 [`group`] 返回 `Namespace`，由 `router.rs` 挂载。
 
+// selfcheck:ignore-coverage
+
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};

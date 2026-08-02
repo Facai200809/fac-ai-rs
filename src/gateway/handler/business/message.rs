@@ -5,6 +5,8 @@
 //! - CRUD 端点通过声明式 View（[`List`] / [`Detail`] / [`Create`] / [`Update`] / [`Delete`]）生成，
 //!   自动处理软删过滤、分页、Model → DTO 转换
 
+// selfcheck:ignore-coverage
+
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};

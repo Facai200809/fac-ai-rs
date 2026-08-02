@@ -3,6 +3,8 @@
 //! 三种记忆区域（cold/warm/hot）共享 `MemoryRecord` DTO，
 //! 通过 URL 路径前缀区分（`/memory/cold/...`、`/memory/warm/...`、`/memory/hot/...`）。
 
+// selfcheck:ignore-coverage
+
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};

@@ -1,5 +1,7 @@
 //! Group（用户组）handler：用户组资源的增删改查（声明式 View 框架）。
 
+// selfcheck:ignore-coverage
+
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};

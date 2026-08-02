@@ -109,7 +109,7 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 
 **§测试代码 FAIL（业务源码散落测试）**：测试代码只能放 `src/test/` 模块树（见 `test-rule.md` §1）。将散落在业务文件中的 `#[test]` 函数 / `#[cfg(test)] mod tests` 移入 `src/test/unit/` 下按功能点命名的独立文件。
 
-**§测试覆盖度 WARN（缺少测试覆盖）**：该文件含 `pub fn` 可测逻辑，但既无内联 `#[cfg(test)] mod tests`，也无 `src/test/` 下测试文件引用。建议按功能点在 `src/test/unit/` 新增测试文件。纯转发 / 占位 / 需活体资源的集成逻辑可人工确认后忽略。
+**§测试覆盖度 WARN（缺少测试覆盖）**：该文件含 `pub fn` 可测逻辑，但既无内联 `#[cfg(test)] mod tests`，也无 `src/test/` 下测试文件引用。建议按功能点在 `src/test/unit/` 新增测试文件。纯转发 / 占位 / 需活体资源的集成逻辑可通过注释标记忽略（见下方）。
 
 **§行为契约同步 WARN（spec 未同步）**：本次变更涉及行为契约相关的源码，但对应的 `spec/*.md` 未同步更新。处理方式：
 1. 查看本次 git diff，识别哪些行为发生了变化（新增字段、新增端点、修改认证逻辑等）
@@ -120,6 +120,29 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
    - `src/migration/` → `spec/migration-contract.md`（迁移清单、新增迁移流程）
 3. 阅读对应 spec 文件，补充或更新受影响的行为描述
 4. 更新 spec 后重新运行自检，确认 WARN 消除（spec 文件变更后脚本自动识别为已同步）
+
+## 文件级忽略标记
+
+在源码文件中添加注释标记，可让脚本跳过该文件的特定 WARN 检查：
+
+| 标记 | 跳过的检查 | 适用场景 |
+|------|----------|----------|
+| `// selfcheck:ignore-coverage` | 测试覆盖度 WARN | 声明式框架生成的 CRUD 转发层、路由注册、纯配置代码等不适合单测的文件 |
+| `// selfcheck:ignore-contract` | 行为契约同步 WARN | 文件变更不涉及行为变化（如纯路径重构、格式调整），且目录下所有变更文件都标记了才生效 |
+
+标记放在文件头部（模块注释之后、`use` 之前），一行即可：
+
+```rust
+//! 某某 handler：资源描述。
+
+// selfcheck:ignore-coverage
+
+use crate::...;
+```
+
+> 注意：`ignore-contract` 是按目录前缀批量检测的——只有该前缀下**所有**变更文件都标记了才跳过。部分文件标记不会生效。
+
+---
 
 ## 结果汇报格式
 

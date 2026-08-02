@@ -5,6 +5,8 @@
 //! - [`access`]：访问日志（`/access-log`）
 //! - [`agent`]：智能体日志（`/agent-log`）
 
+// selfcheck:ignore-coverage
+
 use crate::gateway::handler::view::{Detail, List};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;

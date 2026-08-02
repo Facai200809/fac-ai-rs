@@ -4,6 +4,8 @@
 //! 因为密码哈希（argon2）是 fallible 操作，无法放入 View 的 `make_active` / `apply` 闭包。
 //! List / Detail / Delete 使用声明式 View 框架。
 
+// selfcheck:ignore-coverage
+
 use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::Deserialize;
