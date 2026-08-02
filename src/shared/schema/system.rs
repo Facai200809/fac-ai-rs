@@ -38,6 +38,9 @@ pub struct Tenant {
     pub created_at: i64,
     pub updated_at: i64,
 }
+model_dto!(Tenant, crate::shared::models::system::tenant::Model, {
+    id, name, status, created_at, updated_at
+});
 
 /// 用户（不含 password_hash）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -45,6 +48,8 @@ pub struct User {
     pub id: i64,
     pub tenant_id: i64,
     pub username: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
     pub display_name: Option<String>,
     pub group_id: Option<i64>,
     pub status: String,
@@ -52,7 +57,7 @@ pub struct User {
     pub updated_at: i64,
 }
 model_dto!(User, crate::shared::models::system::user::Model, {
-    id, tenant_id, username, display_name, group_id, status, created_at, updated_at
+    id, tenant_id, username, email, phone, display_name, group_id, status, created_at, updated_at
 });
 
 // ── 认证 DTO ──
@@ -76,7 +81,7 @@ pub struct LoginResponse {
 }
 
 /// 角色
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Role {
     pub id: i64,
     pub tenant_id: i64,
@@ -85,6 +90,9 @@ pub struct Role {
     pub created_at: i64,
     pub updated_at: i64,
 }
+model_dto!(Role, crate::shared::models::system::role::Model, {
+    id, tenant_id, name, description, created_at, updated_at
+});
 
 /// 用户组（用于群体记忆，如家庭 / 班级 / 开发小组）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -96,6 +104,9 @@ pub struct Group {
     pub created_at: i64,
     pub updated_at: i64,
 }
+model_dto!(Group, crate::shared::models::system::group::Model, {
+    id, tenant_id, name, description, created_at, updated_at
+});
 
 /// 访问日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -111,6 +122,9 @@ pub struct AccessLog {
     pub created_at: i64,
     pub updated_at: i64,
 }
+model_dto!(AccessLog, crate::shared::models::system::access_log::Model, {
+    id, tenant_id, user_id, method, path, status_code, ip, duration_ms, created_at, updated_at
+});
 
 /// 智能体日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -123,4 +137,112 @@ pub struct AgentLog {
     pub message: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+model_dto!(AgentLog, crate::shared::models::system::agent_log::Model, {
+    id, tenant_id, conversation_id, level, module, message, created_at, updated_at
+});
+
+// ── API 请求 / 响应 DTO ──
+
+/// 创建租户请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateTenantRequest {
+    pub name: String,
+    pub status: String,
+}
+
+/// 更新租户请求（所有字段可选，未提供的不更新）
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateTenantRequest {
+    pub name: Option<String>,
+    pub status: Option<String>,
+}
+
+/// 创建用户请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub password: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub display_name: Option<String>,
+    pub group_id: Option<i64>,
+    pub status: String,
+}
+
+/// 更新用户请求（所有字段可选，未提供的不更新）
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserRequest {
+    pub password: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub display_name: Option<String>,
+    pub group_id: Option<i64>,
+    pub status: Option<String>,
+}
+
+/// 创建用户组请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateGroupRequest {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// 更新用户组请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateGroupRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// 创建角色请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateRoleRequest {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// 更新角色请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateRoleRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// 创建访问日志请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAccessLogRequest {
+    pub user_id: i64,
+    pub method: String,
+    pub path: String,
+    pub status_code: i32,
+    pub ip: String,
+    pub duration_ms: Option<i64>,
+}
+
+/// 更新访问日志请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateAccessLogRequest {
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub status_code: Option<i32>,
+    pub ip: Option<String>,
+    pub duration_ms: Option<i64>,
+}
+
+/// 创建智能体日志请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAgentLogRequest {
+    pub conversation_id: i64,
+    pub level: String,
+    pub module: String,
+    pub message: String,
+}
+
+/// 更新智能体日志请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateAgentLogRequest {
+    pub level: Option<String>,
+    pub module: Option<String>,
+    pub message: Option<String>,
 }

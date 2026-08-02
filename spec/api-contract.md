@@ -149,6 +149,90 @@ HTTP Request
 | PUT | `/message/{id}` | 需要 | 更新消息（role / content / token_count） |
 | DELETE | `/message/{id}` | 需要 | 删除消息（软删） |
 
+### 对话管理（`/conversation`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/conversation/list` | 需要 | 分页查询对话，支持 `user_id` 过滤 |
+| GET | `/conversation/{id}` | 需要 | 查询单条对话 |
+| POST | `/conversation/create` | 需要 | 创建对话 |
+| PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
+| DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
+
+### 租户管理（`/tenant`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/tenant/list` | 需要 | 分页查询租户，支持 `status` 过滤 |
+| GET | `/tenant/{id}` | 需要 | 查询单条租户 |
+| POST | `/tenant/create` | 需要 | 创建租户（根实体，无 tenant_id） |
+| PUT | `/tenant/{id}` | 需要 | 更新租户（name / status） |
+| DELETE | `/tenant/{id}` | 需要 | 删除租户（软删） |
+
+### 用户管理（`/user`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤 |
+| GET | `/user/{id}` | 需要 | 查询单条用户 |
+| POST | `/user/create` | 需要 | 创建用户（含密码哈希，自定义 handler） |
+| PUT | `/user/{id}` | 需要 | 更新用户（password / email / phone / display_name / group_id / status） |
+| DELETE | `/user/{id}` | 需要 | 删除用户（软删） |
+
+### 用户组管理（`/group`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/group/list` | 需要 | 分页查询用户组 |
+| GET | `/group/{id}` | 需要 | 查询单条用户组 |
+| POST | `/group/create` | 需要 | 创建用户组 |
+| PUT | `/group/{id}` | 需要 | 更新用户组（name / description） |
+| DELETE | `/group/{id}` | 需要 | 删除用户组（软删） |
+
+### 角色管理（`/role`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/role/list` | 需要 | 分页查询角色 |
+| GET | `/role/{id}` | 需要 | 查询单条角色 |
+| POST | `/role/create` | 需要 | 创建角色 |
+| PUT | `/role/{id}` | 需要 | 更新角色（name / description） |
+| DELETE | `/role/{id}` | 需要 | 删除角色（软删） |
+
+### 访问日志（`/access_log`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/access_log/list` | 需要 | 分页查询访问日志，支持 `user_id` / `method` / `path` 过滤 |
+| GET | `/access_log/{id}` | 需要 | 查询单条访问日志 |
+| POST | `/access_log/create` | 需要 | 创建访问日志 |
+| PUT | `/access_log/{id}` | 需要 | 更新访问日志 |
+| DELETE | `/access_log/{id}` | 需要 | 删除访问日志（软删） |
+
+### 智能体日志（`/agent_log`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/agent_log/list` | 需要 | 分页查询智能体日志，支持 `conversation_id` / `level` 过滤 |
+| GET | `/agent_log/{id}` | 需要 | 查询单条智能体日志 |
+| POST | `/agent_log/create` | 需要 | 创建智能体日志 |
+| PUT | `/agent_log/{id}` | 需要 | 更新智能体日志 |
+| DELETE | `/agent_log/{id}` | 需要 | 删除智能体日志（软删） |
+
+### 记忆管理（`/memory`）
+
+冷区 / 温区 / 热区三个区域共享相同的 CRUD 结构，通过 URL 路径前缀区分。
+
+| 方法 | 路径模式 | 认证 | 说明 |
+|------|----------|------|------|
+| GET | `/memory/{zone}/list` | 需要 | 分页查询记忆，支持 `entity_id` / `entity_type` 过滤 |
+| GET | `/memory/{zone}/{id}` | 需要 | 查询单条记忆 |
+| POST | `/memory/{zone}/create` | 需要 | 创建记忆 |
+| PUT | `/memory/{zone}/{id}` | 需要 | 更新记忆（entity_id / entity_type / key / value） |
+| DELETE | `/memory/{zone}/{id}` | 需要 | 删除记忆（软删） |
+
+> `{zone}` 取值：`cold` / `warm` / `hot`
+
 ---
 
 ## 6. 响应格式

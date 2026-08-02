@@ -38,7 +38,7 @@ pub struct Session {
 // ── DB 映射 DTO ──
 
 /// 对话
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Conversation {
     pub id: i64,
     pub tenant_id: i64,
@@ -49,6 +49,9 @@ pub struct Conversation {
     pub created_at: i64,
     pub updated_at: i64,
 }
+model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
+    id, tenant_id, user_id, title, model, system_prompt, created_at, updated_at
+});
 
 /// 对话消息（持久化记录）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -83,4 +86,21 @@ pub struct UpdateMessageRequest {
     pub role: Option<String>,
     pub content: Option<String>,
     pub token_count: Option<i32>,
+}
+
+/// 创建对话请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateConversationRequest {
+    pub user_id: i64,
+    pub title: String,
+    pub model: String,
+    pub system_prompt: Option<String>,
+}
+
+/// 更新对话请求（所有字段可选，未提供的不更新）
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateConversationRequest {
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
 }

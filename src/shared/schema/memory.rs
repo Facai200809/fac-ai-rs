@@ -6,6 +6,7 @@
 //! 同时保留原有的 `MemoryEntry` / `MemoryCategory`（agent 运行时抽象类型）。
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 // ── agent 运行时类型 ──
 
@@ -30,7 +31,7 @@ pub struct MemoryEntry {
 // ── DB 映射 DTO ──
 
 /// 记忆存储区域
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryZone {
     Cold,
@@ -43,7 +44,7 @@ pub enum MemoryZone {
 /// `entity_id` + `entity_type` 是多态关联：
 /// - `entity_type = "user"` → 关联 `sys_users.id`
 /// - `entity_type = "group"` → 关联 `sys_groups.id`
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MemoryRecord {
     pub id: i64,
     pub tenant_id: i64,
@@ -54,4 +55,72 @@ pub struct MemoryRecord {
     pub value: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl From<crate::shared::models::memory::cold::Model> for MemoryRecord {
+    fn from(m: crate::shared::models::memory::cold::Model) -> Self {
+        MemoryRecord {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            zone: MemoryZone::Cold,
+            entity_id: m.entity_id,
+            entity_type: m.entity_type,
+            key: m.key,
+            value: m.value,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+impl From<crate::shared::models::memory::warm::Model> for MemoryRecord {
+    fn from(m: crate::shared::models::memory::warm::Model) -> Self {
+        MemoryRecord {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            zone: MemoryZone::Warm,
+            entity_id: m.entity_id,
+            entity_type: m.entity_type,
+            key: m.key,
+            value: m.value,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+impl From<crate::shared::models::memory::hot::Model> for MemoryRecord {
+    fn from(m: crate::shared::models::memory::hot::Model) -> Self {
+        MemoryRecord {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            zone: MemoryZone::Hot,
+            entity_id: m.entity_id,
+            entity_type: m.entity_type,
+            key: m.key,
+            value: m.value,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+// ── API 请求 / 响应 DTO ──
+
+/// 创建记忆请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateMemoryRequest {
+    pub entity_id: i64,
+    pub entity_type: String,
+    pub key: String,
+    pub value: String,
+}
+
+/// 更新记忆请求（所有字段可选，未提供的不更新）
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateMemoryRequest {
+    pub entity_id: Option<i64>,
+    pub entity_type: Option<String>,
+    pub key: Option<String>,
+    pub value: Option<String>,
 }

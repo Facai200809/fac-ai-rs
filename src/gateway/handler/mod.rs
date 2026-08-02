@@ -16,9 +16,16 @@
 //! 参见 [`view`]：声明式 CRUD View 生成器（配置即所得，自动处理软删/分页/转换）。
 
 pub mod auth;
+pub mod conversation;
 pub mod endpoint;
 pub mod group;
+pub mod group_mgr;
+pub mod log;
+pub mod memory;
 pub mod message;
+pub mod role;
+pub mod tenant;
+pub mod user;
 pub mod view;
 
 // 公共基础设施 re-export（对外保持 `crate::gateway::handler::Endpoint` 简洁路径）

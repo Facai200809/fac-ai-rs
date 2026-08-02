@@ -7,7 +7,9 @@
 use axum::middleware::from_fn_with_state;
 use axum::Router;
 
-use crate::gateway::handler::{auth, message};
+use crate::gateway::handler::{
+    auth, conversation, group_mgr, log, memory, message, role, tenant, user,
+};
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
 
@@ -19,8 +21,16 @@ pub fn build_router(state: AppState) -> Router {
     let router: Router<AppState> = Router::new();
     // 认证接口：POST /auth/login（公开）
     let router = auth::auth_group().initialize(router);
-    // 消息管理：POST /message/create、GET /message/list 等
+    // 各资源路由组（按模块注册）
     let router = message::message_group().initialize(router);
+    let router = conversation::conversation_group().initialize(router);
+    let router = tenant::tenant_group().initialize(router);
+    let router = user::user_group().initialize(router);
+    let router = group_mgr::group_group().initialize(router);
+    let router = role::role_group().initialize(router);
+    let router = log::access_log_group().initialize(router);
+    let router = log::agent_log_group().initialize(router);
+    let router = memory::memory_group().initialize(router);
     // 全局 JWT 认证中间件（白名单路径自动放行；from_fn_with_state 注入共享状态）
     let router = router.layer(from_fn_with_state(state.clone(), jwt_auth));
     router.with_state(state)
