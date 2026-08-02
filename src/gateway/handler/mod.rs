@@ -1,12 +1,20 @@
-//! 请求处理器框架（handler framework）。
+//! 请求处理器（handler）。
 //!
-//! 本目录只包含声明式路由框架的基础设施，不包含任何业务逻辑：
+//! 包含两部分：
+//! - 框架基础设施：[`endpoint`] / [`namespace`] / [`view`]
+//! - 业务处理器：[`business`]（按 RESTful 资源拆分的 CRUD handler）
+//!
+//! ## 框架层
+//!
 //! - [`endpoint`]：[`Endpoint`] / [`Req`] / [`NoBody`] / [`NoQuery`] / [`EndpointRegister`]
 //! - [`namespace`]：OpenAPI 文档生成 + [`Namespace`] 命名空间
 //! - [`view`]：声明式 CRUD View 生成器（配置即所得，自动处理软删/分页/转换）
 //!
-//! 业务模块位于 [`crate::gateway::business`]。
+//! ## 业务层
+//!
+//! 参见 [`business`]：各资源的 CRUD handler 实现。
 
+pub mod business;
 pub mod endpoint;
 pub mod namespace;
 pub mod view;

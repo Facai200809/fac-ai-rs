@@ -10,7 +10,7 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::gateway::business::{auth, conversation, group, log, memory, message, tenant, user};
+use crate::gateway::handler::business::{auth, conversation, group, log, memory, message, tenant, user};
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
