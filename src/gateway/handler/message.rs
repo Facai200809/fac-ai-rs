@@ -8,7 +8,7 @@
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Group;
+use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::chat::message;
 use crate::shared::schema::chat::{CreateMessageRequest, Message, UpdateMessageRequest};
@@ -16,7 +16,7 @@ use crate::shared::schema::chat::{CreateMessageRequest, Message, UpdateMessageRe
 // ── 声明式路由注册 ──
 
 /// 消息资源路由组，包含完整 CRUD（声明式 View）。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let list = List::<message::Entity, Message>::new()
         .filters(vec!["conversation_id"])
         .description("分页查询消息列表");
@@ -47,7 +47,7 @@ pub fn group() -> Group<AppState> {
 
     let delete = Delete::<message::Entity, Message>::new().description("删除消息");
 
-    Group::new("message", "消息管理接口", "/message")
+    Namespace::new("message", "消息管理接口", "/message")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)

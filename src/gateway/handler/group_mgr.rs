@@ -5,7 +5,7 @@
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Group;
+use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::system::group;
 use crate::shared::schema::system::{
@@ -13,7 +13,7 @@ use crate::shared::schema::system::{
 };
 
 /// 用户组资源路由组，包含完整 CRUD（声明式 View）。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let list = List::<group::Entity, GroupDto>::new().description("分页查询用户组列表");
 
     let detail = Detail::<group::Entity, GroupDto>::new().description("查询单条用户组");
@@ -39,7 +39,7 @@ pub fn group() -> Group<AppState> {
 
     let delete = Delete::<group::Entity, GroupDto>::new().description("删除用户组");
 
-    Group::new("group", "用户组管理接口", "/group")
+    Namespace::new("group", "用户组管理接口", "/group")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)

@@ -29,7 +29,7 @@ use utoipa::ToSchema;
 
 use crate::gateway::error::ApiError;
 use crate::gateway::handler::endpoint::{Endpoint, EndpointRegister, NoBody, NoQuery, Req};
-use crate::gateway::handler::group::{extract_path_params, DocEntry, EndpointDoc};
+use crate::gateway::handler::namespace::{extract_path_params, DocEntry, EndpointDoc};
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::db::{operator, reader, SoftDeletableEntity};

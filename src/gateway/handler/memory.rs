@@ -6,14 +6,14 @@
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Group;
+use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::memory::{cold, hot, warm};
 use crate::shared::schema::memory::{CreateMemoryRequest, MemoryRecord, UpdateMemoryRequest};
 
 /// 记忆资源路由组，包含冷/温/热三个区域的完整 CRUD。
-pub fn group() -> Group<AppState> {
-    Group::new("memory", "记忆管理接口", "/memory")
+pub fn group() -> Namespace<AppState> {
+    Namespace::new("memory", "记忆管理接口", "/memory")
         // ── 冷区记忆 ──
         .endpoint(
             List::<cold::Entity, MemoryRecord>::new()

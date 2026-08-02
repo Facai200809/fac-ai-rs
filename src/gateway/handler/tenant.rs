@@ -5,13 +5,13 @@
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Group;
+use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::system::tenant;
 use crate::shared::schema::system::{CreateTenantRequest, Tenant, UpdateTenantRequest};
 
 /// 租户资源路由组，包含完整 CRUD（声明式 View）。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let list = List::<tenant::Entity, Tenant>::new()
         .filters(vec!["status"])
         .description("分页查询租户列表");
@@ -38,7 +38,7 @@ pub fn group() -> Group<AppState> {
 
     let delete = Delete::<tenant::Entity, Tenant>::new().description("删除租户");
 
-    Group::new("tenant", "租户管理接口", "/tenant")
+    Namespace::new("tenant", "租户管理接口", "/tenant")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)

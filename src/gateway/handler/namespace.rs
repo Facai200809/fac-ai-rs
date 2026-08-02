@@ -1,13 +1,13 @@
-//! OpenAPI 文档生成 + 路由组。
+//! OpenAPI 文档生成 + 命名空间。
 //!
 //! [`EndpointDoc`] 利用泛型类型信息（[`utoipa::ToSchema`] / [`utoipa::IntoParams`]）
 //! 程序化构建 OpenAPI Operation，无需 `#[utoipa::path]` 注解。
 //! Path 参数从路由字符串（如 `/users/{id}`）自动提取，统一 string 类型。
 //!
-//! [`Group`] 管理一组共享路径前缀的端点，同时负责路由注册和文档生成。
+//! [`Namespace`] 管理一组共享路径前缀的端点，同时负责路由注册和文档生成。
 //!
 //! ```ignore
-//! Group::new("message", "消息管理", "/message")
+//! Namespace::new("message", "消息管理", "/message")
 //!     .endpoint(Endpoint::new("/create", "POST", "创建消息", create_handler))
 //!     .to_openapi();  // 生成 OpenApi spec
 //! ```
@@ -101,8 +101,8 @@ pub struct DocEntry {
 pub trait EndpointDoc: Send + Sync {
     /// 生成此端点的 OpenAPI 文档信息。
     ///
-    /// - `tag`: 路由组名称，用作 OpenAPI tag
-    /// - `path_prefix`: 路由组路径前缀
+    /// - `tag`: 命名空间名称，用作 OpenAPI tag
+    /// - `path_prefix`: 命名空间路径前缀
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry;
 }
 
@@ -190,12 +190,12 @@ where
     }
 }
 
-// ── Group ──
+// ── Namespace ──
 
-/// 路由组：一组共享路径前缀的端点集合。
+/// 命名空间：一组共享路径前缀的端点集合。
 ///
 /// 同时管理路由注册和 OpenAPI 文档生成。
-pub struct Group<S: AppStateTrait> {
+pub struct Namespace<S: AppStateTrait> {
     pub name: &'static str,
     pub description: &'static str,
     pub path_prefix: &'static str,
@@ -205,8 +205,8 @@ pub struct Group<S: AppStateTrait> {
     doc_entries: Vec<Box<dyn EndpointDoc>>,
 }
 
-impl<S: AppStateTrait> Group<S> {
-    /// 创建路由组。
+impl<S: AppStateTrait> Namespace<S> {
+    /// 创建命名空间。
     pub fn new(name: &'static str, description: &'static str, path_prefix: &'static str) -> Self {
         Self {
             name,
@@ -230,19 +230,19 @@ impl<S: AppStateTrait> Group<S> {
         self
     }
 
-    /// 将此组所有端点注册到父 Router 上。
+    /// 将此命名空间下所有端点注册到父 Router 上。
     pub fn initialize(self, parent: Router<S>) -> Router<S> {
-        let mut group_router = Router::new();
+        let mut ns_router = Router::new();
         for reg in self.registrars {
-            group_router = reg(group_router);
+            ns_router = reg(ns_router);
         }
-        parent.nest(self.path_prefix, group_router)
+        parent.nest(self.path_prefix, ns_router)
     }
 
-    /// 生成此路由组的 OpenAPI 文档。
+    /// 生成此命名空间的 OpenAPI 文档。
     ///
     /// 启动时调用一次（或由 CLI `doc-gen` 调用），不依赖任何运行时状态。
-    /// 多个 Group 的文档可通过 `OpenApi::merge` 合并。
+    /// 多个 Namespace 的文档可通过 `OpenApi::merge` 合并。
     pub fn to_openapi(&self) -> utoipa::openapi::OpenApi {
         let mut paths_builder = PathsBuilder::new();
         let mut components_builder = ComponentsBuilder::new();

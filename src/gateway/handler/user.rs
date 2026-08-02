@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::gateway::error::ApiError;
 use crate::gateway::handler::view::{Delete, Detail, List};
-use crate::gateway::handler::{Endpoint, Group, NoQuery, Req};
+use crate::gateway::handler::{Endpoint, Namespace, NoQuery, Req};
 use crate::gateway::AppState;
 use crate::shared::auth;
 use crate::shared::db::{operator, reader};
@@ -95,7 +95,7 @@ fn update_user_handler(
 }
 
 /// 用户资源路由组，包含完整 CRUD。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let list = List::<user::Entity, User>::new()
         .filters(vec!["group_id", "status"])
         .description("分页查询用户列表");
@@ -108,7 +108,7 @@ pub fn group() -> Group<AppState> {
 
     let delete = Delete::<user::Entity, User>::new().description("删除用户");
 
-    Group::new("user", "用户管理接口", "/user")
+    Namespace::new("user", "用户管理接口", "/user")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)

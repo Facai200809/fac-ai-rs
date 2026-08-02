@@ -1,6 +1,6 @@
 //! 路由注册中心。
 //!
-//! 将各资源 Group 统一挂载到 axum 主 Router 上，并注入共享 `AppState`。
+//! 将各资源 Namespace 统一挂载到 axum 主 Router 上，并注入共享 `AppState`。
 //! 最后挂载全局 JWT 认证中间件（白名单路径放行，其余需携带有效 token）。
 //! 新增资源时，只需在 [`build_router`] 中追加一行 `xxx::group().initialize(router)`。
 

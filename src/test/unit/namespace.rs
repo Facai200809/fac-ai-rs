@@ -1,11 +1,11 @@
-//! `gateway::handler::group` 模块单元测试。
+//! `gateway::handler::namespace` 模块单元测试。
 //!
 //! 聚焦纯逻辑：
 //! - `extract_path_params`：从路由字符串提取 `{xxx}` path 参数
 //! - `is_nobody` / `is_noquery`：运行时类型判断
 
 use crate::gateway::handler::endpoint::NoBody;
-use crate::gateway::handler::group::{extract_path_params, is_nobody, is_noquery};
+use crate::gateway::handler::namespace::{extract_path_params, is_nobody, is_noquery};
 
 // ── extract_path_params 测试 ──
 

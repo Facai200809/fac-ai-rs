@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::gateway::error::ApiError;
-use crate::gateway::handler::{Endpoint, Group, NoQuery, Req};
+use crate::gateway::handler::{Endpoint, Namespace, NoQuery, Req};
 use crate::gateway::middleware::jwt;
 use crate::gateway::AppState;
 use crate::shared::auth;
@@ -60,8 +60,8 @@ fn login_handler(
 /// 认证资源路由组。
 ///
 /// 挂载路径前缀 `/auth`，登录端点完整路径为 `/auth/login`。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let login =
         Endpoint::new("/login", "POST", "登录：校验密码并签发 JWT", login_handler);
-    Group::new("auth", "认证接口", "/auth").endpoint(login)
+    Namespace::new("auth", "认证接口", "/auth").endpoint(login)
 }

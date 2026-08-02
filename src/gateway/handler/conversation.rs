@@ -1,17 +1,17 @@
 //! Conversation handler：对话资源的增删改查（声明式 View 框架）。
 //!
-//! 路由注册通过 [`conversation_group`] 返回 `Group`，由 `router.rs` 挂载。
+//! 路由注册通过 [`group`] 返回 `Namespace`，由 `router.rs` 挂载。
 
 use sea_orm::Set;
 
 use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Group;
+use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::chat::conversation;
 use crate::shared::schema::chat::{Conversation, CreateConversationRequest, UpdateConversationRequest};
 
 /// 对话资源路由组，包含完整 CRUD（声明式 View）。
-pub fn group() -> Group<AppState> {
+pub fn group() -> Namespace<AppState> {
     let list = List::<conversation::Entity, Conversation>::new()
         .filters(vec!["user_id"])
         .description("分页查询对话列表");
@@ -52,7 +52,7 @@ pub fn group() -> Group<AppState> {
 
     let delete = Delete::<conversation::Entity, Conversation>::new().description("删除对话");
 
-    Group::new("conversation", "对话管理接口", "/conversation")
+    Namespace::new("conversation", "对话管理接口", "/conversation")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)

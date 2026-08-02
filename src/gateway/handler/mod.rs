@@ -7,7 +7,7 @@
 //
 //! 基础设施拆为两个子模块（`ApiError` 已上提到 [`crate::gateway::error`]）：
 //! - [`endpoint`]：[`Endpoint`] / [`Req`] / [`NoBody`] / [`NoQuery`] / [`EndpointRegister`]
-//! - [`group`]：OpenAPI 文档生成 + [`Group`] 路由组
+//! - [`namespace`]：OpenAPI 文档生成 + [`Namespace`] 命名空间
 //
 //! ## 示例
 //
@@ -18,11 +18,11 @@
 pub mod auth;
 pub mod conversation;
 pub mod endpoint;
-pub mod group;
 pub mod group_mgr;
 pub mod log;
 pub mod memory;
 pub mod message;
+pub mod namespace;
 pub mod role;
 pub mod tenant;
 pub mod user;
@@ -32,4 +32,4 @@ pub mod view;
 pub use crate::gateway::handler::endpoint::{
     AppStateTrait, Endpoint, EndpointRegister, HandlerFn, NoBody, NoQuery, Req,
 };
-pub use crate::gateway::handler::group::{DocEntry, EndpointDoc, Group};
+pub use crate::gateway::handler::namespace::{DocEntry, EndpointDoc, Namespace};
