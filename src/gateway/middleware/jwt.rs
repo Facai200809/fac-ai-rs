@@ -29,7 +29,13 @@ use crate::shared::schema::system::UserRole;
 /// 公开路径白名单（无需 JWT 即可访问）。
 ///
 /// 使用路径前缀匹配，便于覆盖同一模块下的多个公开端点（如 `/auth/login`、`/auth/register`）。
-const PUBLIC_PATHS: &[&str] = &["/auth/login", "/auth/register", "/health"];
+const PUBLIC_PATHS: &[&str] = &[
+    "/auth/login",
+    "/auth/register",
+    "/health",
+    "/swagger-ui",
+    "/api-docs",
+];
 
 /// JWT Claims。
 ///

@@ -258,8 +258,7 @@ Group::new("message", "消息管理接口", "/message")
     .endpoint(delete)
 ```
 
-- 每个资源组 **MUST** 在 `router.rs` 的 `build_router()` 中注册。
-- 新增资源组时 **MUST** 追加一行 `xxx_group().initialize(router)`。
+- 每个资源组 **MUST** 在 `router.rs` 的 `build_router()` 中的 `namespaces` 列表里注册。
 - 路径前缀（如 `/message`）由 Group 定义，端点路径（如 `/list`）由 View 定义，拼接为完整路径 `/message/list`。
 
 ### 路径参数
@@ -270,6 +269,20 @@ Group::new("message", "消息管理接口", "/message")
 ---
 
 ## 8. OpenAPI 文档
+
+### 在线文档（Swagger UI）
+
+Gateway 启动后提供交互式 API 文档界面：
+
+| 路径 | 说明 | 认证 |
+|------|------|------|
+| `/swagger-ui` | Swagger UI 交互式文档 | 公开 |
+| `/api-docs/openapi.json` | OpenAPI 3.0 JSON spec | 公开 |
+
+- 所有 Namespace 的 OpenAPI spec 在启动时合并为一份完整文档。
+- Swagger UI 路径在 JWT 白名单中（无需 token 即可访问）。
+
+### 生成规范
 
 - 每个端点 **SHOULD** 生成 OpenAPI 文档条目（通过 `EndpointDoc` trait）。
 - List 端点 **MUST** 为白名单字段生成查询参数描述。
