@@ -97,7 +97,7 @@
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
 | `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt` |
-| `chat_messages` | 多租户 | `conversation_id`, `role`, `content`, `token_count` |
+| `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count` |
 
 ### memory 模块
 

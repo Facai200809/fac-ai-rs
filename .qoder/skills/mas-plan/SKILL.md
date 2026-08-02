@@ -138,3 +138,20 @@ src/xxx/
 - **伪代码用 Rust 语法**：类型定义用 `pub struct` / `pub trait` / `pub async fn`，不用伪语言
 - **ASCII 图要简洁**：调用关系图控制在 15 行以内，只画核心链路
 - **设计要点说"为什么"**：不要复述"是什么"（代码已经说明了），要说设计理由
+
+### 跨层类型复用（教训）
+
+> 教训来源：master loop 步骤 1 将消息类型放在 `agent/message.rs`，与 `shared/schema/chat.rs` 中已有的消息类型形成了两套平行实现，导致后续持久化时 gateway 与 agent 数据脱节。
+
+**核心原则**：当 `shared/` 中已有同类领域类型，发现其不满足新需求时，**应改造 shared 令其适配，而非在应用层（agent/gateway/worker）另起一套**。
+
+具体表现：
+- agent 需要结构化 content（`Vec<ContentBlock>`），而 shared/schema 的 Message content 是 String
+- 错误做法：在 agent 新建一套独立的 Message 类型
+- 正确做法：将 ContentBlock 上提到 shared/schema，改造现有 Message 适配，agent 和 gateway 共用一套
+
+计划阶段的检查：
+1. 设计每个类型时，先检查 `shared/schema/` 和 `shared/models/` 是否已有同类类型
+2. 如果已有但不满足需求，计划中应写明"改造现有类型"而非"新建"
+3. 跨层共享的领域类型放 `shared/schema/`，纯运行时接口（如 Tool trait）才留在应用层
+4. DB 列类型与 DTO 类型对齐（如 content 用 JSONB，model 用 `Json`，DTO 用 `Vec<ContentBlock>`）

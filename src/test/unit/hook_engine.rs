@@ -12,7 +12,7 @@
 use crate::agent::hook::{
     AuditHook, DoomLoopHook, Hook, HookContext, HookDecision, HookEngine, HookPoint,
 };
-use crate::agent::tool::{ToolCall, ToolResult};
+use crate::shared::schema::chat::{ToolCall, ToolResult};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

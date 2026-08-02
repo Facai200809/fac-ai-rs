@@ -1,41 +1,195 @@
-//! 对话模块 DTO。
+//! 对话模块类型定义。
 //!
-//! 与 `models/chat` 的 DB Entity 一一对应。同时保留 agent 运行时类型
-//! （`ChatRole` / `ChatMessage` / `Session`），二者职责不同：
-//! - agent 运行时类型：LLM 交互过程中的内存结构
-//! - DB 映射 DTO：持久化 + API 对外传输
+//! 三层类型职责分离：
+//! - **核心消息类型**（`ContentBlock` / `MessageRole` / `Message` / `ConversationHistory`）：
+//!   agent 运行时 + gateway DTO 共用的领域模型，不依赖任何 provider 库。
+//! - **工具调用类型**（`ToolResult` / `ToolCall`）：消息内容块的构造来源，同样是跨层共享的数据结构。
+//! - **DB 映射 DTO**（`Conversation` / `MessageRecord` + 请求体）：持久化 + API 对外传输，
+//!   在核心版本上叠加平台字段（id / tenant_id / timestamps 等）。
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::shared::schema::model_dto;
 
-// ── agent 运行时类型 ──
+// ════════════════════════════════════════════════════════════════
+// 核心消息类型（agent + gateway 共用）
+// ════════════════════════════════════════════════════════════════
 
+/// 消息内容块——LLM 输出和工具结果的基本单元
+///
+/// 与 Claude / OpenAI 的 content block 结构对齐。variant 名经
+/// `rename_all = "snake_case"` 转为 `text` / `tool_use` / `tool_result`。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    /// 纯文本
+    Text { text: String },
+    /// 工具调用请求（LLM 发起）
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    /// 工具执行结果（回传给 LLM）
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+/// 消息角色
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ChatRole {
+pub enum MessageRole {
+    System,
     User,
     Assistant,
-    System,
+    /// 工具结果消息（某些 provider 的专用角色）
     Tool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: ChatRole,
+/// 工具执行返回的结果
+///
+/// 由 Tool::call 返回，会被包装成 [`ContentBlock::ToolResult`] 回传给 LLM。
+#[derive(Debug, Clone)]
+pub struct ToolResult {
+    /// 对应的 tool_use_id（让 LLM 知道这是哪个工具调用的结果）
+    pub tool_use_id: String,
+    /// 返回给 LLM 的文本内容
     pub content: String,
+    /// 是否为错误——true 时 loop 不中断，agent 自我修正
+    pub is_error: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Session {
+impl ToolResult {
+    /// 成功结果（`is_error = false`）
+    pub fn ok(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            tool_use_id: tool_use_id.into(),
+            content: content.into(),
+            is_error: false,
+        }
+    }
+
+    /// 可恢复错误（`is_error = true`，不中断 loop）
+    pub fn error(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            tool_use_id: tool_use_id.into(),
+            content: content.into(),
+            is_error: true,
+        }
+    }
+}
+
+/// 从 LLM 响应中解析出的工具调用
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    /// 工具调用唯一标识（provider 返回，用于关联 tool_result）
     pub id: String,
-    pub messages: Vec<ChatMessage>,
-    #[serde(default)]
-    pub turn_count: u32,
+    /// 工具名称
+    pub name: String,
+    /// LLM 生成的调用参数（JSON Value）
+    pub args: serde_json::Value,
 }
 
-// ── DB 映射 DTO ──
+/// 对话消息——master loop 上下文的基本单元（agent 核心版本）
+///
+/// 一条消息的 `content` 可含多个 [`ContentBlock`]（如 Assistant 消息同时有文本和工具调用）。
+/// gateway 用的平台版本见 [`MessageRecord`]，在核心版本上叠加 id / tenant_id 等字段。
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub role: MessageRole,
+    pub content: Vec<ContentBlock>,
+}
+
+impl Message {
+    /// 用户纯文本消息
+    pub fn user(text: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
+    }
+
+    /// 系统提示
+    pub fn system(text: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
+    }
+
+    /// 助手纯文本消息
+    pub fn assistant_text(text: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
+    }
+
+    /// 助手工具调用消息（含 ToolUse blocks）
+    ///
+    /// 将 [`ToolCall`] 列表逐个转换为 [`ContentBlock::ToolUse`]。
+    pub fn assistant_tool_use(tool_calls: Vec<ToolCall>) -> Self {
+        let content = tool_calls
+            .into_iter()
+            .map(|tc| ContentBlock::ToolUse {
+                id: tc.id,
+                name: tc.name,
+                input: tc.args,
+            })
+            .collect();
+        Self {
+            role: MessageRole::Assistant,
+            content,
+        }
+    }
+
+    /// 工具结果消息
+    ///
+    /// 由 [`ToolResult`] 构造一个 [`ContentBlock::ToolResult`] 块。
+    pub fn tool_result(result: &ToolResult) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: result.tool_use_id.clone(),
+                content: result.content.clone(),
+                is_error: result.is_error,
+            }],
+        }
+    }
+}
+
+/// 完整对话历史——Session 持有，每轮追加
+#[derive(Debug, Clone, Default)]
+pub struct ConversationHistory {
+    pub messages: Vec<Message>,
+}
+
+impl ConversationHistory {
+    /// 以 system prompt 初始化对话历史
+    pub fn new(system_prompt: &str) -> Self {
+        let mut history = Self::default();
+        history.append(Message::system(system_prompt));
+        history
+    }
+
+    /// 追加单条消息
+    pub fn append(&mut self, msg: Message) {
+        self.messages.push(msg);
+    }
+
+    /// 批量追加消息
+    pub fn extend(&mut self, msgs: impl IntoIterator<Item = Message>) {
+        self.messages.extend(msgs);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// DB 映射 DTO（gateway 用的平台版本）
+// ════════════════════════════════════════════════════════════════
 
 /// 对话
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -53,21 +207,38 @@ model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
     id, tenant_id, user_id, title, model, system_prompt, created_at, updated_at
 });
 
-/// 对话消息（持久化记录）
+/// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）
+///
+/// `content` 为 `Vec<ContentBlock>`，通过 serde 序列化为 JSONB 存储。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct Message {
+pub struct MessageRecord {
     pub id: i64,
     pub tenant_id: i64,
     pub conversation_id: i64,
     pub role: String,
-    pub content: String,
+    pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
     pub created_at: i64,
     pub updated_at: i64,
 }
-model_dto!(Message, crate::shared::models::chat::message::Model, {
-    id, tenant_id, conversation_id, role, content, token_count, created_at, updated_at
-});
+
+// MessageRecord 的 From<Model> 不能用 model_dto! 宏：
+// model 的 content 是 Json（serde_json::Value），DTO 的 content 是 Vec<ContentBlock>，
+// 中间需要 serde 反序列化转换。
+impl From<crate::shared::models::chat::message::Model> for MessageRecord {
+    fn from(m: crate::shared::models::chat::message::Model) -> Self {
+        Self {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            conversation_id: m.conversation_id,
+            role: m.role,
+            content: serde_json::from_value(m.content).unwrap_or_default(),
+            token_count: m.token_count,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
 
 // ── API 请求 / 响应 DTO ──
 
@@ -76,7 +247,7 @@ model_dto!(Message, crate::shared::models::chat::message::Model, {
 pub struct CreateMessageRequest {
     pub conversation_id: i64,
     pub role: String,
-    pub content: String,
+    pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
 }
 
@@ -84,7 +255,7 @@ pub struct CreateMessageRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateMessageRequest {
     pub role: Option<String>,
-    pub content: Option<String>,
+    pub content: Option<Vec<ContentBlock>>,
     pub token_count: Option<i32>,
 }
 

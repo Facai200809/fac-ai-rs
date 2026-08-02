@@ -33,7 +33,7 @@ pub mod message {
     entity_base_with_tenant!("chat_messages", {
         conversation_id: i64,
         role: String,
-        content: String,
+        content: Json,
         token_count: Option<i32>,
     });
 

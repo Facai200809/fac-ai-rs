@@ -6,9 +6,7 @@
 //! - Tool trait + ToolRegistry
 //! - Session 管理
 
-/// 核心数据结构（步骤 1）：Tool trait 及消息类型，loop 各模块的通用语言
-pub mod message;
-/// 核心数据结构（步骤 1）：Tool trait 及其周边类型
+/// Tool trait + ToolContext（步骤 1）；消息类型已上提到 `shared::schema::chat`
 pub mod tool;
 /// 工具注册中心（步骤 2）：ToolRegistry + ToolSpec
 pub mod registry;

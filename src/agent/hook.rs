@@ -6,7 +6,7 @@
 //!
 //! Hook 是可选的——空的 HookEngine 对 loop 行为无影响。
 
-use crate::agent::tool::{ToolCall, ToolResult};
+use crate::shared::schema::chat::{ToolCall, ToolResult};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tracing::info;

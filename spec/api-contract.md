@@ -149,6 +149,10 @@ HTTP Request
 | PUT | `/message/{id}` | 需要 | 更新消息（role / content / token_count） |
 | DELETE | `/message/{id}` | 需要 | 删除消息（软删） |
 
+> **消息 content 格式**：`content` 字段是结构化的 `Vec<ContentBlock>` 数组（JSONB 存储），
+> 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result`），
+> 支持一条消息同时含文本和工具调用。详见 `shared/schema/chat::ContentBlock`。
+
 ### 对话管理（`/conversation`）
 
 | 方法 | 路径 | 认证 | 说明 |

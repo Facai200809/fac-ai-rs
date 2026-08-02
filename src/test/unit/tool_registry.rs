@@ -6,7 +6,8 @@
 //! - `len` / `is_empty` 边界
 
 use crate::agent::registry::ToolRegistry;
-use crate::agent::tool::{Tool, ToolContext, ToolResult};
+use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::chat::ToolResult;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -58,6 +58,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 |------|------|------|
 | m20260801_000001 | `m20260801_000001_initial.rs` | 初始建表：11 张表 + 18 条索引 |
 | m20260801_000002 | `m20260801_000002_add_user_email_phone.rs` | 增量：`sys_users` 添加 `email` / `phone` 字段 |
+| m20260801_000003 | `m20260801_000003_message_content_to_jsonb.rs` | 增量：`chat_messages.content` VARCHAR → JSONB |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -70,6 +71,12 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 - `ALTER TABLE sys_users ADD COLUMN email VARCHAR NULL`
 - `ALTER TABLE sys_users ADD COLUMN phone VARCHAR NULL`
 - 同时作为**增量迁移的标准模板**，展示未来 Entity 加字段后的迁移编写方式。
+
+### 增量迁移（m000003）
+
+- `ALTER TABLE chat_messages ALTER COLUMN content TYPE JSONB USING content::jsonb`
+- 将消息 content 从 VARCHAR 改为 JSONB，支持存储结构化 `Vec<ContentBlock>`。
+- 使用原生 SQL（`execute_unprepared`），因 sea-query 的 `modify_column` 不支持 PostgreSQL 的 `USING` 子句。
 
 ---
 

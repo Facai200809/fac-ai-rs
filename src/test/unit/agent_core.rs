@@ -4,8 +4,10 @@
 //! - `tool`：ContentBlock serde tag、ToolResult 构造、Tool trait 默认行为
 //! - `message`：Message 各构造函数、ConversationHistory 管理
 
-use crate::agent::message::{ConversationHistory, Message, MessageRole};
-use crate::agent::tool::{ContentBlock, Tool, ToolCall, ToolContext, ToolResult};
+use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::chat::{
+    ContentBlock, ConversationHistory, Message, MessageRole, ToolCall, ToolResult,
+};
 use serde_json::json;
 use std::path::PathBuf;
 
