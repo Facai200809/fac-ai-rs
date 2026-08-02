@@ -37,22 +37,16 @@ shared::models → shared::models::base（仅内部）
 - 模块内部可用 `super::` 或 `crate::shared::models::base::*`。
 - 新增子模块必须在对应 `mod.rs` 中 `pub mod xxx;` 登记，未登记的文件不得被引用。
 - 内部实现细节不要 `pub`；`mod.rs` 决定对外可见面。
-- 新增的 `use` 引入了 crate 外依赖时，确认 `Cargo.toml` 已声明（optional 依赖需配 feature）。
+- 新增的 `use` 引入了 crate 外依赖时，确认 `Cargo.toml` 已声明。
 
-## 3. Feature 门控
-
-- 引用 `shared::db` 或 `shared::models` 的代码，必须处于 `#[cfg(any(feature = "gateway", feature = "worker"))]` 门控下。
-- `sea-orm`、`redis`、`axum` 等 gateway/worker 专用 crate 的使用，同样必须在对应 feature 门控下。
-- `agent` 是 default feature，核心逻辑不得依赖任何 optional crate。
-
-## 4. 错误处理与日志
+## 3. 错误处理与日志
 
 - 默认返回 `anyhow::Result<T>`；gateway handler 使用 `Result<Res, ApiError>`（见 `gateway/handler/error.rs`），通过 `From` 自动转换底层错误。
 - 错误向上传播用 `?`，不要用 `.unwrap()` / `.expect()` 处理可能失败的操作（测试代码除外）。
 - 日志用 `tracing` 宏（`info!` / `warn!` / `error!` / `debug!`），不要用 `println!`（CLI 占位输出除外）。
 - 日志中涉及连接串、密钥等敏感信息时，不要打印完整明文。
 
-## 5. Entity / 数据库约定
+## 4. Entity / 数据库约定
 
 - 新建 sea-orm Entity 必须使用 `models/base.rs` 的宏：
   - 普通表用 `entity_base!("table_name", { ... })`。
@@ -62,27 +56,27 @@ shared::models → shared::models::base（仅内部）
 - 查询逻辑放 `shared/db/`（`reader` 查询、`operator` 增删改），调用方组合 entity + db 泛型方法。
 - 单条用 `reader::one`，全量用 `reader::all`，分页用 `reader::list`（入参 `Pagination`，返回 `PaginatedResult`）。
 
-## 6. 数据结构 / DTO
+## 5. 数据结构 / DTO
 
 - API 请求响应体、枚举、分页结构等放 `shared/schema/`，与 `models/`（数据库 Entity）严格分离。
 - `schema/` 内结构体 derive `Serialize` / `Deserialize`（按需），不含数据库逻辑。
 - TOML 配置字段是 kebab-case（如 `max-concurrency`），Rust 字段是 snake_case，用 `#[serde(rename = "...")]` 映射。
 
-## 7. 配置
+## 6. 配置
 
 - 配置由入口处加载一次：`AppConfig::from_file(...)?` 后立即 `cfg.validate()`。
 - `validate()` 对非法配置直接 `exit(1)`，业务代码只接收已校验的 `&AppConfig` 或其子结构。
 - 业务模块不得自行读文件或重新解析配置。
 - 新增配置字段时，同步更新 `config.toml`、`config.example.toml`、`loader.rs` 结构体与 `validate()` 校验逻辑，三处缺一不可。
 
-## 8. 注释与命名
+## 7. 注释与命名
 
 - 注释用中文，与现有代码风格保持一致。
 - 公开函数必须有 `///` 文档注释，说明用途和关键参数。
 - 模块级 `//!` 注释描述该文件/模块职责。
 - 命名遵循 Rust 惯例：类型 PascalCase、函数变量 snake_case、常量 UPPER_SNAKE_CASE。
 
-## 9. 复用与代码组织
+## 8. 复用与代码组织
 
 - **能复用的绝不重新造轮子**：优先复用项目已有代码和标准库，避免重复实现已存在的功能。
 - **复杂功能先调研社区方案**：引入新依赖前，先确认 crates.io 是否已有成熟、维护活跃的 crate，实在没有才考虑自己实现。
@@ -90,7 +84,7 @@ shared::models → shared::models::base（仅内部）
 - **严禁脚本堆叠式的屎山代码**：大段可复用的逻辑必须抽成函数或模块；同一段代码不得在多处复制粘贴，发现重复即应提取为公共函数。
 - **函数与文件长度控制**：不建议超长 `fn` 和超长单文件；但若业务确有必要允许保留——同样反对为了拆分而拆分，导致大量碎片文件和碎片函数。
 
-## 10. 提交前自检
+## 9. 提交前自检
 
 改动涉及模块依赖时，运行以下命令确认无越界（应全部无输出）：
 

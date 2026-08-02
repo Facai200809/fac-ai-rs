@@ -1,0 +1,171 @@
+# 认证与安全行为契约
+
+> 定义 MAS 系统的认证流程、授权边界和多租户隔离保证。
+> 实现在 `src/gateway/middleware/` 和 `src/shared/auth/`。
+
+---
+
+## 1. JWT 生命周期
+
+### 签发
+
+- JWT **MUST** 在 `/auth/login` 端点签发（用户名密码校验通过后）。
+- 签发函数：`jwt::issue_token(state, user_id, tenant_id, username)`。
+- 密钥来源：`AppState.jwt_secret`（配置项 `[gateway] jwt-secret`）。
+- 有效期：`AppState.jwt_exp_hours`（配置项 `[gateway] jwt-exp-hours`，单位小时）。
+- Token 算法：HS256（`Header::default()`）。
+
+### Claims 结构
+
+```json
+{
+  "user_id": 1234567890,
+  "tenant_id": 1,
+  "username": "admin",
+  "exp": 1722470400
+}
+```
+
+- `exp` 为 UTC 秒级时间戳，**MUST** 等于签发时间 + `jwt_exp_hours * 3600`。
+
+### 验证
+
+- JWT 验证 **MUST** 在全局中间件 `jwt_auth` 中完成（应用到整个 Router）。
+- 验证使用 `jsonwebtoken::decode` + `Validation::default()`（校验 `exp` + 签名）。
+- 验证失败（缺 token / 格式错误 / 过期 / 篡改）**MUST** 返回 `401 Unauthorized`。
+
+---
+
+## 2. 请求认证流程
+
+```
+HTTP Request 到达
+  │
+  ├─ 路径命中 PUBLIC_PATHS 白名单？
+  │    ├─ 是 → 直接放行（不解析 token）
+  │    └─ 否 ↓
+  │
+  ├─ 提取 Authorization: Bearer <token>
+  │    ├─ 缺失 / 格式错误 → 401
+  │    └─ 有效 token ↓
+  │
+  ├─ JWT 验签 + exp 校验
+  │    ├─ 失败 → 401
+  │    └─ 成功 ↓
+  │
+  └─ 提取 Claims → 构造 AuthUser → 注入请求扩展
+       → 请求继续传递到 handler
+```
+
+### Bearer Token 提取
+
+- **MUST** 从 `Authorization` 头提取，前缀 **MUST** 为 `Bearer `（含空格）。
+- Token 前后空白 **MUST** 被 trim。
+- 缺失 `Authorization` 头或前缀不匹配 → `401`。
+
+---
+
+## 3. 白名单放行
+
+### 公开路径
+
+以下路径前缀 **MUST** 无条件放行（不需要 JWT）：
+
+| 路径前缀 | 说明 |
+|----------|------|
+| `/auth/login` | 登录端点 |
+| `/auth/register` | 注册端点（预留） |
+| `/health` | 健康检查 |
+
+### 匹配规则
+
+- 使用 **前缀匹配**（`path.starts_with(p)`），而非精确匹配。
+- 前缀匹配便于覆盖同一模块下的多个公开端点（如 `/auth/login` + `/auth/register`）。
+
+---
+
+## 4. AuthUser 注入
+
+### 数据流
+
+```
+JWT Claims → AuthUser → 请求扩展（Request Extensions） → Req.auth
+```
+
+### 为什么不放 AppState
+
+`AppState` 经 `router.with_state()` 注入一次，所有并发请求共享同一份。
+「当前登录用户」是每请求数据，放共享 State 会导致**用户串号**。
+因此 **MUST** 使用请求扩展（request extensions）传递。
+
+### AuthUser 结构
+
+```rust
+pub struct AuthUser {
+    pub user_id: i64,
+    pub tenant_id: i64,
+    pub username: String,
+}
+```
+
+- 只保留业务必需字段，**MUST NOT** 携带敏感信息（如 `password_hash`）。
+
+### 访问方式
+
+| 方法 | 返回类型 | 适用场景 |
+|------|----------|----------|
+| `req.auth()` | `Result<&AuthUser, ApiError>` | 受保护端点（无 token → 401） |
+| `req.auth_opt()` | `Option<&AuthUser>` | 公开端点（如登录后返回用户信息） |
+
+---
+
+## 5. 多租户强制隔离
+
+### 数据写入
+
+- Create 端点的 `tenant_id` **MUST** 从 `AuthUser.tenant_id` 填充。
+- `active_from_body_tenant!` 宏 **MUST** 在构造 `ActiveModel` 时设置 `tenant_id = auth.tenant_id`。
+- 客户端请求体 **MUST NOT** 包含 `tenant_id` 字段（DTO 定义中不含此字段）。
+
+### 数据读取
+
+- `View::List` 和 `View::All` **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤条件。
+- 用户 **MUST NOT** 能通过 API 访问其他租户的数据。
+- `View::Detail` / `View::Update` / `View::Delete` 当前按 `id` 精确查找，未强制 tenant_id（已知限制）。
+
+---
+
+## 6. 密码安全
+
+### 存储
+
+- 密码 **MUST NOT** 明文存储。
+- 密码哈希 **MUST** 使用 argon2 算法（PHC 格式字符串）。
+- 哈希函数：`shared::auth::hash_password(password) → String`。
+- 验证函数：`shared::auth::verify_password(password, phc_hash) → bool`。
+
+### 登录校验
+
+- 用户不存在和密码错误 **MUST** 返回相同的错误文案。
+- 密码哈希字段 `password_hash` **MUST NOT** 出现在任何 DTO / API 响应中。
+
+### CLI 管理员创建
+
+- `cargo run -- admin add-admin` 通过交互式终端输入创建超级管理员。
+- 密码输入 **MUST** 使用 `rpassword` 安全输入（不回显到终端）。
+- **MUST** 要求密码确认（两次输入一致）。
+- 超级管理员默认 `tenant_id = 1`。
+
+---
+
+## 7. 配置依赖
+
+认证行为依赖以下配置项（`config.toml` `[gateway]` 段）：
+
+| 配置项 | 类型 | 说明 |
+|--------|------|------|
+| `jwt-secret` | String | JWT 签名密钥（**MUST NOT** 为空） |
+| `jwt-exp-hours` | i64 | JWT 有效期（小时，**MUST** > 0） |
+
+- 配置在 `AppConfig::validate()` 中校验，非法值直接 `exit(1)`。
+- 密钥 **MUST NOT** 在日志中打印完整明文。

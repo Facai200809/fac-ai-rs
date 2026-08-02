@@ -157,9 +157,32 @@ check_pattern FAIL "shared 反向依赖上层 (agent/gateway/worker/cli)" \
   "use (crate::|super::)(agent|gateway|worker|cli)\b" "" \
   "$SRC/shared/"
 
-check_pattern FAIL "叶子模块 (config/schema/logger) 互相依赖" \
-  "use (crate::shared::|super::)(config|schema|logger)::" "" \
-  "$SRC/shared/config/" "$SRC/shared/schema/" "$SRC/shared/logger/"
+# 叶子模块互相依赖：config/schema/logger 之间不得互相 import。
+# 注意：同一叶子模块内部子模块引用合法（如 schema/chat.rs 引 schema::model_dto），
+# 故按目录分别检查，仅匹配「另外两个」叶子模块的引用，避免把自引用误报为越界。
+_LEAF_CROSS_HITS=""
+_check_leaf_cross() {
+  local dir="$1" self="$2" others="" files hits
+  files=$(get_files_under "$dir")
+  [ -z "$files" ] && return
+  case "$self" in
+    config)  others="schema|logger" ;;
+    schema)  others="config|logger" ;;
+    logger)  others="config|schema" ;;
+  esac
+  hits=$(grep -rn -E "use (crate::shared::|super::)($others)::" $(echo "$files") 2>/dev/null || true)
+  [ -n "$hits" ] && _LEAF_CROSS_HITS="${_LEAF_CROSS_HITS}${hits}"$'\n'
+}
+_check_leaf_cross "$SRC/shared/config/"  "config"
+_check_leaf_cross "$SRC/shared/schema/"  "schema"
+_check_leaf_cross "$SRC/shared/logger/"  "logger"
+
+if [ -z "$_LEAF_CROSS_HITS" ]; then
+  pass "叶子模块 (config/schema/logger) 互相依赖"
+else
+  fail "叶子模块 (config/schema/logger) 互相依赖"
+  while IFS= read -r line; do [ -n "$line" ] && detail "$line"; done <<< "$_LEAF_CROSS_HITS"
+fi
 
 check_pattern FAIL "models 依赖 db" \
   "use (crate::shared::db|super::db)\b" "" \
@@ -187,8 +210,9 @@ check_pattern WARN "跨模块多级相对路径 (super::super::)" \
 # ════════════════════════════════════════════
 section "§4 错误处理与日志"
 
+# exclude: 跳过注释行（///、//!、//），只检查实际代码中的 .unwrap()/.expect()
 check_pattern WARN "非测试代码中的 .unwrap()/.expect()" \
-  "\.(unwrap|expect)\(" "" \
+  "\.(unwrap|expect)\(" ":[0-9]+:[[:space:]]*//" \
   "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
 
 check_pattern WARN "业务模块中的 println!（应改用 tracing）" \
@@ -310,6 +334,57 @@ else
   if [ "$UNCOVERED" -eq 0 ]; then
     pass "待检业务模块均有测试覆盖"
   fi
+fi
+
+# ════════════════════════════════════════════
+# §行为契约同步
+# 检测涉及行为契约的源码变更是否已同步到 spec/
+# 契约映射：models/db → database, schema/handler → api, middleware/auth → auth, migration → migration
+# ════════════════════════════════════════════
+section "§行为契约同步"
+
+# spec 目录存在性
+if [ ! -d "$ROOT/spec" ] || [ -z "$(find "$ROOT/spec" -name '*.md' -type f 2>/dev/null)" ]; then
+  warn "项目缺少 spec/ 行为契约目录或文件"
+  detail "建议：创建 spec/ 目录并编写行为契约（参考 spec/README.md）"
+elif [ "$ALL" -eq 1 ]; then
+  pass "行为契约同步检查（全量模式跳过增量比对）"
+elif [ -z "$CHANGED_FILES" ]; then
+  pass "行为契约同步检查（无新代码）"
+else
+  # 契约同步检测函数
+  # 用法: check_contract_sync <源码路径前缀> <spec文件名> <描述>
+  _contract_touched=0
+  check_contract_sync() {
+    local src_prefix="$1" spec_name="$2" desc="$3"
+    local src_changed=0
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      case "$f" in "$src_prefix"*) src_changed=1; break ;; esac
+    done <<< "$CHANGED_FILES"
+    [ "$src_changed" -eq 0 ] && return
+    _contract_touched=1
+    local spec_rel="spec/$spec_name"
+    if git -C "$ROOT" diff --name-only "$REMOTE_BASE" -- "$spec_rel" 2>/dev/null | grep -q . || \
+       git -C "$ROOT" ls-files --others --exclude-standard -- "$spec_rel" 2>/dev/null | grep -q .; then
+      pass "$desc — 契约已同步"
+    else
+      warn "$desc — 源码有变更，spec 可能未同步"
+      detail "请检查 spec/$spec_name 是否需要更新"
+    fi
+  }
+
+  check_contract_sync "$SRC/shared/models/"   "database-contract.md" "数据库表结构（models）"
+  check_contract_sync "$SRC/shared/db/"       "database-contract.md" "查询层/操作层（db）"
+  check_contract_sync "$SRC/shared/schema/"   "api-contract.md"      "DTO/请求响应（schema）"
+  check_contract_sync "$SRC/gateway/handler/" "api-contract.md"      "API 端点（handler）"
+  check_contract_sync "$SRC/gateway/router.rs" "api-contract.md"  "路由注册（router）"
+  check_contract_sync "$SRC/gateway/error.rs" "api-contract.md"      "错误码（error）"
+  check_contract_sync "$SRC/gateway/middleware/" "auth-contract.md"  "认证中间件（middleware）"
+  check_contract_sync "$SRC/shared/auth/"    "auth-contract.md"     "密码/认证逻辑（auth）"
+  check_contract_sync "$SRC/migration/"      "migration-contract.md" "迁移脚本（migration）"
+
+  [ "$_contract_touched" -eq 0 ] && pass "行为契约同步检查（无契约相关变更）"
 fi
 
 # ════════════════════════════════════════════

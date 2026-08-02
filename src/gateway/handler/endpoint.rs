@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get, post, put};
@@ -19,6 +19,7 @@ use serde::Serialize;
 use utoipa::{IntoParams, PartialSchema, ToSchema};
 
 use crate::gateway::error::ApiError;
+use crate::gateway::middleware::jwt::AuthUser;
 
 // ── AppState 约束 ──
 
@@ -74,6 +75,9 @@ pub struct Req<Body, Query> {
     path_params: HashMap<String, String>,
     query: Query,
     body: Body,
+    /// 当前登录用户（由 JWT 中间件注入请求扩展，框架自动透传）。
+    /// 公开端点（如登录）或未走认证中间件的请求为 `None`。
+    auth: Option<AuthUser>,
 }
 
 impl<Body, Query> Req<Body, Query> {
@@ -97,6 +101,20 @@ impl<Body, Query> Req<Body, Query> {
         Ok(serde_urlencoded::from_str(&qs)?)
     }
 
+    /// 获取当前登录用户（需要认证）。
+    ///
+    /// 受保护端点调用；若请求未携带有效 token，返回 `Unauthorized`（→ 401）。
+    pub fn auth(&self) -> Result<&AuthUser, ApiError> {
+        self.auth
+            .as_ref()
+            .ok_or_else(|| ApiError::Unauthorized("未认证：缺少有效 token".into()))
+    }
+
+    /// 获取当前登录用户（可选，用于登录 / 注册等公开端点）。
+    pub fn auth_opt(&self) -> Option<&AuthUser> {
+        self.auth.as_ref()
+    }
+
     /// 仅供测试：从原始字段构造 Req。
     #[cfg(test)]
     pub(crate) fn new_for_test(
@@ -108,6 +126,7 @@ impl<Body, Query> Req<Body, Query> {
             path_params,
             query,
             body,
+            auth: None,
         }
     }
 }
@@ -246,13 +265,16 @@ where
 {
     fn register(&self, router: Router<S>) -> Router<S> {
         let h = self.handler.clone();
-        let axum_handler = move |state: State<S>, Path(path_map): Path<HashMap<String, String>>| {
+        let axum_handler = move |state: State<S>,
+                                Path(path_map): Path<HashMap<String, String>>,
+                                auth: Option<Extension<AuthUser>>| {
             let handler = h.clone();
             async move {
                 let req = Req {
                     path_params: path_map,
                     query: NoQuery,
                     body: NoBody,
+                    auth: auth.map(|e| e.0),
                 };
                 Self::_handle(state, req, handler).await
             }
@@ -277,7 +299,10 @@ where
 {
     fn register(&self, router: Router<S>) -> Router<S> {
         let h = self.handler.clone();
-        let axum_handler = move |state: State<S>, Path(path_map): Path<HashMap<String, String>>, uri: Uri| {
+        let axum_handler = move |state: State<S>,
+                                Path(path_map): Path<HashMap<String, String>>,
+                                uri: Uri,
+                                auth: Option<Extension<AuthUser>>| {
             let handler = h.clone();
             async move {
                 let raw_query = uri.query().unwrap_or("");
@@ -289,6 +314,7 @@ where
                     path_params: path_map,
                     query,
                     body: NoBody,
+                    auth: auth.map(|e| e.0),
                 };
                 Self::_handle(state, req, handler).await
             }
@@ -316,6 +342,7 @@ where
         let axum_handler = move |state: State<S>,
                                  Path(path_map): Path<HashMap<String, String>>,
                                  headers: HeaderMap,
+                                 auth: Option<Extension<AuthUser>>,
                                  body: Bytes| {
             let handler = h.clone();
             async move {
@@ -330,6 +357,7 @@ where
                     path_params: path_map,
                     query: NoQuery,
                     body,
+                    auth: auth.map(|e| e.0),
                 };
                 Self::_handle(state, req, handler).await
             }
@@ -359,6 +387,7 @@ where
                                  Path(path_map): Path<HashMap<String, String>>,
                                  uri: Uri,
                                  headers: HeaderMap,
+                                 auth: Option<Extension<AuthUser>>,
                                  body: Bytes| {
             let handler = h.clone();
             async move {
@@ -378,6 +407,7 @@ where
                     path_params: path_map,
                     query,
                     body,
+                    auth: auth.map(|e| e.0),
                 };
                 Self::_handle(state, req, handler).await
             }

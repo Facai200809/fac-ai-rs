@@ -127,11 +127,7 @@ grep -rn "use crate::shared::models" src/shared/db/
 - 每个模块的 `mod.rs` 决定对外可见面；内部实现细节不 `pub`。
 - 新增子模块必须在对应 `mod.rs` 中 `pub mod xxx;` 登记，未登记的 `.rs` 不得被引用。
 
-### 4.3 Feature 门控一致性
-- `db` / `models` 仅在 `gateway` 或 `worker` feature 下编译（见 `shared/mod.rs`）。
-- 任何引用 `shared::db` / `shared::models` 的上层代码，必须同样处于 `#[cfg(any(feature = "gateway", feature = "worker"))]` 之下，否则会编译失败。
-
-### 4.4 配置加载约定
+### 4.3 配置加载约定
 - 配置由入口处加载一次并校验：`AppConfig::from_file(...)?` 后立即 `cfg.validate()`。
 - `validate()` 内部对非法配置直接 `exit(1)`，调用方无需再判空。
 - 业务模块只接收已校验的 `&AppConfig`（或其子结构），不得自行重新读文件。

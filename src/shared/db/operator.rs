@@ -6,6 +6,8 @@ use sea_orm::{
     IntoActiveModel,
 };
 
+use crate::shared::db::SoftDeleteActiveModel;
+
 /// 插入一条记录
 ///
 /// 用法：
@@ -52,6 +54,29 @@ where
     <A::Entity as EntityTrait>::Model: IntoActiveModel<A> + Send,
 {
     Ok(active_model.save(db).await?)
+}
+
+/// 软删一条记录（设置 deleted_at 时间戳，不物理删除）
+///
+/// 复用 update 路径，`updated_at` 由 `before_save` 钩子自动刷新。
+/// 调用方需先用 `reader::one` 加载 Model 再 `into()` 转为 ActiveModel。
+///
+/// 用法：
+/// ```ignore
+/// let model = reader::one(db, User::find_by_id(1)).await?.unwrap();
+/// let active: user::ActiveModel = model.into();
+/// soft_delete(db, active).await?;
+/// ```
+pub async fn soft_delete<A>(
+    db: &DatabaseConnection,
+    mut active_model: A,
+) -> anyhow::Result<<A::Entity as EntityTrait>::Model>
+where
+    A: ActiveModelTrait + ActiveModelBehavior + SoftDeleteActiveModel + Send,
+    <A::Entity as EntityTrait>::Model: IntoActiveModel<A> + Send,
+{
+    active_model.set_deleted_at(chrono::Utc::now().timestamp_millis());
+    Ok(active_model.update(db).await?)
 }
 
 /// 删除一条记录（按 ActiveModel 主键，硬删除）

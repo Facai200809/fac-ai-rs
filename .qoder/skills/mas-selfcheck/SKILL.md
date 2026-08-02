@@ -1,11 +1,11 @@
 ---
 name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md 与 test-rule.md 执行自动化代码自检，覆盖模块依赖方向红线、Feature 门控、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
 ---
 
 # MAS 代码自检
 
-依据 `ARCHITECTURE.md`（架构边界）、`.qoder/rules/coding-rule.md`（编码规则）和 `.qoder/rules/test-rule.md`（测试规范），对**新代码**执行自动化 + 人工 review。
+依据 `ARCHITECTURE.md`（架构边界）、`.qoder/rules/coding-rule.md`（编码规则）、`.qoder/rules/test-rule.md`（测试规范）和 `spec/`（行为契约），对**新代码**执行自动化 + 人工 review。
 
 ## 检查范围
 
@@ -76,13 +76,14 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 |------|----------|------|------|
 | §1 依赖方向 | shared 反向依赖上层、叶子模块互依、models↔db 循环、agent 反向依赖 | 增量 | FAIL |
 | §2 import | 跨模块多级相对路径 `super::super::` | 增量 | WARN |
-| §4 错误处理 | 非测试代码 `.unwrap()`/`.expect()`、业务模块 `println!`（排除 eprintln!） | 增量 | WARN |
-| §5 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
+| §3 错误处理 | 非测试代码 `.unwrap()`/`.expect()`、业务模块 `println!`（排除 eprintln!） | 增量 | WARN |
+| §4 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
 | §测试代码 | `src/test/` 外的业务源码散落测试函数（`#[test]`/`#[tokio::test]`/`#[xxx::test]` 等） | 增量 | FAIL |
 | §测试覆盖度 | 含可测逻辑（`pub fn`）的业务模块缺少测试覆盖（无内联测试也无外部测试引用） | 增量 | WARN |
-| §3 编译 | `cargo check`（默认 agent）+ `cargo check --features gateway,worker`；可选 clippy | 全量 | FAIL |
+| §行为契约同步 | 涉及行为契约的源码（models/db/schema/handler/middleware/auth/migration）有变更但对应 `spec/*.md` 未同步 | 增量 | WARN |
+| §3 编译 | `cargo check`；可选 clippy | 全量 | FAIL |
 
-> 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。Feature 门控通过两次不同 feature 组合的 cargo check 间接验证——若纯 agent 编译失败而全 feature 通过，说明有未门控的可选依赖引用。
+> 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。
 
 ## 人工 Review Checklist
 
@@ -90,11 +91,11 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 
 - [ ] **§2 import**：跨模块引用用绝对路径 `crate::shared::...`，内部才用 `super::`
 - [ ] **§2 可见性**：新增子模块已在对应 `mod.rs` 中 `pub mod xxx;` 登记；内部实现未滥用 `pub`
-- [ ] **§5 Entity**：新建表用了 `entity_base!`/`entity_base_with_tenant!` 宏；固定四字段（id/created_at/updated_at/deleted_at）齐全
-- [ ] **§5 查询**：查询走 `reader::one/all/list`，增删改走 `operator::*`，未在 Entity 内写查询逻辑
-- [ ] **§6 DTO**：请求响应体放 `schema/`，DB Entity 放 `models/`，两者未混放
-- [ ] **§8 注释**：公开函数有 `///` 文档注释；模块有 `//!` 职责说明；注释为中文
-- [ ] **§9 复用（语义级重复检测）**：脚本无法检测重复代码，由 Agent 用语义能力判断：
+- [ ] **§4 Entity**：新建表用了 `entity_base!`/`entity_base_with_tenant!` 宏；固定四字段（id/created_at/updated_at/deleted_at）齐全
+- [ ] **§4 查询**：查询走 `reader::one/all/list`，增删改走 `operator::*`，未在 Entity 内写查询逻辑
+- [ ] **§5 DTO**：请求响应体放 `schema/`，DB Entity 放 `models/`，两者未混放
+- [ ] **§7 注释**：公开函数有 `///` 文档注释；模块有 `//!` 职责说明；注释为中文
+- [ ] **§8 复用（语义级重复检测）**：脚本无法检测重复代码，由 Agent 用语义能力判断：
   - **改名复制粘贴**：判断是否有「仅变量名/类型名不同，控制流和结构完全一致」的代码段。发现即标记，提示提取公共函数。
   - **结构性重复**：多个函数是否走了「几乎相同的编排步骤」（如连接 → 查询 → 映射 → 返回），仅中间细节不同。发现则提示抽象为泛型或 trait。
   - **判断标准**：8 行以上、仅表面差异（变量名、类型参数、字符串字面量）而核心逻辑相同的代码段视为重复；`use`/`#[derive]`/闭括号等模板代码不算。
@@ -104,11 +105,21 @@ bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh
 
 **§1 FAIL（依赖方向越界）**：架构红线。检查 `use crate::` 路径——共享层不能引用应用层，叶子模块不能互引，models 与 db 不能互引。修正方向或经接口/trait 解耦。
 
-**§4 WARN（println/unwrap）**：`println!` 在业务模块中应替换为 `tracing` 宏；`unwrap()/expect()` 应改用 `?` 传播错误。占位代码可暂留，实现时替换。
+**§3 WARN（println/unwrap）**：`println!` 在业务模块中应替换为 `tracing` 宏；`unwrap()/expect()` 应改用 `?` 传播错误。占位代码可暂留，实现时替换。
 
 **§测试代码 FAIL（业务源码散落测试）**：测试代码只能放 `src/test/` 模块树（见 `test-rule.md` §1）。将散落在业务文件中的 `#[test]` 函数 / `#[cfg(test)] mod tests` 移入 `src/test/unit/` 下按功能点命名的独立文件。
 
 **§测试覆盖度 WARN（缺少测试覆盖）**：该文件含 `pub fn` 可测逻辑，但既无内联 `#[cfg(test)] mod tests`，也无 `src/test/` 下测试文件引用。建议按功能点在 `src/test/unit/` 新增测试文件。纯转发 / 占位 / 需活体资源的集成逻辑可人工确认后忽略。
+
+**§行为契约同步 WARN（spec 未同步）**：本次变更涉及行为契约相关的源码，但对应的 `spec/*.md` 未同步更新。处理方式：
+1. 查看本次 git diff，识别哪些行为发生了变化（新增字段、新增端点、修改认证逻辑等）
+2. 对照下表定位需要更新的 spec 文件：
+   - `shared/models/`、`shared/db/` → `spec/database-contract.md`（表结构、查询层契约）
+   - `shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs` → `spec/api-contract.md`（DTO、端点、错误码）
+   - `gateway/middleware/`、`shared/auth/` → `spec/auth-contract.md`（认证流程、密码安全）
+   - `src/migration/` → `spec/migration-contract.md`（迁移清单、新增迁移流程）
+3. 阅读对应 spec 文件，补充或更新受影响的行为描述
+4. 更新 spec 后重新运行自检，确认 WARN 消除（spec 文件变更后脚本自动识别为已同步）
 
 ## 结果汇报格式
 

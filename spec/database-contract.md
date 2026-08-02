@@ -1,0 +1,187 @@
+# 数据库行为契约
+
+> 定义 MAS 系统与 PostgreSQL 交互的全部可观测行为保证。
+> 所有 Entity 定义在 `shared/models/`，查询逻辑在 `shared/db/`。
+
+---
+
+## 1. 主键与 ID 生成
+
+### 保证
+
+- 主键 **MUST** 为 `BIGINT` 类型，列名 `id`，**不自增**。
+- ID **MUST** 由雪花算法（`base::next_id()`）生成，在 ORM 层 `before_save` 钩子中自动填充。
+- 调用方构造 `ActiveModel` 时 **MUST NOT** 手动设置 `id` 字段，**MUST** 使用 `..Default::default()` 省略。
+- 雪花 ID 生成器 **MUST** 在进程启动时初始化（`base::init_snowflake(machine_id, node_id)`），未初始化时 `next_id()` 返回 `0`。
+
+### ID 格式
+
+雪花 ID 由 `machine_id`（0-31）、`node_id`（0-31）和毫秒级时间戳组成，全局唯一且趋势递增。
+
+---
+
+## 2. 时间戳字段
+
+### 固定四字段
+
+每张表 **MUST** 包含以下四个时间戳字段，均存储 **UTC 毫秒级 Unix 时间戳**（`i64`）：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | `BIGINT NOT NULL` | 雪花 ID，主键 |
+| `created_at` | `BIGINT NOT NULL` | 创建时间，insert 时自动填充 |
+| `updated_at` | `BIGINT NOT NULL` | 最后修改时间，每次 save 自动刷新 |
+| `deleted_at` | `BIGINT NULL` | 软删标记，`NULL` = 未删除 |
+
+### 自动管理保证
+
+- `created_at` **MUST** 在首次 insert 时设置，后续 **MUST NOT** 被覆盖。
+- `updated_at` **MUST** 在每次 insert 和 update 时刷新为当前时间。
+- `deleted_at` **MUST** 在 insert 时初始化为 `NULL`。
+- 这三个字段由 `ActiveModelBehavior::before_save` 钩子自动管理，调用方 **MUST NOT** 手动赋值。
+
+---
+
+## 3. 软删除
+
+### 行为保证
+
+- 系统的删除操作 **默认 MUST** 为软删除（设置 `deleted_at` 为当前时间戳）。
+- 声明式 `Delete` View 默认软删，**MAY** 通过 `.hard_delete(true)` 切换为硬删除。
+- 查询操作 **MUST** 自动过滤 `deleted_at IS NULL`，已删除记录对业务不可见。
+
+### 查询过滤
+
+| 查询方式 | 软删过滤 |
+|----------|----------|
+| `reader::one`（Select 查询单条） | 调用方自行 `.filter(deleted_at.is_null())` |
+| `reader::all`（Select 查询全量） | 调用方自行 `.filter(deleted_at.is_null())` |
+| `reader::list`（ListQuery 分页） | 调用方在 filters 中包含 `FilterItem::is_null("deleted_at")` |
+| `View::Detail` / `View::Update` / `View::Delete` | 框架自动添加 `deleted_at IS NULL` |
+| `View::List` / `View::All` | 框架自动添加 `deleted_at IS NULL` |
+
+---
+
+## 4. 多租户隔离
+
+### 表分类
+
+| 类型 | 宏 | tenant_id 字段 | 示例 |
+|------|-----|----------------|------|
+| 根实体 | `entity_base!` | 无 | `sys_tenants` |
+| 多租户表 | `entity_base_with_tenant!` | `BIGINT NOT NULL` | `sys_users`, `chat_messages` 等 |
+
+### 隔离保证
+
+- 多租户表的每条记录 **MUST** 携带 `tenant_id`，标识所属租户。
+- `tenant_id` 在 Create 时由 `active_from_body_tenant!` 宏从 `AuthUser.tenant_id` 自动填充，**MUST NOT** 来自客户端请求体。
+- `View::List` 和 `View::All` **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤条件，用户只能看到自己租户的数据。
+- `View::Detail` / `View::Update` / `View::Delete` 当前 **不强制** tenant_id 过滤（按 id 精确查找），未来 **SHOULD** 补充。
+
+---
+
+## 5. 表清单
+
+### system 模块
+
+| 表名 | 类型 | 业务字段 | 唯一约束 |
+|------|------|----------|----------|
+| `sys_tenants` | 根实体 | `name`, `status` | - |
+| `sys_users` | 多租户 | `username`, `password_hash`, `email`, `phone`, `display_name`, `group_id`, `status` | `username` |
+| `sys_roles` | 多租户 | `name`, `description` | - |
+| `sys_groups` | 多租户 | `name`, `description` | - |
+| `sys_access_logs` | 多租户 | `user_id`, `method`, `path`, `status_code`, `ip`, `duration_ms` | - |
+| `sys_agent_logs` | 多租户 | `conversation_id`, `level`, `module`, `message` | - |
+
+### chat 模块
+
+| 表名 | 类型 | 业务字段 |
+|------|------|----------|
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt` |
+| `chat_messages` | 多租户 | `conversation_id`, `role`, `content`, `token_count` |
+
+### memory 模块
+
+| 表名 | 类型 | 业务字段 |
+|------|------|----------|
+| `mem_cold` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
+| `mem_warm` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
+| `mem_hot` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
+
+---
+
+## 6. 索引约定
+
+### 关联索引
+
+系统 **MUST NOT** 创建外键约束，但 **MUST** 为所有关联字段创建普通索引。
+
+索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
+
+### 索引清单（18 条）
+
+| 表 | 索引列 |
+|----|--------|
+| `sys_users` | `group_id` |
+| `sys_users` | `tenant_id` |
+| `sys_roles` | `tenant_id` |
+| `sys_groups` | `tenant_id` |
+| `sys_access_logs` | `user_id` |
+| `sys_access_logs` | `tenant_id` |
+| `sys_agent_logs` | `conversation_id` |
+| `sys_agent_logs` | `tenant_id` |
+| `chat_conversations` | `user_id` |
+| `chat_conversations` | `tenant_id` |
+| `chat_messages` | `conversation_id` |
+| `chat_messages` | `tenant_id` |
+| `mem_cold` | `entity_id`, `entity_type`（复合） |
+| `mem_cold` | `tenant_id` |
+| `mem_warm` | `entity_id`, `entity_type`（复合） |
+| `mem_warm` | `tenant_id` |
+| `mem_hot` | `entity_id`, `entity_type`（复合） |
+| `mem_hot` | `tenant_id` |
+
+---
+
+## 7. 查询层契约
+
+### reader（查询）
+
+| 函数 | 签名 | 用途 |
+|------|------|------|
+| `reader::one` | `(db, Select<E>) → Option<Model>` | 单条查询，调用方构建 Select |
+| `reader::all` | `(db, Select<E>) → Vec<Model>` | 全量查询，调用方构建 Select |
+| `reader::list` | `(db, ListQuery) → PaginatedResult<Vec<Model>>` | 分页查询，配置式过滤 + 排序 |
+
+### operator（增删改）
+
+| 函数 | 签名 | 用途 |
+|------|------|------|
+| `operator::insert` | `(db, ActiveModel) → Model` | 插入，触发 `before_save(insert=true)` |
+| `operator::update` | `(db, ActiveModel) → Model` | 更新，触发 `before_save(insert=false)` |
+| `operator::soft_delete` | `(db, ActiveModel) → Model` | 软删，设置 `deleted_at` |
+| `operator::delete` | `(db, ActiveModel) → DeleteResult` | 硬删，物理删除行 |
+
+### 过滤操作符
+
+`FilterFunc` 支持的操作符及其语义：
+
+| 操作符 | 语义 | 值类型 |
+|--------|------|--------|
+| `EQ` | 等于 | 非空 |
+| `NE` | 不等于 | 非空 |
+| `GT` / `GTE` / `LT` / `LTE` | 比较 | 非空 |
+| `LIKE` | 模糊匹配（自动包裹 `%`） | String |
+| `NULL` | 为空 | 无 |
+| `NotNull` | 非空 | 无 |
+| `IN` | 在集合中 | List |
+
+非法字段名 **MUST** 返回错误（不静默忽略）。
+
+---
+
+## 8. 分页保证
+
+- `Pagination::new(page, per_page)` **MUST** 将 `page` 下限钳为 `1`，`per_page` 范围钳为 `1..=200`。
+- `offset` 计算公式：`(page - 1) * per_page`。
+- `total_pages` 计算公式：`total.div_ceil(per_page)`，`total = 0` 时 `total_pages = 0`。

@@ -4,7 +4,7 @@
 //!
 //! 运行方式：
 //! ```bash
-//! cargo test --features gateway --lib -- db_conn --ignored --nocapture
+//! cargo test --lib -- db_conn --ignored --nocapture
 //! ```
 
 use sea_orm::ConnectionTrait;

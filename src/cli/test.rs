@@ -8,7 +8,7 @@ pub enum TestCommand {
     Unit,
     /// 运行集成测试（tests/ 目录下的测试）
     Integration,
-    /// 运行端到端测试（需要 gateway、worker feature）
+    /// 运行端到端测试
     E2e,
     /// 运行临时 / 草稿测试（被 #[ignore] 标记的用例）
     Tmp,
@@ -29,7 +29,7 @@ impl TestCommand {
         match self {
             Self::Unit => vec!["--lib", "--bins"],
             Self::Integration => vec!["--tests"],
-            Self::E2e => vec!["--features", "gateway,worker", "--test", "e2e"],
+            Self::E2e => vec!["--test", "e2e"],
             Self::Tmp => vec!["--lib", "--", "--ignored"],
         }
     }

@@ -8,6 +8,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::shared::schema::model_dto;
+
 // ── 系统级 DTO（非 DB 映射） ──
 
 /// 系统健康检查响应
@@ -48,6 +50,29 @@ pub struct User {
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+model_dto!(User, crate::shared::models::system::user::Model, {
+    id, tenant_id, username, display_name, group_id, status, created_at, updated_at
+});
+
+// ── 认证 DTO ──
+
+/// 登录请求
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+/// 登录响应
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoginResponse {
+    /// JWT 访问令牌
+    pub token: String,
+    /// 令牌有效期（秒）
+    pub expires_in: i64,
+    /// 当前用户信息（不含敏感字段）
+    pub user: User,
 }
 
 /// 角色

@@ -4,7 +4,7 @@
 //!
 //! 运行方式：
 //! ```bash
-//! cargo test --features gateway --lib -- redis_conn --ignored --nocapture
+//! cargo test --lib -- redis_conn --ignored --nocapture
 //! ```
 
 use redis::AsyncCommands;

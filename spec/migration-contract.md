@@ -1,0 +1,174 @@
+# 数据迁移行为契约
+
+> 定义 MAS 系统数据库 schema 迁移的全部行为保证。
+> 实现在 `src/migration/`，基于 sea-orm-migration 2.0 框架。
+
+---
+
+## 1. 迁移框架
+
+### 技术栈
+
+- **sea-orm-migration 2.0**：提供版本化迁移、历史追踪、幂等执行。
+- **PostgreSQL**：目标数据库。
+
+### 执行入口
+
+```bash
+cargo run -- migration
+```
+
+- 执行 `Migrator::up(&db, None)`，应用所有未执行的迁移。
+- 迁移历史记录在 `_seaql_migrations` 表中，框架自动管理。
+
+---
+
+## 2. 幂等性保证
+
+- 迁移 **MUST** 是幂等的：重复执行 `cargo run -- migration` **MUST NOT** 重复应用已完成的迁移。
+- 框架通过 `_seaql_migrations` 表记录已应用的迁移版本，每次执行只应用新增迁移。
+- 无新增迁移时，执行 **MUST** 立即返回成功（no-op）。
+
+---
+
+## 3. 迁移版本管理
+
+### 命名规范
+
+```
+m{YYYYMMDD}_{6位序号}_{描述}.rs
+```
+
+- `YYYYMMDD`：创建日期
+- `6位序号`：000001 开始，按顺序递增
+- `描述`：下划线分隔的英文短语
+
+示例：`m20260801_000001_initial.rs`
+
+### 执行顺序
+
+- 迁移 **MUST** 按 `Migrator::migrations()` 中的声明顺序执行。
+- 新增迁移 **MUST** 追加到列表末尾，**MUST NOT** 插入到已有迁移之间。
+
+---
+
+## 4. 当前迁移清单
+
+| 版本 | 文件 | 内容 |
+|------|------|------|
+| m20260801_000001 | `m20260801_000001_initial.rs` | 初始建表：11 张表 + 18 条索引 |
+| m20260801_000002 | `m20260801_000002_add_user_email_phone.rs` | 增量：`sys_users` 添加 `email` / `phone` 字段 |
+
+### 初始迁移（m000001）覆盖范围
+
+- 全部 11 张表的 `CREATE TABLE`
+- 全部 18 条关联索引的 `CREATE INDEX`
+- 不含 `email` / `phone` 字段（由增量迁移 m000002 添加）
+
+### 增量迁移（m000002）
+
+- `ALTER TABLE sys_users ADD COLUMN email VARCHAR NULL`
+- `ALTER TABLE sys_users ADD COLUMN phone VARCHAR NULL`
+- 同时作为**增量迁移的标准模板**，展示未来 Entity 加字段后的迁移编写方式。
+
+---
+
+## 5. 迁移脚本编写规范
+
+### 结构模板
+
+```rust
+use sea_orm_migration::prelude::*;
+use sea_orm_migration::sea_query::{Alias, ColumnDef, Table};
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // 正向迁移 DDL
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // 回滚 DDL（反序操作）
+    }
+}
+```
+
+### 保证
+
+- 每个迁移 **MUST** 实现 `up()`（正向）和 `down()`（回滚）。
+- `down()` **MUST** 撤销 `up()` 的所有变更（反序操作）。
+- `down()` 中 DROP TABLE **MUST** 按反依赖顺序执行（子表先于父表）。
+
+### 字段类型映射
+
+| Rust 类型 | PostgreSQL 类型 |
+|-----------|-----------------|
+| `i64` | `BIGINT` |
+| `i32` | `INTEGER` |
+| `String` | `VARCHAR` |
+| `Option<String>` | `VARCHAR NULL` |
+| `Option<i64>` | `BIGINT NULL` |
+
+### 基础字段辅助函数
+
+初始迁移提供可复用的列定义辅助函数：
+
+| 函数 | 生成列 | 约束 |
+|------|--------|------|
+| `col_id()` | `id` | `BIGINT NOT NULL PRIMARY KEY` |
+| `col_tenant()` | `tenant_id` | `BIGINT NOT NULL` |
+| `col_created()` | `created_at` | `BIGINT NOT NULL` |
+| `col_updated()` | `updated_at` | `BIGINT NOT NULL` |
+| `col_deleted()` | `deleted_at` | `BIGINT NULL` |
+
+---
+
+## 6. 新增迁移流程（Entity 变更后）
+
+当 Entity 定义发生变化（新增字段、新增表、修改字段类型等）时：
+
+1. **修改 Entity 定义**（`shared/models/`）
+2. **创建迁移脚本**：复制 `m20260801_000002_add_user_email_phone.rs` 为新文件，改名、改内容
+3. **注册迁移**：在 `migration/mod.rs` 的 `Migrator::migrations()` 列表末尾追加
+4. **执行迁移**：`cargo run -- migration`
+5. **验证**：确认数据库 schema 与 Entity 定义一致
+
+### 迁移 vs Entity 的一致性保证
+
+- 迁移脚本是 **数据库 schema 的唯一真实来源**。
+- Entity 定义是 **ORM 查询的类型来源**。
+- 两者 **MUST** 保持一致：Entity 声明了字段，迁移脚本就必须创建对应列。
+- 迁移脚本创建了列，Entity 就必须声明对应字段。
+- 不一致会导致运行时查询错误。
+
+---
+
+## 7. 已废弃的迁移方式
+
+### CREATE TABLE IF NOT EXISTS（已废弃）
+
+项目早期使用 `auto.rs` 的 `Schema::create_table_from_entity` + `IF NOT EXISTS` 方案。
+
+**已废弃原因**：`CREATE TABLE IF NOT EXISTS` 在表已存在时整条跳过，PostgreSQL 不做 schema diff，导致 Entity 新增字段无法同步到已有表。
+
+**当前方案**：sea-orm-migration 版本化迁移，支持增量 `ALTER TABLE`。
+
+---
+
+## 8. 配置依赖
+
+迁移使用与 Gateway/Worker 相同的数据库配置：
+
+| 配置项 | 说明 |
+|--------|------|
+| `[database] host` | PostgreSQL 主机 |
+| `[database] port` | PostgreSQL 端口 |
+| `[database] username` | 数据库用户名 |
+| `[database] password` | 数据库密码 |
+| `[database] database` | 数据库名 |
+
+- 迁移 **MUST** 使用与运行时相同的数据库连接（`shared::db::connector::connect`）。
+- 迁移 **MUST NOT** 连接到不同的数据库实例。

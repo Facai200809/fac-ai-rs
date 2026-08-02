@@ -4,6 +4,7 @@
 //! - [`config`]：`shared/config` 模块（配置校验、url 编码）。
 //! - [`base`]：`shared/models/base` 模块（雪花 ID、时间戳）。
 //! - [`pagination`]：`shared/schema/common` 模块（分页边界、offset）。
+//! - [`soft_delete`]：软删 trait（`SoftDeletableEntity` / `SoftDeleteActiveModel`）+ `FilterItem` 构造。
 //! - [`migration`]：`migration` 模块（索引命名、关联声明完整性）。
 //! - [`endpoint`]：`gateway::handler::endpoint` 模块（body 反序列化、path 提取）。
 //! - [`group`]：`gateway::handler::group` 模块（路径参数提取、类型判断）。
@@ -16,3 +17,4 @@ pub mod group;
 pub mod logger;
 pub mod migration;
 pub mod pagination;
+pub mod soft_delete;

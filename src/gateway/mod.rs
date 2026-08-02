@@ -12,7 +12,7 @@
 //!
 //! ## 启动
 //!
-//! 通过 CLI 子命令触发：`cargo run --features gateway -- gateway`
+//! 通过 CLI 子命令触发：`cargo run -- gateway`
 
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::connector;
@@ -29,9 +29,16 @@ pub use crate::gateway::error::ApiError;
 // ── 应用状态 ──
 
 /// Gateway 共享状态，在 [`run`] 中构造并注入到所有 handler。
+///
+/// 只放跨请求共享的不可变资源（数据库连接、JWT 配置）。
+/// 「当前登录用户」属每请求数据，由 JWT 中间件写入请求扩展，不进 AppState。
 #[derive(Clone)]
 pub struct AppState {
     pub db: sea_orm::DatabaseConnection,
+    /// JWT 签名密钥（来自配置，启动时注入一次）
+    pub jwt_secret: String,
+    /// JWT 有效期（小时）
+    pub jwt_exp_hours: i64,
 }
 
 /// Gateway 服务启动入口。
@@ -45,7 +52,11 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let db = connector::connect(&cfg.database).await?;
-        let state = AppState { db };
+        let state = AppState {
+            db,
+            jwt_secret: cfg.gateway.jwt_secret.clone(),
+            jwt_exp_hours: cfg.gateway.jwt_exp_hours,
+        };
         let app = crate::gateway::router::build_router(state);
 
         let listener = tokio::net::TcpListener::bind(&addr).await?;

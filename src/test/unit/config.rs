@@ -26,6 +26,8 @@ fn valid_config() -> AppConfig {
         gateway: GatewayConfig {
             host: "0.0.0.0".into(),
             port: 8080,
+            jwt_secret: "test-secret".into(),
+            jwt_exp_hours: 24,
         },
         agent: AgentConfig {
             mcp_enable: true,

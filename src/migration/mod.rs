@@ -1,21 +1,41 @@
 //! 数据库迁移模块。
 //!
-//! 与 `agent` / `gateway` / `worker` 同级，作为应用层模块存在。
-//! 依赖方向：`migration → shared::models + shared::db`，天然合法。
+//! 基于 sea-orm-migration 框架，支持版本化增量迁移。
+//! 迁移历史记录在 `_seaql_migrations` 表中，框架自动追踪已执行的迁移。
 //!
-//! ## 子模块
+//! ## 使用方式
 //!
-//! - [`auto`]：基于 sea-orm `Schema` API，从 Entity 定义自动生成
-//!   `CREATE TABLE IF NOT EXISTS`，适合开发环境 / 初始部署的一键建表。
-//! - [`relations`]：关联字段索引管理——不建外键约束，但为所有关联字段
-//!   建普通索引，保障查询性能。
-//! - 未来增量迁移脚本按时间线追加（如 `m20260901_add_xxx.rs`）。
+//! ```bash
+//! cargo run -- migration        # 执行所有未应用的迁移
+//! ```
 //!
-//! ## 设计取舍
+//! ## 新增迁移
 //!
-//! 当前阶段（从零建库）用 `auto` + `relations` 即可，Model 改了表结构自动跟着变。
-//! 将来需要增量 `ALTER TABLE` 时再引入 `sea-orm-migration` 框架，
-//! 不影响 `auto` / `relations` 的使用。
+//! Entity 新增字段 / 新增表后，创建迁移脚本：
+//! 1. 新建 `m{YYYYMMDD}_{序号}_{描述}.rs`
+//! 2. 实现 `MigrationTrait`（`up()` + `down()`）
+//! 3. 在 [`Migrator::migrations`] 中追加注册
+//!
+//! 参考 [`m20260801_000001_initial`]（建表模板）和
+//! [`m20260801_000002_add_user_email_phone`]（增量 ALTER 模板）。
 
-pub mod auto;
-pub mod relations;
+pub mod m20260801_000001_initial;
+pub mod m20260801_000002_add_user_email_phone;
+
+use sea_orm_migration::prelude::*;
+
+/// 迁移注册器。
+///
+/// sea-orm-migration 框架通过此结构体发现并执行全部迁移。
+/// 迁移按声明顺序执行，每个迁移只执行一次（历史记录在 `_seaql_migrations` 表）。
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![
+            Box::new(m20260801_000001_initial::Migration),
+            Box::new(m20260801_000002_add_user_email_phone::Migration),
+        ]
+    }
+}

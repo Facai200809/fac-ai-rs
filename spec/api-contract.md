@@ -1,0 +1,208 @@
+# HTTP API 行为契约
+
+> 定义 MAS Gateway 层暴露的 HTTP API 行为保证。
+> 实现在 `src/gateway/`，基于 axum 0.8 + utoipa OpenAPI。
+
+---
+
+## 1. 请求处理流水线
+
+```
+HTTP Request
+  → JWT 中间件（白名单放行 / 验签注入 AuthUser）
+    → Endpoint 框架（Path 提取 → Query 反序列化 → Body 反序列化）
+      → Handler 业务函数（State + Req → Result<Res, ApiError>）
+        → 成功：(200, JSON(Res))
+        → 失败：ApiError → HTTP 错误响应
+```
+
+### 反序列化保证
+
+- Body 反序列化 **MUST** 按 `Content-Type` 选择解析器：
+  - `application/x-www-form-urlencoded` → `serde_urlencoded`
+  - 其他（含无 Content-Type）→ `serde_json`
+- Body 反序列化失败 **MUST** 返回 `422 Unprocessable Entity`，响应体为错误描述文本。
+- Query 反序列化失败 **MUST** 返回 `422`。
+
+---
+
+## 2. 错误码契约
+
+### 统一错误类型
+
+所有 API 错误 **MUST** 通过 `ApiError` 表达，映射到 HTTP 状态码：
+
+| ApiError 变体 | HTTP 状态码 | 响应体 | 触发场景 |
+|---------------|-------------|--------|----------|
+| `Validation` | 422 | 错误描述文本 | Body / Query 反序列化失败 |
+| `Unauthorized` | 401 | 错误描述文本 | 未认证 / token 失效 / 用户名密码错误 |
+| `NotFound` | 404 | 错误描述文本 | 资源不存在 |
+| `Internal` | 500 | `"Internal Server Error"` | DB / IO 等内部错误 |
+
+### 安全保证
+
+- `Internal` 错误 **MUST NOT** 在响应体中暴露内部错误详情（避免信息泄露）。
+- 内部错误详情 **MUST** 通过 `tracing::error!` 记录到日志。
+- 登录失败（用户不存在 / 密码错误）**MUST** 返回相同的错误文案（`"用户名或密码错误"`），避免用户名枚举。
+
+---
+
+## 3. 统一请求上下文 `Req<Body, Query>`
+
+所有 handler 接收统一请求上下文，由框架在进入 handler 前完成提取和反序列化：
+
+| 访问方法 | 返回类型 | 失败行为 |
+|----------|----------|----------|
+| `req.body()` | `&Body` | 不可能失败（已反序列化） |
+| `req.query()` | `&Query` | 不可能失败 |
+| `req.path::<T>()` | `Result<T, ApiError>` | 提取失败 → `Internal` |
+| `req.auth()` | `Result<&AuthUser, ApiError>` | 未认证 → `Unauthorized` |
+| `req.auth_opt()` | `Option<&AuthUser>` | 公开端点使用 |
+
+### HTTP 方法与 Body/Query 组合
+
+| 方法 | Body | Query | 说明 |
+|------|------|-------|------|
+| GET / DELETE | `NoBody` | 可选 | 无请求体端点 |
+| POST / PUT | 必须实现 `DeserializeOwned` | 可选 | 带请求体端点 |
+
+- GET / DELETE 端点 **MUST NOT** 声明带请求体的 Body 类型（编译时通过泛型约束阻止）。
+- POST / PUT 端点 **MUST NOT** 使用 `NoBody`。
+
+---
+
+## 4. 声明式 CRUD View 端点
+
+### 端点模板
+
+每个资源组通过声明式 View 自动生成标准 CRUD 端点：
+
+| View | HTTP | 默认路径 | 说明 |
+|------|------|----------|------|
+| `List` | GET | `/list` | 分页列表，支持白名单字段过滤 |
+| `All` | GET | `/all` | 全量列表，不分页 |
+| `Detail` | GET | `/{id}` | 单条详情 |
+| `Create` | POST | `/create` | 创建资源 |
+| `Update` | PUT | `/{id}` | 更新资源（部分更新） |
+| `Delete` | DELETE | `/{id}` | 删除资源（默认软删） |
+
+### List 端点行为
+
+- **MUST** 接受 `page`（默认 1）和 `per_page`（默认 20）查询参数。
+- **MUST** 自动过滤 `deleted_at IS NULL`。
+- **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤（多租户隔离）。
+- **MUST** 接受白名单声明字段作为等值过滤条件（从 query string 提取）。
+- **MUST** 返回 `PaginatedResult<Vec<Dto>>`。
+
+### All 端点行为
+
+- 同 List 但不分页，返回全量匹配记录。
+- 同样 **MUST** 过滤软删和 tenant_id。
+
+### Detail 端点行为
+
+- 按 `{id}` 路径参数查询。
+- **MUST** 过滤 `deleted_at IS NULL`。
+- 资源不存在 **MUST** 返回 `404`。
+
+### Create 端点行为
+
+- `make_active` 闭包接收 `(&AppState, &AuthUser, &RequestBody)`，返回 `ActiveModel`。
+- **MUST** 调用 `req.auth()` 获取认证用户（无有效 token → 401）。
+- 多租户表 **MUST** 从 `AuthUser.tenant_id` 填充 `tenant_id`，**MUST NOT** 从请求体读取。
+- 成功返回 `200` + DTO（含自动生成的 `id` / 时间戳）。
+
+### Update 端点行为
+
+- `apply` 闭包接收 `(Model, &AuthUser, &RequestBody)`，返回 `ActiveModel`。
+- 按 `{id}` 先查 Model（过滤软删），不存在 → `404`。
+- 支持 Option 部分更新：未提供的字段保持原值。
+
+### Delete 端点行为
+
+- 按 `{id}` 先查 Model（过滤软删），不存在 → `404`。
+- 默认软删（`deleted_at = now`）。
+- **MAY** 通过 `.hard_delete(true)` 切换硬删。
+- 成功返回 `200` + 被删除资源的 DTO。
+
+---
+
+## 5. 当前已注册端点
+
+### 认证（`/auth`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| POST | `/auth/login` | 公开 | 登录：校验密码，签发 JWT |
+
+**请求**：`LoginRequest { username: String, password: String }`
+
+**响应**：`LoginResponse { token: String, expires_in: i64, user: User }`
+
+### 消息管理（`/message`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/message/list` | 需要 | 分页查询消息，支持 `conversation_id` 过滤 |
+| GET | `/message/{id}` | 需要 | 查询单条消息 |
+| POST | `/message/create` | 需要 | 创建消息 |
+| PUT | `/message/{id}` | 需要 | 更新消息（role / content / token_count） |
+| DELETE | `/message/{id}` | 需要 | 删除消息（软删） |
+
+---
+
+## 6. 响应格式
+
+### 成功响应
+
+所有成功响应 **MUST** 返回 `200 OK` + `Content-Type: application/json`，响应体为 `Serialize` 结构的 JSON。
+
+### 分页响应
+
+```json
+{
+  "items": [...],
+  "total": 100,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 5
+}
+```
+
+### DTO 剥离保证
+
+- 所有对外 DTO **MUST NOT** 包含 `deleted_at`（内部软删字段）。
+- `User` DTO **MUST NOT** 包含 `password_hash`（敏感信息）。
+- DTO 与 Entity 之间的转换通过 `model_dto!` 宏显式声明字段映射。
+
+---
+
+## 7. 路由注册契约
+
+### Group + Endpoint 模式
+
+```rust
+Group::new("message", "消息管理接口", "/message")
+    .endpoint(list)
+    .endpoint(detail)
+    .endpoint(create)
+    .endpoint(update)
+    .endpoint(delete)
+```
+
+- 每个资源组 **MUST** 在 `router.rs` 的 `build_router()` 中注册。
+- 新增资源组时 **MUST** 追加一行 `xxx_group().initialize(router)`。
+- 路径前缀（如 `/message`）由 Group 定义，端点路径（如 `/list`）由 View 定义，拼接为完整路径 `/message/list`。
+
+### 路径参数
+
+- 路径参数 **MUST** 使用 axum 0.8 的 `{id}` 语法（花括号）。
+- 框架自动提取到 `HashMap<String, String>`，handler 通过 `req.path::<T>()` 按需反序列化。
+
+---
+
+## 8. OpenAPI 文档
+
+- 每个端点 **SHOULD** 生成 OpenAPI 文档条目（通过 `EndpointDoc` trait）。
+- List 端点 **MUST** 为白名单字段生成查询参数描述。
+- 所有 Schema **MUST** 实现 `ToSchema`（utoipa）。

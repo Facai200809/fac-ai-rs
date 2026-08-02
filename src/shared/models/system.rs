@@ -97,6 +97,8 @@ pub mod user {
         #[sea_orm(unique)]
         username: String,
         password_hash: String,
+        email: Option<String>,
+        phone: Option<String>,
         display_name: Option<String>,
         group_id: Option<i64>,
         status: String,

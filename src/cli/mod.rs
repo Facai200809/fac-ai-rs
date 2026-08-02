@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 
 use crate::shared::config::loader::AppConfig;
 
+mod admin;
 mod agent;
 mod gateway;
 mod migration;
@@ -23,8 +24,13 @@ enum Commands {
     Gateway,
     /// 启动后台 Worker
     Worker,
-    /// 执行数据库迁移（自动建表）
+    /// 执行数据库迁移（版本化建表/改表）
     Migration,
+    /// 后台用户管理（创建超级管理员等）
+    Admin {
+        #[command(subcommand)]
+        command: admin::AdminCommand,
+    },
     /// 启动全部服务（gateway + worker）
     Serve,
     /// 运行测试套件
@@ -45,6 +51,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Gateway => gateway::run(&cfg),
         Commands::Worker => worker::run(&cfg),
         Commands::Migration => migration::run(&cfg),
+        Commands::Admin { command } => admin::run(command, &cfg),
         Commands::Serve => serve(&cfg),
         Commands::Test { command } => test::run(command),
     }

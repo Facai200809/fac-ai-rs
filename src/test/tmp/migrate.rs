@@ -1,16 +1,17 @@
-//! 数据库自动建表（migration）验证测试。
+//! 数据库迁移（sea-orm-migration）验证测试。
 //!
 //! 依赖活体 PostgreSQL，默认 `#[ignore]`。
-//! 验证 `migration::auto::migrate_up` 能在远程数据库上成功创建全部 11 张表。
+//! 验证 `Migrator::up` 能在远程数据库上成功执行全部迁移。
 //!
 //! 运行方式：
 //! ```bash
-//! cargo test --features gateway --lib -- migrate --ignored --nocapture
+//! cargo test --lib -- migrate --ignored --nocapture
 //! ```
 
 use sea_orm::FromQueryResult;
+use sea_orm_migration::MigratorTrait;
 
-use crate::migration::auto;
+use crate::migration::Migrator;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::connector;
 
@@ -38,16 +39,16 @@ struct IndexInfo {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行"]
-async fn 自动建表_创建全部11张表() {
+async fn 迁移_创建全部11张表() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database)
         .await
         .expect("数据库连接失败");
 
-    // 执行自动建表
-    auto::migrate_up(&db)
+    // 执行迁移
+    Migrator::up(&db, None)
         .await
-        .expect("自动建表失败");
+        .expect("迁移失败");
 
     // 查询 public schema 下所有以 mas 项目约定前缀开头的表
     let tables: Vec<TableInfo> = TableInfo::find_by_statement(sea_orm::Statement::from_sql_and_values(
@@ -80,19 +81,19 @@ async fn 自动建表_创建全部11张表() {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行"]
-async fn 自动建表_可重复执行_幂等() {
+async fn 迁移_可重复执行_幂等() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database)
         .await
         .expect("数据库连接失败");
 
-    // 连续执行两次，第二次不应报错（IF NOT EXISTS 生效）
-    auto::migrate_up(&db)
+    // 连续执行两次，第二次不应报错（框架自动跳过已应用的迁移）
+    Migrator::up(&db, None)
         .await
-        .expect("第一次建表失败");
-    auto::migrate_up(&db)
+        .expect("第一次迁移失败");
+    Migrator::up(&db, None)
         .await
-        .expect("第二次建表（幂等验证）失败");
+        .expect("第二次迁移（幂等验证）失败");
 }
 
 #[tokio::test]
@@ -104,9 +105,9 @@ async fn 关联索引_全部创建成功() {
         .expect("数据库连接失败");
 
     // 先确保表和索引都存在
-    auto::migrate_up(&db)
+    Migrator::up(&db, None)
         .await
-        .expect("自动建表失败");
+        .expect("迁移失败");
 
     // 查询所有 idx_ 前缀的索引
     let indexes: Vec<IndexInfo> = IndexInfo::find_by_statement(sea_orm::Statement::from_sql_and_values(

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use crate::migration::relations::{index_name, RELATION_INDEXES};
+use crate::migration::m20260801_000001_initial::{index_name, RELATION_INDEXES};
 
 #[test]
 fn 索引名_单列() {

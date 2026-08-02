@@ -13,10 +13,13 @@
 //
 //! 参见 [`message`]：以 Message 为资源的创建 + 列表查询示例（声明式框架）。
 //! 参见 [`example`]：以 Tenant 为资源的完整 CRUD（`#[utoipa::path]` 注解模式）。
+//! 参见 [`view`]：声明式 CRUD View 生成器（配置即所得，自动处理软删/分页/转换）。
 
+pub mod auth;
 pub mod endpoint;
 pub mod group;
 pub mod message;
+pub mod view;
 
 // 公共基础设施 re-export（对外保持 `crate::gateway::handler::Endpoint` 简洁路径）
 pub use crate::gateway::handler::endpoint::{

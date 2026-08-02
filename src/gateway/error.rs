@@ -9,12 +9,15 @@ use axum::response::{IntoResponse, Response};
 /// API 统一错误类型。
 ///
 /// - `Validation`：反序列化失败，框架自动产生 → **422**
+/// - `Unauthorized`：未认证或认证失败 → **401**
 /// - `NotFound`：资源不存在，handler 手动返回 → **404**
 /// - `Internal`：内部错误（DB、IO 等）→ **500**
 #[derive(Debug)]
 pub enum ApiError {
     /// 422 - 参数反序列化失败
     Validation(String),
+    /// 401 - 未认证或认证失败（token 缺失 / 失效 / 用户名密码错误）
+    Unauthorized(String),
     /// 404 - 资源不存在
     NotFound(String),
     /// 500 - 内部错误
@@ -25,6 +28,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             ApiError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+            ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg).into_response(),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg).into_response(),
             ApiError::Internal(e) => {
                 tracing::error!(error = %e, "handler 执行失败");

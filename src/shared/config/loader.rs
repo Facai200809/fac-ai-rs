@@ -31,6 +31,12 @@ pub struct SystemConfig {
 pub struct GatewayConfig {
     pub host: String,
     pub port: u16,
+    /// JWT 签名密钥（HMAC-SHA256），生产环境务必使用高强度随机串
+    #[serde(rename = "jwt-secret")]
+    pub jwt_secret: String,
+    /// JWT 有效期（小时）
+    #[serde(rename = "jwt-exp-hours")]
+    pub jwt_exp_hours: i64,
 }
 
 /// Agent 配置

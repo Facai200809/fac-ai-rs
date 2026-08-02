@@ -1,14 +1,17 @@
-//! Migration 子命令：手动执行数据库自动建表。
+//! Migration 子命令：执行数据库版本化迁移。
 //!
 //! 使用方式：
 //! ```bash
 //! cargo run -- migration
 //! ```
 //!
-//! 执行流程：连接数据库 → 调用 `migration::auto::migrate_up`。
-//! 配置由入口加载后传入，不再自行读文件（coding-rule §7）。
+//! 执行流程：连接数据库 → sea-orm-migration 框架自动执行所有未应用的迁移。
+//! 迁移历史记录在 `_seaql_migrations` 表，重复执行不会重复应用。
+//! 配置由入口加载后传入，不再自行读文件（coding-rule §6）。
 
-use crate::migration::auto;
+use sea_orm_migration::MigratorTrait;
+
+use crate::migration::Migrator;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::connector;
 
@@ -19,8 +22,11 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let db = connector::connect(&cfg.database).await?;
-        println!("数据库连接成功，开始执行自动建表...");
-        auto::migrate_up(&db).await
+        println!("数据库连接成功，开始执行迁移...");
+        Migrator::up(&db, None)
+            .await
+            .map_err(|e| anyhow::anyhow!("迁移失败: {e}"))?;
+        Ok::<(), anyhow::Error>(())
     })?;
 
     println!("数据库迁移完成。");
