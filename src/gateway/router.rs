@@ -10,10 +10,8 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
 use utoipa_swagger_ui::SwaggerUi;
 
+use crate::gateway::business::{auth, conversation, group, log, memory, message, tenant, user};
 use crate::gateway::handler::Namespace;
-use crate::gateway::handler::{
-    auth, conversation, group, log, memory, message, tenant, user,
-};
 use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
@@ -32,8 +30,8 @@ pub fn build_router(state: AppState) -> Router {
         tenant::group(),
         user::group(),
         group::group(),
-        log::access::group(),
-        log::agent::group(),
+        log::access(),
+        log::agent(),
         memory::group(),
     ];
 

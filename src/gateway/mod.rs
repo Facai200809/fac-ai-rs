@@ -4,7 +4,8 @@
 //!
 //! | 子模块 | 职责 |
 //! |--------|------|
-//! | [`handler`] | 请求处理器：请求解析 → 调用 service → 构造响应 |
+//! | [`handler`] | 声明式路由框架（Endpoint / Namespace / View），不含业务逻辑 |
+//! | [`business`] | 业务处理器：按 RESTful 资源拆分的 CRUD handler |
 //! | [`error`] | API 统一错误类型 [`error::ApiError`]（gateway 层专用） |
 //! | [`router`] | 路由注册：路径映射 + 中间件挂载 |
 //! | [`service`] | 业务服务层：参数校验、事务编排、Entity ↔ DTO 转换 |
@@ -17,6 +18,7 @@
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::connector;
 
+pub mod business;
 pub mod error;
 pub mod handler;
 pub mod middleware;
