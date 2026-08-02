@@ -11,7 +11,7 @@ use crate::shared::models::chat::conversation;
 use crate::shared::schema::chat::{Conversation, CreateConversationRequest, UpdateConversationRequest};
 
 /// 对话资源路由组，包含完整 CRUD（声明式 View）。
-pub fn conversation_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<conversation::Entity, Conversation>::new()
         .filters(vec!["user_id"])
         .description("分页查询对话列表");

@@ -199,25 +199,19 @@ HTTP Request
 | PUT | `/role/{id}` | 需要 | 更新角色（name / description） |
 | DELETE | `/role/{id}` | 需要 | 删除角色（软删） |
 
-### 访问日志（`/access_log`）
+### 访问日志（`/access-log`）
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/access_log/list` | 需要 | 分页查询访问日志，支持 `user_id` / `method` / `path` 过滤 |
-| GET | `/access_log/{id}` | 需要 | 查询单条访问日志 |
-| POST | `/access_log/create` | 需要 | 创建访问日志 |
-| PUT | `/access_log/{id}` | 需要 | 更新访问日志 |
-| DELETE | `/access_log/{id}` | 需要 | 删除访问日志（软删） |
+| GET | `/access-log/list` | 需要 | 分页查询访问日志，支持 `user_id` / `method` / `path` 过滤 |
+| GET | `/access-log/{id}` | 需要 | 查询单条访问日志 |
 
-### 智能体日志（`/agent_log`）
+### 智能体日志（`/agent-log`）
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/agent_log/list` | 需要 | 分页查询智能体日志，支持 `conversation_id` / `level` 过滤 |
-| GET | `/agent_log/{id}` | 需要 | 查询单条智能体日志 |
-| POST | `/agent_log/create` | 需要 | 创建智能体日志 |
-| PUT | `/agent_log/{id}` | 需要 | 更新智能体日志 |
-| DELETE | `/agent_log/{id}` | 需要 | 删除智能体日志（软删） |
+| GET | `/agent-log/list` | 需要 | 分页查询智能体日志，支持 `conversation_id` / `level` 过滤 |
+| GET | `/agent-log/{id}` | 需要 | 查询单条智能体日志 |
 
 ### 记忆管理（`/memory`）
 

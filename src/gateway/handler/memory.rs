@@ -12,7 +12,7 @@ use crate::shared::models::memory::{cold, hot, warm};
 use crate::shared::schema::memory::{CreateMemoryRequest, MemoryRecord, UpdateMemoryRequest};
 
 /// 记忆资源路由组，包含冷/温/热三个区域的完整 CRUD。
-pub fn memory_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     Group::new("memory", "记忆管理接口", "/memory")
         // ── 冷区记忆 ──
         .endpoint(

@@ -11,7 +11,7 @@ use crate::shared::models::system::tenant;
 use crate::shared::schema::system::{CreateTenantRequest, Tenant, UpdateTenantRequest};
 
 /// 租户资源路由组，包含完整 CRUD（声明式 View）。
-pub fn tenant_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<tenant::Entity, Tenant>::new()
         .filters(vec!["status"])
         .description("分页查询租户列表");

@@ -9,7 +9,7 @@ use crate::shared::models::system::role;
 use crate::shared::schema::system::{CreateRoleRequest, Role, UpdateRoleRequest};
 
 /// 角色资源路由组，包含完整 CRUD（声明式 View）。
-pub fn role_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<role::Entity, Role>::new().description("分页查询角色列表");
 
     let detail = Detail::<role::Entity, Role>::new().description("查询单条角色");

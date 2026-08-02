@@ -95,7 +95,7 @@ fn update_user_handler(
 }
 
 /// 用户资源路由组，包含完整 CRUD。
-pub fn user_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<user::Entity, User>::new()
         .filters(vec!["group_id", "status"])
         .description("分页查询用户列表");

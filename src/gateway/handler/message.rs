@@ -1,7 +1,7 @@
 //! Message handler：消息资源的增删改查（声明式 View 框架）。
 //!
 //! - DTO 定义在 `shared/schema/chat`，与 DB Entity 分离
-//! - 路由注册通过 [`message_group`] 返回 `Group`，由 `router.rs` 挂载
+//! - 路由注册通过 [`group`] 返回 `Group`，由 `router.rs` 挂载
 //! - CRUD 端点通过声明式 View（[`List`] / [`Detail`] / [`Create`] / [`Update`] / [`Delete`]）生成，
 //!   自动处理软删过滤、分页、Model → DTO 转换
 
@@ -16,7 +16,7 @@ use crate::shared::schema::chat::{CreateMessageRequest, Message, UpdateMessageRe
 // ── 声明式路由注册 ──
 
 /// 消息资源路由组，包含完整 CRUD（声明式 View）。
-pub fn message_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<message::Entity, Message>::new()
         .filters(vec!["conversation_id"])
         .description("分页查询消息列表");

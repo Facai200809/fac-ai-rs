@@ -13,7 +13,7 @@ use crate::shared::schema::system::{
 };
 
 /// 用户组资源路由组，包含完整 CRUD（声明式 View）。
-pub fn group_group() -> Group<AppState> {
+pub fn group() -> Group<AppState> {
     let list = List::<group::Entity, GroupDto>::new().description("分页查询用户组列表");
 
     let detail = Detail::<group::Entity, GroupDto>::new().description("查询单条用户组");
