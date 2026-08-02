@@ -175,8 +175,8 @@ HTTP Request
 |------|------|------|------|
 | GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤 |
 | GET | `/user/{id}` | 需要 | 查询单条用户 |
-| POST | `/user/create` | 需要 | 创建用户（含密码哈希，自定义 handler） |
-| PUT | `/user/{id}` | 需要 | 更新用户（password / email / phone / display_name / group_id / status） |
+| POST | `/user/create` | 需要 | 创建用户（含密码哈希 + 角色，自定义 handler） |
+| PUT | `/user/{id}` | 需要 | 更新用户（password / role / email / phone / display_name / group_id / status） |
 | DELETE | `/user/{id}` | 需要 | 删除用户（软删） |
 
 ### 用户组管理（`/group`）
@@ -188,16 +188,6 @@ HTTP Request
 | POST | `/group/create` | 需要 | 创建用户组 |
 | PUT | `/group/{id}` | 需要 | 更新用户组（name / description） |
 | DELETE | `/group/{id}` | 需要 | 删除用户组（软删） |
-
-### 角色管理（`/role`）
-
-| 方法 | 路径 | 认证 | 说明 |
-|------|------|------|------|
-| GET | `/role/list` | 需要 | 分页查询角色 |
-| GET | `/role/{id}` | 需要 | 查询单条角色 |
-| POST | `/role/create` | 需要 | 创建角色 |
-| PUT | `/role/{id}` | 需要 | 更新角色（name / description） |
-| DELETE | `/role/{id}` | 需要 | 删除角色（软删） |
 
 ### 访问日志（`/access-log`）
 

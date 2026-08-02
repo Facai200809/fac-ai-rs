@@ -38,6 +38,7 @@ fn create_user_handler(
             tenant_id: Set(auth_user.tenant_id),
             username: Set(body.username.clone()),
             password_hash: Set(password_hash),
+            role: Set(body.role.to_db_str().to_string()),
             email: Set(body.email.clone()),
             phone: Set(body.phone.clone()),
             display_name: Set(body.display_name.clone()),
@@ -72,6 +73,9 @@ fn update_user_handler(
         if let Some(password) = &body.password {
             let password_hash = auth::hash_password(password)?;
             active.password_hash = Set(password_hash);
+        }
+        if let Some(role) = body.role {
+            active.role = Set(role.to_db_str().to_string());
         }
         if let Some(email) = &body.email {
             active.email = Set(Some(email.clone()));

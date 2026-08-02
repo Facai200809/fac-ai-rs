@@ -60,6 +60,7 @@ fn add_admin(cfg: &AppConfig) -> anyhow::Result<()> {
             tenant_id: Set(1),
             username: Set(username),
             password_hash: Set(password_hash),
+            role: Set("super_admin".into()),
             email: Set(email),
             phone: Set(phone),
             display_name: Set(display_name),

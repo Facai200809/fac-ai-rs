@@ -23,7 +23,6 @@ pub mod log;
 pub mod memory;
 pub mod message;
 pub mod namespace;
-pub mod role;
 pub mod tenant;
 pub mod user;
 pub mod view;

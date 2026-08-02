@@ -10,6 +10,51 @@ use utoipa::ToSchema;
 
 use crate::shared::schema::model_dto;
 
+// ── 用户角色（静态三角色模型） ──
+
+/// 用户角色枚举。
+///
+/// 当前系统不使用 RBAC 权限表，角色固定为三种：
+/// - [`UserRole::SuperAdmin`]：超级管理员（跨租户平台管理）
+/// - [`UserRole::TenantAdmin`]：租户管理员（租户内管理）
+/// - [`UserRole::User`]：普通用户
+///
+/// 数据库中以 `snake_case` 字符串存储（`super_admin` / `tenant_admin` / `user`）。
+/// 未来引入完整 RBAC 时，只需替换鉴权中间件，handler 层零改动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    SuperAdmin,
+    TenantAdmin,
+    User,
+}
+
+impl UserRole {
+    /// 从数据库字符串解析为角色枚举，未知值回退为普通用户。
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "super_admin" => Self::SuperAdmin,
+            "tenant_admin" => Self::TenantAdmin,
+            _ => Self::User,
+        }
+    }
+
+    /// 转为数据库存储字符串。
+    pub fn to_db_str(self) -> &'static str {
+        match self {
+            Self::SuperAdmin => "super_admin",
+            Self::TenantAdmin => "tenant_admin",
+            Self::User => "user",
+        }
+    }
+}
+
+impl std::fmt::Display for UserRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.to_db_str())
+    }
+}
+
 // ── 系统级 DTO（非 DB 映射） ──
 
 /// 系统健康检查响应
@@ -48,6 +93,7 @@ pub struct User {
     pub id: i64,
     pub tenant_id: i64,
     pub username: String,
+    pub role: UserRole,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -56,9 +102,24 @@ pub struct User {
     pub created_at: i64,
     pub updated_at: i64,
 }
-model_dto!(User, crate::shared::models::system::user::Model, {
-    id, tenant_id, username, email, phone, display_name, group_id, status, created_at, updated_at
-});
+
+impl From<crate::shared::models::system::user::Model> for User {
+    fn from(m: crate::shared::models::system::user::Model) -> Self {
+        User {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            username: m.username,
+            role: UserRole::from_db_str(&m.role),
+            email: m.email,
+            phone: m.phone,
+            display_name: m.display_name,
+            group_id: m.group_id,
+            status: m.status,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
 
 // ── 认证 DTO ──
 
@@ -79,20 +140,6 @@ pub struct LoginResponse {
     /// 当前用户信息（不含敏感字段）
     pub user: User,
 }
-
-/// 角色
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct Role {
-    pub id: i64,
-    pub tenant_id: i64,
-    pub name: String,
-    pub description: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-model_dto!(Role, crate::shared::models::system::role::Model, {
-    id, tenant_id, name, description, created_at, updated_at
-});
 
 /// 用户组（用于群体记忆，如家庭 / 班级 / 开发小组）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -163,6 +210,7 @@ pub struct UpdateTenantRequest {
 pub struct CreateUserRequest {
     pub username: String,
     pub password: String,
+    pub role: UserRole,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -174,6 +222,7 @@ pub struct CreateUserRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateUserRequest {
     pub password: Option<String>,
+    pub role: Option<UserRole>,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -191,20 +240,6 @@ pub struct CreateGroupRequest {
 /// 更新用户组请求
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateGroupRequest {
-    pub name: Option<String>,
-    pub description: Option<String>,
-}
-
-/// 创建角色请求
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct CreateRoleRequest {
-    pub name: String,
-    pub description: Option<String>,
-}
-
-/// 更新角色请求
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct UpdateRoleRequest {
     pub name: Option<String>,
     pub description: Option<String>,
 }

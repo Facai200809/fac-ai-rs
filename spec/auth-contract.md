@@ -22,9 +22,12 @@
   "user_id": 1234567890,
   "tenant_id": 1,
   "username": "admin",
+  "role": "super_admin",
   "exp": 1722470400
 }
 ```
+
+- `role` 取值：`super_admin` / `tenant_admin` / `user`（静态三角色模型）。
 
 - `exp` 为 UTC 秒级时间戳，**MUST** 等于签发时间 + `jwt_exp_hours * 3600`。
 
@@ -105,6 +108,7 @@ pub struct AuthUser {
     pub user_id: i64,
     pub tenant_id: i64,
     pub username: String,
+    pub role: UserRole,
 }
 ```
 
@@ -158,7 +162,35 @@ pub struct AuthUser {
 
 ---
 
-## 7. 配置依赖
+## 7. 角色鉴权
+
+### 静态三角色模型
+
+系统不使用 RBAC 权限表，角色固定为三种：
+
+| 角色 | DB 值 | 权限范围 |
+|------|--------|----------|
+| 超级管理员 | `super_admin` | 全部接口（含跨租户操作） |
+| 租户管理员 | `tenant_admin` | 租户内管理接口 + 普通接口 |
+| 普通用户 | `user` | 普通业务接口 |
+
+### 路径级权限控制
+
+角色鉴权在 `role_auth` 中间件中实现（JWT 认证之后执行）：
+
+| 路径前缀 | 可访问角色 |
+|----------|----------|
+| `/tenant` | 超级管理员 |
+| `/user`, `/group`, `/access-log`, `/agent-log` | 超级管理员 + 租户管理员 |
+| 其他（`/conversation`, `/message`, `/memory` 等） | 所有已认证用户 |
+| `/auth/login`, `/health` 等公开路径 | 无需认证 |
+
+- 权限不足 **MUST** 返回 `403 Forbidden`。
+- 公开路径无 `AuthUser`（由 `jwt_auth` 白名单放行），`role_auth` 直接放行。
+
+---
+
+## 8. 配置依赖
 
 认证行为依赖以下配置项（`config.toml` `[gateway]` 段）：
 

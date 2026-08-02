@@ -4,12 +4,14 @@
 //! 最后挂载全局 JWT 认证中间件（白名单路径放行，其余需携带有效 token）。
 //! 新增资源时，只需在 [`build_router`] 中追加一行 `xxx::group().initialize(router)`。
 
-use axum::middleware::from_fn_with_state;
 use axum::Router;
 
 use crate::gateway::handler::{
-    auth, conversation, group, log, memory, message, role, tenant, user,
+    auth, conversation, group, log, memory, message, tenant, user,
 };
+use axum::middleware::{from_fn, from_fn_with_state};
+
+use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
 
@@ -27,11 +29,12 @@ pub fn build_router(state: AppState) -> Router {
     let router = tenant::group().initialize(router);
     let router = user::group().initialize(router);
     let router = group::group().initialize(router);
-    let router = role::group().initialize(router);
     let router = log::access::group().initialize(router);
     let router = log::agent::group().initialize(router);
     let router = memory::group().initialize(router);
-    // 全局 JWT 认证中间件（白名单路径自动放行；from_fn_with_state 注入共享状态）
+    // 全局中间件链（外 → 内）：JWT 认证 → 角色鉴权 → handler
+    // jwt_auth 验签后注入 AuthUser，role_auth 基于 AuthUser.role 做路径级权限控制
+    let router = router.layer(from_fn(role_auth));
     let router = router.layer(from_fn_with_state(state.clone(), jwt_auth));
     router.with_state(state)
 }

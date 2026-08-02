@@ -1,4 +1,4 @@
-//! 角色鉴权中间件（TODO）。
+//! 角色鉴权中间件。
 //!
 //! ## 设计目标
 //!
@@ -7,27 +7,12 @@
 //!
 //! ## 机制
 //!
-//! ```ignore
-//! // ADMIN_PATHS: 管理员专属路径前缀集合
-//! const ADMIN_PATHS: &[&str] = &[
-//!     "/api/admin/tenants",       // 租户管理
-//!     "/api/admin/users",         // 用户管理
-//!     "/api/admin/groups",        // 用户组管理
-//!     "/api/admin/logs",          // 日志查看
-//! ];
-//!
-//! // TENANT_ADMIN_PATHS: 租户管理员路径
-//! const TENANT_ADMIN_PATHS: &[&str] = &[
-//!     "/api/tenant/users",
-//!     "/api/tenant/groups",
-//! ];
-//! ```
-//!
 //! 中间件逻辑：
-//! 1. 从 JWT Claims 提取用户角色
-//! 2. 检查请求路径是否命中对应角色的白名单
-//! 3. 命中且角色不匹配 → 403 Forbidden
-//! 4. 未命中任何白名单 → 默认放行（普通用户路由）
+//! 1. 从请求扩展提取 `AuthUser`（由 [`jwt_auth`](super::jwt::jwt_auth) 注入）
+//! 2. 公开路径无 `AuthUser` → 直接放行
+//! 3. 命中 [`SUPER_ADMIN_PATHS`] 且角色非超级管理员 → 403 Forbidden
+//! 4. 命中 [`ADMIN_PATHS`] 且角色非管理员（超级管理员或租户管理员）→ 403 Forbidden
+//! 5. 未命中任何白名单 → 默认放行（普通用户路由）
 //!
 //! ## 为什么这样设计
 //!
@@ -35,9 +20,54 @@
 //! - **集中管控**：所有权限规则在一个文件内，一目了然
 //! - **后期切换成本低**：引入 RBAC 时，只需把此中间件替换为基于 `role_permission` 表的
 //!   细粒度鉴权，handler 层零改动
-//!
-//! ## TODO
-//!
-//! - [ ] 实现 `ADMIN_PATHS` / `TENANT_ADMIN_PATHS` 常量
-//! - [ ] 实现 axum middleware function
-//! - [ ] 与 JWT 认证中间件对接（依赖 Claims 中的 role 字段）
+
+use axum::http::{Request, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
+
+use crate::gateway::middleware::jwt::AuthUser;
+use crate::shared::schema::system::UserRole;
+
+/// 超级管理员专属路径前缀（仅超级管理员可访问）。
+const SUPER_ADMIN_PATHS: &[&str] = &[
+    "/tenant", // 租户管理（跨租户平台级操作）
+];
+
+/// 管理员路径前缀（超级管理员 + 租户管理员可访问）。
+const ADMIN_PATHS: &[&str] = &[
+    "/user",       // 用户管理
+    "/group",      // 用户组管理
+    "/access-log", // 访问日志
+    "/agent-log",  // 智能体日志
+];
+
+/// 角色鉴权中间件（axum `from_fn` 风格）。
+///
+/// 在 [`jwt_auth`](super::jwt::jwt_auth) 之后执行，基于路径前缀做粗粒度权限控制。
+/// 公开路径（无 `AuthUser`）直接放行，由 `jwt_auth` 白名单保证安全。
+pub async fn role_auth(req: Request<axum::body::Body>, next: Next) -> Result<Response, StatusCode> {
+    let path = req.uri().path().to_owned();
+
+    // 尝试获取已认证用户（公开路径无 AuthUser，直接放行）
+    let role = req.extensions().get::<AuthUser>().map(|u| u.role);
+
+    let Some(role) = role else {
+        return Ok(next.run(req).await);
+    };
+
+    // 超级管理员专属路径检查
+    if SUPER_ADMIN_PATHS.iter().any(|p| path.starts_with(p))
+        && role != UserRole::SuperAdmin
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    // 管理员路径检查
+    if ADMIN_PATHS.iter().any(|p| path.starts_with(p))
+        && !matches!(role, UserRole::SuperAdmin | UserRole::TenantAdmin)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    Ok(next.run(req).await)
+}

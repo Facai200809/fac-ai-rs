@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gateway::AppState;
 use crate::shared::models::base;
+use crate::shared::schema::system::UserRole;
 
 /// 公开路径白名单（无需 JWT 即可访问）。
 ///
@@ -41,6 +42,8 @@ pub struct Claims {
     pub tenant_id: i64,
     /// 用户名
     pub username: String,
+    /// 用户角色
+    pub role: UserRole,
     /// 过期时间（UTC 秒级时间戳）
     pub exp: usize,
 }
@@ -54,6 +57,7 @@ pub struct AuthUser {
     pub user_id: i64,
     pub tenant_id: i64,
     pub username: String,
+    pub role: UserRole,
 }
 
 /// 签发 JWT。
@@ -65,6 +69,7 @@ pub fn issue_token(
     user_id: i64,
     tenant_id: i64,
     username: &str,
+    role: UserRole,
 ) -> anyhow::Result<String> {
     let exp = (base::now_millis() / 1000) as usize
         + (state.jwt_exp_hours as usize) * 3600;
@@ -72,8 +77,9 @@ pub fn issue_token(
         user_id,
         tenant_id,
         username: username.to_string(),
+        role,
         exp,
-    };
+};
     let token = encode(
         &Header::default(),
         &claims,
@@ -118,6 +124,7 @@ pub async fn jwt_auth(
         user_id: token_data.claims.user_id,
         tenant_id: token_data.claims.tenant_id,
         username: token_data.claims.username,
+        role: token_data.claims.role,
     };
     req.extensions_mut().insert(auth_user);
 

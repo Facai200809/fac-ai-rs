@@ -11,7 +11,7 @@ use crate::migration::m20260801_000001_initial::{index_name, RELATION_INDEXES};
 #[test]
 fn 索引名_单列() {
     assert_eq!(index_name("sys_users", &["group_id"]), "idx_sys_users_group_id");
-    assert_eq!(index_name("sys_roles", &["tenant_id"]), "idx_sys_roles_tenant_id");
+    assert_eq!(index_name("sys_groups", &["tenant_id"]), "idx_sys_groups_tenant_id");
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn 关联索引_无重名() {
 #[test]
 fn 关联索引_表名全部合法() {
     let known_tables: HashSet<&str> = [
-        "sys_tenants", "sys_users", "sys_roles", "sys_groups",
+        "sys_tenants", "sys_users", "sys_groups",
         "sys_access_logs", "sys_agent_logs",
         "chat_conversations", "chat_messages",
         "mem_cold", "mem_warm", "mem_hot",
@@ -60,7 +60,7 @@ fn 关联索引_多租户表均含tenant_id索引() {
     // 所有使用 entity_base_with_tenant! 的表都应有 tenant_id 列，
     // 唯一例外是 tenant 表本身（根实体，用 entity_base! 无 tenant_id）。
     let tenant_tables: HashSet<&str> = [
-        "sys_users", "sys_roles", "sys_groups",
+        "sys_users", "sys_groups",
         "sys_access_logs", "sys_agent_logs",
         "chat_conversations", "chat_messages",
         "mem_cold", "mem_warm", "mem_hot",
@@ -84,7 +84,7 @@ fn 关联索引_多租户表均含tenant_id索引() {
 }
 
 #[test]
-fn 关联索引_总数为18() {
-    // 单列索引 15 + 复合索引 3 = 18
-    assert_eq!(RELATION_INDEXES.len(), 18);
+fn 关联索引_总数为17() {
+    // 单列索引 14 + 复合索引 3 = 17
+    assert_eq!(RELATION_INDEXES.len(), 17);
 }

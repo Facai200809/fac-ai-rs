@@ -18,7 +18,6 @@ impl MigrationTrait for Migration {
         // ── system 模块 ──
         manager.create_table(create_tenants()).await?;
         manager.create_table(create_users()).await?;
-        manager.create_table(create_roles()).await?;
         manager.create_table(create_groups()).await?;
         manager.create_table(create_access_logs()).await?;
         manager.create_table(create_agent_logs()).await?;
@@ -49,7 +48,6 @@ impl MigrationTrait for Migration {
             "sys_agent_logs",
             "sys_access_logs",
             "sys_groups",
-            "sys_roles",
             "sys_users",
             "sys_tenants",
         ] {
@@ -139,23 +137,15 @@ fn create_users() -> TableCreateStatement {
                 .string()
                 .not_null(),
         )
+        .col(
+            ColumnDef::new(Alias::new("role"))
+                .string()
+                .not_null()
+                .default("user"),
+        )
         .col(ColumnDef::new(Alias::new("display_name")).string().null())
         .col(ColumnDef::new(Alias::new("group_id")).big_integer().null())
         .col(ColumnDef::new(Alias::new("status")).string().not_null())
-        .to_owned()
-}
-
-/// sys_roles（多租户）。
-fn create_roles() -> TableCreateStatement {
-    Table::create()
-        .table(Alias::new("sys_roles"))
-        .col(col_id())
-        .col(col_tenant())
-        .col(col_created())
-        .col(col_updated())
-        .col(col_deleted())
-        .col(ColumnDef::new(Alias::new("name")).string().not_null())
-        .col(ColumnDef::new(Alias::new("description")).string().null())
         .to_owned()
 }
 
@@ -295,7 +285,6 @@ pub(crate) const RELATION_INDEXES: &[(&str, &[&str])] = &[
     // ── system 模块 ──
     ("sys_users", &["group_id"]),
     ("sys_users", &["tenant_id"]),
-    ("sys_roles", &["tenant_id"]),
     ("sys_groups", &["tenant_id"]),
     ("sys_access_logs", &["user_id"]),
     ("sys_access_logs", &["tenant_id"]),

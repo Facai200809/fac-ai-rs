@@ -39,7 +39,7 @@ struct IndexInfo {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行"]
-async fn 迁移_创建全部11张表() {
+async fn 迁移_创建全部10张表() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database)
         .await
@@ -56,7 +56,7 @@ async fn 迁移_创建全部11张表() {
         r#"SELECT table_name FROM information_schema.tables
            WHERE table_schema = 'public'
              AND table_name IN (
-               'sys_tenants','sys_users','sys_roles','sys_groups',
+               'sys_tenants','sys_users','sys_groups',
                'sys_access_logs','sys_agent_logs',
                'chat_conversations','chat_messages',
                'mem_cold','mem_warm','mem_hot'
@@ -73,8 +73,8 @@ async fn 迁移_创建全部11张表() {
 
     assert_eq!(
         tables.len(),
-        11,
-        "期望 11 张表，实际 {} 张：{table_names:?}",
+        10,
+        "期望 10 张表，实际 {} 张：{table_names:?}",
         tables.len()
     );
 }
@@ -125,11 +125,11 @@ async fn 关联索引_全部创建成功() {
         println!("  {} on {}", idx.indexname, idx.tablename);
     }
 
-    // 18 条关联索引（单列 15 + 复合 3）
+    // 17 条关联索引（单列 14 + 复合 3）
     assert_eq!(
         indexes.len(),
-        18,
-        "期望 18 条关联索引，实际 {} 条",
+        17,
+        "期望 17 条关联索引，实际 {} 条",
         indexes.len()
     );
 }

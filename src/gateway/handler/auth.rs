@@ -47,6 +47,7 @@ fn login_handler(
             user_model.id,
             user_model.tenant_id,
             &user_model.username,
+            crate::shared::schema::system::UserRole::from_db_str(&user_model.role),
         )?;
 
         Ok(LoginResponse {

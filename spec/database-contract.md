@@ -87,8 +87,7 @@
 | 表名 | 类型 | 业务字段 | 唯一约束 |
 |------|------|----------|----------|
 | `sys_tenants` | 根实体 | `name`, `status` | - |
-| `sys_users` | 多租户 | `username`, `password_hash`, `email`, `phone`, `display_name`, `group_id`, `status` | `username` |
-| `sys_roles` | 多租户 | `name`, `description` | - |
+| `sys_users` | 多租户 | `username`, `password_hash`, `role`, `email`, `phone`, `display_name`, `group_id`, `status` | `username` |
 | `sys_groups` | 多租户 | `name`, `description` | - |
 | `sys_access_logs` | 多租户 | `user_id`, `method`, `path`, `status_code`, `ip`, `duration_ms` | - |
 | `sys_agent_logs` | 多租户 | `conversation_id`, `level`, `module`, `message` | - |
@@ -118,13 +117,12 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（18 条）
+### 索引清单（17 条）
 
 | 表 | 索引列 |
 |----|--------|
 | `sys_users` | `group_id` |
 | `sys_users` | `tenant_id` |
-| `sys_roles` | `tenant_id` |
 | `sys_groups` | `tenant_id` |
 | `sys_access_logs` | `user_id` |
 | `sys_access_logs` | `tenant_id` |

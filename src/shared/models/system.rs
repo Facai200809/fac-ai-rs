@@ -97,6 +97,7 @@ pub mod user {
         #[sea_orm(unique)]
         username: String,
         password_hash: String,
+        role: String,
         email: Option<String>,
         phone: Option<String>,
         display_name: Option<String>,
@@ -121,22 +122,3 @@ pub mod user {
     }
 }
 
-pub mod role {
-    // 角色表
-    use crate::shared::models::base::entity_base_with_tenant;
-
-    entity_base_with_tenant!("sys_roles", {
-        name: String,
-        description: Option<String>,
-    });
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub enum Relation {
-        #[sea_orm(
-            belongs_to = "super::tenant::Entity",
-            from = "Column::TenantId",
-            to = "super::tenant::Column::Id"
-        )]
-        Tenant,
-    }
-}
