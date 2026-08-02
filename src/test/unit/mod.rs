@@ -9,6 +9,7 @@
 //! - [`endpoint`]：`gateway::handler::endpoint` 模块（body 反序列化、path 提取）。
 //! - [`namespace`]：`gateway::handler::namespace` 模块（路径参数提取、类型判断）。
 //! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
+//! - [`user_role`]：`UserRole` 枚举（DB 字符串转换、serde snake_case）。
 
 pub mod base;
 pub mod config;
@@ -18,3 +19,4 @@ pub mod logger;
 pub mod migration;
 pub mod pagination;
 pub mod soft_delete;
+pub mod user_role;
