@@ -5,7 +5,7 @@
 //! - `ProviderResponse::to_message`：EndTurn / ToolUse / MaxTokens 各分支的消息构造
 //! - `calculate_cost`：已知模型定价、未知模型返回 0.0
 
-use crate::agent::provider::genai::calculate_cost;
+use crate::agent::provider::core::calculate_cost;
 use crate::agent::provider::{ProviderResponse, StopReason};
 use crate::shared::schema::chat::{ContentBlock, MessageRole, ToolCall};
 use genai::chat::Usage;
