@@ -17,6 +17,7 @@
 //! - [`agent_store`]：ConversationContext 工具函数（角色映射/字符串截断/JSON 截断）。
 //! - [`provider`]：Provider trait（StopReason/ProviderResponse/cost）。
 //! - [`loop_engine`]：LoopEngine 状态机（EndTurn/ToolUse/预算耗尽/Hook 拦截）。
+//! - [`script_runtime`]：脚本运行时（DependencyAllowlist/ScriptValidator/ScriptTool）。
 
 pub mod agent_core;
 pub mod base;
@@ -33,4 +34,5 @@ pub mod session;
 pub mod agent_store;
 pub mod provider;
 pub mod loop_engine;
+pub mod script_runtime;
 pub mod user_role;

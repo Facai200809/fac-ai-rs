@@ -2081,6 +2081,7 @@ dependencies = [
  "password-hash",
  "percent-encoding",
  "redis",
+ "regex",
  "rpassword",
  "rs-snowflake",
  "sea-orm",

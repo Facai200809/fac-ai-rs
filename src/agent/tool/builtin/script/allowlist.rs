@@ -1,0 +1,51 @@
+//! 依赖白名单——允许 import 的模块（步骤 7 防线 1）
+//!
+//! 脚本中 `import` 语句引用的模块必须在本白名单内，
+//! 未授权的 import 在静态校验阶段直接拒绝执行。
+//!
+//! 白名单有两层保障：
+//! - 层 1：静态校验（[`super::validator::ScriptValidator`]）扫描 import 语句
+//! - 层 2：Deno 运行时 flags（`--no-prompt --cached-only`）禁止动态下载
+//!
+//! 测试覆盖在 `src/test/unit/script_runtime.rs`。
+// selfcheck:ignore-coverage
+
+use std::collections::HashSet;
+
+/// 依赖白名单——允许 import 的模块前缀/精确名
+pub struct DependencyAllowlist {
+    /// 允许的 import 前缀（前缀匹配）
+    allowed: HashSet<String>,
+}
+
+impl DependencyAllowlist {
+    /// 创建默认白名单
+    ///
+    /// 包含 Deno 官方标准库和常用三方库。
+    /// 后续可从 AppConfig 扩展。
+    pub fn new() -> Self {
+        let allowed = HashSet::from([
+            // Deno 官方标准库
+            "jsr:@std/".to_string(),
+            // 白名单三方库
+            "npm:csv-parse".to_string(),
+            "npm:csv-stringify".to_string(),
+            "npm:date-fns".to_string(),
+            "npm:node-forge".to_string(),
+            // Node.js 内置模块（Deno 兼容层）
+            "node:".to_string(),
+        ]);
+        Self { allowed }
+    }
+
+    /// 检查 import 路径是否允许（前缀匹配）
+    pub fn is_allowed(&self, import_path: &str) -> bool {
+        self.allowed.iter().any(|prefix| import_path.starts_with(prefix))
+    }
+}
+
+impl Default for DependencyAllowlist {
+    fn default() -> Self {
+        Self::new()
+    }
+}
