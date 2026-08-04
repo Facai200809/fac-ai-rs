@@ -1,10 +1,14 @@
 //! Agent 核心运行时
 //!
-//! 当前阶段：LLM Provider 验证 demo（基于 genai）
-//! 未来这里会包含：
+//! 当前阶段：LLM Provider trait 抽象 + genai 封装（步骤 5）
+//! 已实现：
+//! - Tool trait + ToolRegistry（步骤 1+2）
+//! - Hook 引擎（步骤 3）
+//! - Session 管理（步骤 4）
+//! - LLM Provider 适配层（步骤 5）
+//! 未来将包含：
 //! - master loop 状态机（reason → tool → feedback）
-//! - Tool trait + ToolRegistry
-//! - Session 管理
+//! - 脚本运行时 + 基础工具集
 
 /// 工具子系统（步骤 1+2）：Tool trait + ToolContext + ToolSpec + ToolRegistry
 pub mod tool;
@@ -15,6 +19,7 @@ pub mod session;
 /// Agent 持久化入口（步骤 4）：ConversationContext
 pub mod store;
 
+/// LLM Provider 适配层（步骤 5）：LlmProvider trait + genai 封装
 pub mod provider;
 
 use crate::shared::config::loader::AppConfig;
@@ -26,14 +31,6 @@ use crate::shared::config::loader::AppConfig;
 /// - `tool`：tool calling 完整闭环
 /// - `structured`：JSON Schema vs Example 对比
 pub async fn run(cfg: &AppConfig, demo: Option<String>) -> anyhow::Result<()> {
-    let client = provider::build_client(&cfg.agent.llm)?;
-    let model = &cfg.agent.llm.model;
-
-    match demo.as_deref() {
-        Some("tool") => provider::run_tool_demo(&client, model).await?,
-        Some("structured") => provider::run_structured_demo(&client, model).await?,
-        _ => provider::run_chat_demo(&client, model).await?,
-    }
-
-    Ok(())
+    let demo = demo.as_deref().unwrap_or("chat");
+    provider::run_demo(&cfg.agent.llm, demo).await
 }
