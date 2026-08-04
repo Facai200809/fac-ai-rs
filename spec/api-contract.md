@@ -163,9 +163,12 @@ HTTP Request
 | PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
-> **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`（active/running/completed/stopped/error）、
+> **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns` / `max_cost_usd`（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
-> 这些字段由 agent 运行时自动管理，创建时使用默认值。
+> 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
+>
+> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）。
+> `stopped` / `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
 
 ### 租户管理（`/tenant`）
 

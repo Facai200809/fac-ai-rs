@@ -99,6 +99,19 @@
 | `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`, `max_cost_usd`, `total_turns`, `total_cost_usd` |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `turn` |
 
+#### `chat_conversations.status` 值域
+
+会话生命周期状态，由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md) §1）：
+
+| 值 | 含义 | 写入时机 |
+|----|------|----------|
+| `active` | 初始状态 | Conversation 创建时（默认值） |
+| `running` | agent 正在执行 | LoopEngine 每轮 CAP 阶段更新 |
+| `completed` | 正常完成 | 循环结束（EndTurn / 终止工具 / MaxTokens） |
+| `budget_exhausted` | 预算耗尽 | 循环结束（轮次或成本超限） |
+
+> `stopped` / `error` 为预留状态（当前 agent 运行时不产生）。
+
 ### agent 模块
 
 | 表名 | 类型 | 业务字段 |

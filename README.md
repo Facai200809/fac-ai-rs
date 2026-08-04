@@ -1,0 +1,215 @@
+# MAS — 多智能体平台
+
+Rust 实现的云端多智能体平台，核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。
+
+> 当前阶段：master loop 内核 + 10 个内置工具已完成闭环验证，MCP / A2A / Skill 扩展层与多 agent 编排在规划中。
+
+---
+
+## 核心特性
+
+- **Master Loop 状态机** — `reason → tool → feedback` 循环，支持轮次/成本双预算熔断、终止工具自动退出
+- **多 LLM Provider** — 基于 [genai](https://crates.io/crates/genai) 统一适配 OpenAI / DeepSeek / Anthropic / Gemini / Ollama，内置模型计费表
+- **Tool 系统** — `Tool` trait + `ToolRegistry` 注册中心，只读工具并行执行、有状态工具串行执行
+- **Hook 引擎** — `PreToolUse`（拦截/修改）+ `PostToolUse`（审计），内置死循环检测
+- **Deno 脚本沙箱** — `run_script` 工具在 Deno V8 隔离环境中执行 LLM 生成的代码，依赖白名单 + 静态安全校验
+- **双模式运行** — `mas agent run "问题"` 纯内存模式快速验证；`--conversation-id` 持久化到 PostgreSQL
+- **严格分层架构** — 三层依赖（入口层 → 应用层 → 共享层），自动化自检守住红线
+
+---
+
+## 架构总览
+
+```
+┌─────────────────────────────────────────────┐
+│  入口层    main.rs / cli/                    │
+├─────────────────────────────────────────────┤
+│  应用层    agent/   gateway/   worker/       │
+├─────────────────────────────────────────────┤
+│  共享层    shared/                           │
+│            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
+│            ├─ models/                        │  ← sea-orm Entity
+│            └─ db/                            │  ← 泛型 CRUD
+└─────────────────────────────────────────────┘
+```
+
+依赖只能从上往下，`use crate::` 路径禁止反向。详见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+
+### Master Loop 循环
+
+```
+INIT → REASON(LLM 推理) → CAP(预算/状态)
+                                │
+                    ┌───────────┼───────────────┐
+                    ▼           ▼               ▼
+                EndTurn     ToolUse         预算耗尽
+                    │           │               │
+                Completed   DISPATCH         BudgetExhausted
+                              (并行只读/串行有状态)
+                                │
+                            FEEDBACK ↺ 回到 REASON
+```
+
+---
+
+## 快速开始
+
+### 前置依赖
+
+- Rust 1.85+（edition 2024）
+- PostgreSQL 14+
+- Redis 6+
+- Deno 1.40+（`run_script` 工具需要）
+
+### 配置
+
+```bash
+cp src/shared/config/config.example.toml src/shared/config/config.toml
+# 编辑 config.toml，填入数据库、Redis、LLM API Key 等信息
+```
+
+关键配置项：
+
+```toml
+[agent.llm]
+base-url = "https://api.deepseek.com"
+provider = "deepseek"          # openai / deepseek / anthropic / gemini / ollama
+api-key = "sk-xxx"
+model = "deepseek-v4-flash"
+
+[agent]
+workspace = "./workspace"      # agent 工作目录
+max-turns = 50                 # 单次循环最大轮次
+max-cost-usd = 5.0             # 单次循环成本上限（美元）
+```
+
+### 运行
+
+```bash
+# 数据库迁移（首次运行）
+cargo run migration
+
+# 启动 agent（纯内存模式，不连数据库）
+cargo run agent run "你好"
+
+# 启动 agent（持久化模式，关联到已有 conversation）
+cargo run agent run "帮我分析这段代码" --conversation-id 123
+
+# Provider 连通性验证
+cargo run agent demo chat
+
+# 启动全部服务（gateway + worker）
+cargo run serve
+
+# 后台用户管理
+cargo run admin create-superadmin
+```
+
+---
+
+## 项目结构
+
+```
+src/
+├── main.rs                        进程入口
+├── cli/                           clap 命令解析与子命令分发
+│
+├── agent/                         Agent 核心运行时
+│   ├── mod.rs                     对外入口 + AgentCommand 双模式
+│   ├── loop_engine.rs             Master Loop 状态机核心
+│   ├── session.rs                 Session + 上下文 + 预算管理
+│   ├── store.rs                   ConversationContext（agent 层持久化）
+│   ├── provider/                  LLM Provider 适配（genai 封装）
+│   ├── tool/                      Tool trait + Registry + 内置工具集
+│   │   └── builtin/               10 个内置工具（script/data/http/search/memory/control）
+│   └── hook/                      Hook 引擎（审计 + 死循环检测）
+│
+├── gateway/                       HTTP 网关（axum + JWT + Swagger）
+├── worker/                        后台任务消费
+├── migration/                     数据库版本化迁移
+│
+└── shared/                        共享层
+    ├── config/                    TOML 配置 + 校验
+    ├── schema/                    纯数据结构（DTO / 分页 / 请求响应体）
+    ├── models/                    sea-orm Entity 定义
+    ├── db/                        数据库连接池 + 泛型 CRUD
+    ├── logger/                    tracing 日志初始化
+    ├── auth/                      JWT + Argon2 密码
+    └── redis/                     Redis 连接池
+```
+
+### 内置工具集
+
+| 工具 | 模块 | 只读 | 终止 | 说明 |
+|------|------|:----:|:----:|------|
+| `run_script` | script | | | Deno 沙箱执行 LLM 生成代码 |
+| `read_data` | data | ✓ | | 读取工作区文件（路径安全检查） |
+| `write_data` | data | | | 写入工作区文件 |
+| `http_request` | http | | | 受限 HTTP 调用（域名白名单） |
+| `web_search` | search | ✓ | | 网页搜索 |
+| `web_fetch` | search | ✓ | | 网页内容抓取 |
+| `memory_read` | memory | ✓ | | 读取持久记忆 |
+| `memory_write` | memory | | | 写入持久记忆 |
+| `finish` | control | | ✓ | 正常结束循环 |
+| `ask_user` | control | | ✓ | 暂停循环等待用户输入 |
+
+---
+
+## 开发指南
+
+### 构建
+
+```bash
+cargo build          # 编译
+cargo check --tests  # 含测试的编译检查
+cargo test           # 运行全部测试（248 个单元测试）
+```
+
+### 代码自检
+
+项目内置自动化自检脚本，覆盖依赖方向红线、错误处理规范、Entity 约定、测试归口、行为契约同步：
+
+```bash
+bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh          # 增量检查
+bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh --all    # 全量检查
+bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
+```
+
+### 技术栈
+
+| 领域 | 技术 |
+|------|------|
+| 语言 | Rust 2024 edition |
+| Web 框架 | axum 0.8 + tower-http |
+| OpenAPI | utoipa + swagger-ui |
+| 数据库 | sea-orm 2.0 + PostgreSQL |
+| 缓存 | redis + deadpool-redis |
+| LLM | genai 0.6（统一多 provider API） |
+| 脚本沙箱 | Deno（V8 隔离 + 依赖白名单） |
+| 认证 | jsonwebtoken + argon2 |
+| 日志 | tracing + tracing-subscriber + tracing-appender |
+
+---
+
+## 文档索引
+
+| 文档 | 内容 |
+|------|------|
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | 架构边界与依赖红线 |
+| [spec/](./spec/) | 行为契约（API / 数据库 / 认证 / 迁移） |
+| [docs/design/](./docs/design/) | 方案决策与调研对比 |
+| [docs/plans/01-master-loop/](./docs/plans/01-master-loop/) | Master Loop 实现计划（9 步拆解） |
+
+---
+
+## 路线图
+
+- [x] Master Loop 内核（LoopEngine + Session + Provider + Hook）
+- [x] 10 个内置工具（script / data / http / search / memory / control）
+- [x] CLI 双模式（内存 / 持久化）
+- [x] HTTP Gateway + JWT 认证 + Swagger UI
+- [ ] MCP Client 接入（动态扩展远程工具）
+- [ ] A2A 协议支持（外部 Agent 注册 / 发现 / 互操作）
+- [ ] Skill 系统（可插拔行为指令包，热加载）
+- [ ] 多 Agent 编排（Orchestrator 持有多个 LoopEngine）
+- [ ] 流式输出（Provider 层 SSE → 前端）
