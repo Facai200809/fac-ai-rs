@@ -13,6 +13,7 @@
 //! - [`agent_core`]：`agent` 核心数据结构（ContentBlock / Message / Tool trait）。
 //! - [`tool_registry`]：`ToolRegistry` 工具注册中心（注册/查找/覆盖/规格）。
 //! - [`hook_engine`]：Hook 引擎（决策合并/死循环检测/拦截点过滤）。
+//! - [`session`]：Session 管理（预算追踪/会话状态/工具上下文）。
 
 pub mod agent_core;
 pub mod base;
@@ -25,4 +26,5 @@ pub mod pagination;
 pub mod soft_delete;
 pub mod tool_registry;
 pub mod hook_engine;
+pub mod session;
 pub mod user_role;

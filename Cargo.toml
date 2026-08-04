@@ -53,6 +53,9 @@ sea-orm-migration = { version = "2.0.0", features = [
 # ── LLM Provider ──
 genai = "0.6"
 
+# ── 工具 ──
+uuid = { version = "1.24", features = ["v4"] }
+
 # ── 认证 ──
 jsonwebtoken = "11.0.0"
 argon2 = "0.5"
