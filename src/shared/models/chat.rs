@@ -7,6 +7,11 @@ pub mod conversation {
         title: String,
         model: String,
         system_prompt: Option<String>,
+        status: String,
+        max_turns: i32,
+        max_cost_usd: f64,
+        total_turns: i32,
+        total_cost_usd: f64,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -35,6 +40,7 @@ pub mod message {
         role: String,
         content: Json,
         token_count: Option<i32>,
+        turn: Option<i32>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

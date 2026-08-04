@@ -3,7 +3,7 @@
 //! 聚焦纯逻辑：
 //! - `Budget`：预算追踪（轮次/成本边界、无限制模式、累加）
 //! - `SessionConfig`：默认值合理性
-//! - `Session`：创建初始化、消息追加、预算消费、工具上下文构造
+//! - `Session`：创建初始化（产品级 + 纯内存）、消息追加、预算消费、工具上下文构造、workspace 派生
 
 // 测试函数名含英文术语（Budget/Session/turn/cost 等），允许 non_snake_case
 #![allow(non_snake_case)]
@@ -19,7 +19,7 @@ use crate::shared::schema::chat::{Message, MessageRole};
 fn test_config() -> SessionConfig {
     SessionConfig {
         system_prompt: "你是测试助手".into(),
-        workspace: PathBuf::from("/tmp/ws-test"),
+        workspace_root: PathBuf::from("/tmp/ws-test"),
         max_turns: 5,
         max_cost_usd: 1.0,
         tool_timeout_secs: 10,
@@ -119,25 +119,38 @@ fn Budget_default全为零() {
 fn SessionConfig_default值合理() {
     let cfg = SessionConfig::default();
     assert!(!cfg.system_prompt.is_empty());
-    assert_eq!(cfg.workspace, PathBuf::from("./workspace"));
+    assert_eq!(cfg.workspace_root, PathBuf::from("./workspace"));
     assert_eq!(cfg.max_turns, 50);
     assert_eq!(cfg.max_cost_usd, 5.0);
     assert_eq!(cfg.tool_timeout_secs, 30);
 }
 
 // ════════════════════════════════════════════════════════════════
-// Session
+// Session::new（产品级会话）
 // ════════════════════════════════════════════════════════════════
 
 #[test]
 fn Session_new生成唯一id且非空() {
-    let session = Session::new(test_config());
+    let session = Session::new(test_config(), 100, 1, 1);
     assert!(!session.id.is_empty(), "session id 不应为空");
 }
 
 #[test]
+fn Session_new关联conversation_id() {
+    let session = Session::new(test_config(), 100, 1, 1);
+    assert_eq!(session.conversation_id, Some(100));
+}
+
+#[test]
+fn Session_new携带正确的tenant和user() {
+    let session = Session::new(test_config(), 100, 42, 99);
+    assert_eq!(session.tenant_id, 42);
+    assert_eq!(session.user_id, 99);
+}
+
+#[test]
 fn Session_new初始化对话历史含system消息() {
-    let session = Session::new(test_config());
+    let session = Session::new(test_config(), 100, 1, 1);
     // ConversationHistory::new 已含 system 消息
     assert_eq!(session.history.messages.len(), 1);
     assert!(matches!(
@@ -149,7 +162,7 @@ fn Session_new初始化对话历史含system消息() {
 #[test]
 fn Session_new从config初始化budget() {
     let cfg = test_config();
-    let session = Session::new(cfg.clone());
+    let session = Session::new(cfg.clone(), 100, 1, 1);
     assert_eq!(session.budget.max_turns, cfg.max_turns);
     assert_eq!(session.budget.max_cost_usd, cfg.max_cost_usd);
     assert_eq!(session.budget.turns, 0);
@@ -157,8 +170,18 @@ fn Session_new从config初始化budget() {
 }
 
 #[test]
+fn Session_new派生隔离workspace路径() {
+    let cfg = test_config();
+    let session = Session::new(cfg.clone(), 123456, 1, 1);
+    assert_eq!(
+        session.workspace,
+        cfg.workspace_root.join("conv-123456")
+    );
+}
+
+#[test]
 fn Session_append追加消息到历史() {
-    let mut session = Session::new(test_config());
+    let mut session = Session::new(test_config(), 100, 1, 1);
     let initial_len = session.history.messages.len();
     session.append(Message::user("你好"));
     assert_eq!(session.history.messages.len(), initial_len + 1);
@@ -170,7 +193,7 @@ fn Session_append追加消息到历史() {
 
 #[test]
 fn Session_consume_turn累加预算() {
-    let mut session = Session::new(test_config());
+    let mut session = Session::new(test_config(), 100, 1, 1);
     session.consume_turn(0.3);
     assert_eq!(session.budget.turns, 1);
     assert_eq!(session.budget.cost_usd, 0.3);
@@ -182,17 +205,22 @@ fn Session_consume_turn累加预算() {
 
 #[test]
 fn Session_is_budget_exhausted初始为false() {
-    let session = Session::new(test_config());
+    let session = Session::new(test_config(), 100, 1, 1);
     assert!(!session.is_budget_exhausted());
 }
 
 #[test]
 fn Session_is_budget_exhausted轮次耗尽时为true() {
-    let mut session = Session::new(SessionConfig {
-        max_turns: 2,
-        max_cost_usd: 100.0,
-        ..test_config()
-    });
+    let mut session = Session::new(
+        SessionConfig {
+            max_turns: 2,
+            max_cost_usd: 100.0,
+            ..test_config()
+        },
+        100,
+        1,
+        1,
+    );
     session.consume_turn(0.0);
     assert!(!session.is_budget_exhausted()); // turns=1 < 2
     session.consume_turn(0.0);
@@ -201,32 +229,106 @@ fn Session_is_budget_exhausted轮次耗尽时为true() {
 
 #[test]
 fn Session_is_budget_exhausted成本耗尽时为true() {
-    let mut session = Session::new(SessionConfig {
-        max_turns: 100,
-        max_cost_usd: 1.0,
-        ..test_config()
-    });
+    let mut session = Session::new(
+        SessionConfig {
+            max_turns: 100,
+            max_cost_usd: 1.0,
+            ..test_config()
+        },
+        100,
+        1,
+        1,
+    );
     session.consume_turn(1.5); // cost=1.5 >= 1.0
     assert!(session.is_budget_exhausted());
 }
 
 #[test]
-fn Session_tool_context携带正确的session_id和workspace() {
+fn Session_tool_context携带正确的身份和workspace() {
     let cfg = test_config();
-    let session = Session::new(cfg.clone());
+    let session = Session::new(cfg.clone(), 100, 42, 99);
     let ctx = session.tool_context();
     assert_eq!(ctx.session_id, session.id);
-    assert_eq!(ctx.workspace, cfg.workspace);
+    assert_eq!(ctx.conversation_id, Some(100));
+    assert_eq!(ctx.tenant_id, 42);
+    assert_eq!(ctx.user_id, 99);
+    assert_eq!(ctx.workspace, cfg.workspace_root.join("conv-100"));
     assert_eq!(ctx.turn, 0); // 初始 turn=0
 }
 
 #[test]
 fn Session_tool_context的turn随消费更新() {
-    let mut session = Session::new(test_config());
+    let mut session = Session::new(test_config(), 100, 1, 1);
     session.consume_turn(0.1);
     let ctx = session.tool_context();
     assert_eq!(ctx.turn, 1);
     session.consume_turn(0.1);
     let ctx = session.tool_context();
     assert_eq!(ctx.turn, 2);
+}
+
+// ════════════════════════════════════════════════════════════════
+// Session::new_in_memory（纯内存会话）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn Session_new_in_memory生成唯一id且非空() {
+    let session = Session::new_in_memory(test_config(), 1, 1);
+    assert!(!session.id.is_empty());
+}
+
+#[test]
+fn Session_new_in_memory的conversation_id为None() {
+    let session = Session::new_in_memory(test_config(), 1, 1);
+    assert!(session.conversation_id.is_none());
+}
+
+#[test]
+fn Session_new_in_memory携带正确的tenant和user() {
+    let session = Session::new_in_memory(test_config(), 42, 99);
+    assert_eq!(session.tenant_id, 42);
+    assert_eq!(session.user_id, 99);
+}
+
+#[test]
+fn Session_new_in_memory初始化对话历史含system消息() {
+    let session = Session::new_in_memory(test_config(), 1, 1);
+    assert_eq!(session.history.messages.len(), 1);
+    assert!(matches!(
+        session.history.messages[0].role,
+        MessageRole::System
+    ));
+}
+
+#[test]
+fn Session_new_in_memory从config初始化budget() {
+    let cfg = test_config();
+    let session = Session::new_in_memory(cfg.clone(), 1, 1);
+    assert_eq!(session.budget.max_turns, cfg.max_turns);
+    assert_eq!(session.budget.max_cost_usd, cfg.max_cost_usd);
+}
+
+#[test]
+fn Session_new_in_memory的workspace含tmp前缀() {
+    let cfg = test_config();
+    let session = Session::new_in_memory(cfg.clone(), 1, 1);
+    // workspace 应为 {workspace_root}/tmp-{session_id}/
+    let workspace_str = session.workspace.to_string_lossy();
+    assert!(
+        workspace_str.contains("tmp-"),
+        "纯内存 workspace 应含 tmp- 前缀: {workspace_str}"
+    );
+    assert!(
+        workspace_str.starts_with(cfg.workspace_root.to_str().unwrap()),
+        "纯内存 workspace 应在 workspace_root 下: {workspace_str}"
+    );
+}
+
+#[test]
+fn Session_new_in_memory的tool_context无conversation_id() {
+    let session = Session::new_in_memory(test_config(), 42, 99);
+    let ctx = session.tool_context();
+    assert!(ctx.conversation_id.is_none());
+    assert_eq!(ctx.tenant_id, 42);
+    assert_eq!(ctx.user_id, 99);
 }

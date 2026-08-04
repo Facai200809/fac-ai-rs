@@ -44,6 +44,11 @@ pub enum MemoryZone {
 /// `entity_id` + `entity_type` 是多态关联：
 /// - `entity_type = "user"` → 关联 `sys_users.id`
 /// - `entity_type = "group"` → 关联 `sys_groups.id`
+///
+/// 分层语义：
+/// - cold：长期用户画像（`source_conversation_id` 溯源 + `confidence` 置信度）
+/// - warm：近期会话摘要（`source_conversation_id` 溯源 + `expires_at` 过期时间）
+/// - hot：当前会话临时态（`conversation_id` 绑定当前对话）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MemoryRecord {
     pub id: i64,
@@ -53,6 +58,14 @@ pub struct MemoryRecord {
     pub entity_type: String,
     pub key: String,
     pub value: String,
+    /// cold / warm 的来源溯源
+    pub source_conversation_id: Option<i64>,
+    /// cold 的置信度（warm / hot 为 None）
+    pub confidence: Option<f64>,
+    /// warm 的过期时间（cold / hot 为 None）
+    pub expires_at: Option<i64>,
+    /// hot 的当前会话绑定（cold / warm 为 None）
+    pub conversation_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -67,6 +80,10 @@ impl From<crate::shared::models::memory::cold::Model> for MemoryRecord {
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
+            source_conversation_id: m.source_conversation_id,
+            confidence: Some(m.confidence),
+            expires_at: None,
+            conversation_id: None,
             created_at: m.created_at,
             updated_at: m.updated_at,
         }
@@ -83,6 +100,10 @@ impl From<crate::shared::models::memory::warm::Model> for MemoryRecord {
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
+            source_conversation_id: m.source_conversation_id,
+            confidence: None,
+            expires_at: m.expires_at,
+            conversation_id: None,
             created_at: m.created_at,
             updated_at: m.updated_at,
         }
@@ -99,6 +120,10 @@ impl From<crate::shared::models::memory::hot::Model> for MemoryRecord {
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
+            source_conversation_id: None,
+            confidence: None,
+            expires_at: None,
+            conversation_id: m.conversation_id,
             created_at: m.created_at,
             updated_at: m.updated_at,
         }

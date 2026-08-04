@@ -12,6 +12,8 @@ pub mod tool;
 pub mod hook;
 /// Session 管理（步骤 4）：会话状态 + 预算追踪 + 上下文管理
 pub mod session;
+/// Agent 持久化入口（步骤 4）：ConversationContext
+pub mod store;
 
 pub mod provider;
 

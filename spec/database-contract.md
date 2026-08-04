@@ -96,16 +96,22 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt` |
-| `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count` |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`, `max_cost_usd`, `total_turns`, `total_cost_usd` |
+| `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `turn` |
+
+### agent 模块
+
+| 表名 | 类型 | 业务字段 |
+|------|------|----------|
+| `agent_tool_executions` | 多租户 | `conversation_id`, `turn`, `tool_name`, `tool_use_id`, `args` (JSONB), `result_summary`, `is_error`, `denied_by_hook`, `duration_ms` |
 
 ### memory 模块
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `mem_cold` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
-| `mem_warm` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
-| `mem_hot` | 多租户 | `entity_id`, `entity_type`, `key`, `value` |
+| `mem_cold` | 多租户 | `entity_id`, `entity_type`, `key`, `value`, `source_conversation_id`, `confidence` |
+| `mem_warm` | 多租户 | `entity_id`, `entity_type`, `key`, `value`, `source_conversation_id`, `expires_at` |
+| `mem_hot` | 多租户 | `entity_id`, `entity_type`, `key`, `value`, `conversation_id` |
 
 ---
 
@@ -117,7 +123,7 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（17 条）
+### 索引清单（20 条）
 
 | 表 | 索引列 |
 |----|--------|
@@ -138,6 +144,9 @@
 | `mem_warm` | `tenant_id` |
 | `mem_hot` | `entity_id`, `entity_type`（复合） |
 | `mem_hot` | `tenant_id` |
+| `mem_hot` | `conversation_id` |
+| `agent_tool_executions` | `conversation_id` |
+| `agent_tool_executions` | `conversation_id`, `turn`（复合） |
 
 ---
 

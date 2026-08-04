@@ -191,6 +191,17 @@ impl ConversationHistory {
 // DB 映射 DTO（gateway 用的平台版本）
 // ════════════════════════════════════════════════════════════════
 
+/// 会话生命周期状态
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationStatus {
+    Active,
+    Running,
+    Completed,
+    Stopped,
+    Error,
+}
+
 /// 对话
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Conversation {
@@ -200,11 +211,16 @@ pub struct Conversation {
     pub title: String,
     pub model: String,
     pub system_prompt: Option<String>,
+    pub status: String,
+    pub max_turns: i32,
+    pub max_cost_usd: f64,
+    pub total_turns: i32,
+    pub total_cost_usd: f64,
     pub created_at: i64,
     pub updated_at: i64,
 }
 model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
-    id, tenant_id, user_id, title, model, system_prompt, created_at, updated_at
+    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, created_at, updated_at
 });
 
 /// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）
@@ -218,6 +234,7 @@ pub struct MessageRecord {
     pub role: String,
     pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
+    pub turn: Option<i32>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -234,6 +251,7 @@ impl From<crate::shared::models::chat::message::Model> for MessageRecord {
             role: m.role,
             content: serde_json::from_value(m.content).unwrap_or_default(),
             token_count: m.token_count,
+            turn: m.turn,
             created_at: m.created_at,
             updated_at: m.updated_at,
         }

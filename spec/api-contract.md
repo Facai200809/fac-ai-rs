@@ -163,6 +163,10 @@ HTTP Request
 | PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
+> **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`（active/running/completed/stopped/error）、
+> `max_turns` / `max_cost_usd`（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
+> 这些字段由 agent 运行时自动管理，创建时使用默认值。
+
 ### 租户管理（`/tenant`）
 
 | 方法 | 路径 | 认证 | 说明 |

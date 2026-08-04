@@ -3,6 +3,7 @@
 //! 与 `models/`（DB Entity）严格分离，不含数据库逻辑。
 //! 提供 [`model_dto!`] 宏生成 Entity Model → DTO 的 `From` 实现。
 
+pub mod agent;
 pub mod common;
 pub mod chat;
 pub mod memory;

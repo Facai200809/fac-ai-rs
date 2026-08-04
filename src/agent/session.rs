@@ -4,11 +4,12 @@
 //! 提供工具执行上下文。Session 是 LoopEngine 的运行时状态容器。
 //!
 //! 设计要点：
-//! - Session 不做持久化（当前阶段），仅内存持有
+//! - Session 是纯内存状态容器，不持有 DB 连接
+//! - conversation_id 为 Option：有值时启用持久化，无值时纯内存运行（测试场景）
+//! - workspace 按 conversation 隔离：`{workspace_root}/conv-{conversation_id}/`
 //! - Budget 是 Session 的内部状态，LoopEngine 通过 `is_budget_exhausted()` 查询
-//! - ToolContext 每轮重新构造（turn 号会变）
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
@@ -20,13 +21,16 @@ use crate::shared::schema::chat::{ConversationHistory, Message};
 // ════════════════════════════════════════════════════════════════
 
 /// 会话启动配置
+///
+/// 由上层（agent run 命令 / gateway）从 AppConfig + DB Conversation 记录组装。
+/// Session 消费此配置后，根据 conversation_id 派生出隔离 workspace 路径。
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     /// System prompt（注入 LLM 首条 system 消息）
     pub system_prompt: String,
 
-    /// 沙箱 workspace 路径（工具文件读写边界）
-    pub workspace: PathBuf,
+    /// workspace 根目录（运行时拼接 conversation_id 得到隔离路径）
+    pub workspace_root: PathBuf,
 
     /// 最大轮次（0 = 无限制）
     pub max_turns: usize,
@@ -42,7 +46,7 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             system_prompt: "你是一个通用任务助手。".into(),
-            workspace: PathBuf::from("./workspace"),
+            workspace_root: PathBuf::from("./workspace"),
             max_turns: 50,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
@@ -96,36 +100,103 @@ impl Budget {
 }
 
 // ════════════════════════════════════════════════════════════════
+// Workspace 隔离策略
+// ════════════════════════════════════════════════════════════════
+
+/// workspace 隔离路径：`{workspace_root}/conv-{conversation_id}/`
+fn derive_workspace(root: &Path, conversation_id: i64) -> PathBuf {
+    root.join(format!("conv-{conversation_id}"))
+}
+
+// ════════════════════════════════════════════════════════════════
 // Session（会话状态）
 // ════════════════════════════════════════════════════════════════
 
 /// 一次 agent 会话的完整状态
+///
+/// Session 是纯内存对象，不持有 DB 连接。持久化由 LoopEngine 通过
+/// ConversationContext 完成（当 conversation_id 存在时）。
 pub struct Session {
-    /// 唯一标识
+    /// 运行时唯一标识（UUID，用于日志追踪，与 conversation_id 不同）
     pub id: String,
+
+    /// 关联的数据库 Conversation ID（雪花 ID）
+    ///
+    /// 有值时启用持久化（消息/审计/状态通过 ConversationContext 落盘）。
+    /// 无值时纯内存运行（测试场景）。
+    pub conversation_id: Option<i64>,
+
+    /// 租户 ID（多租户隔离 + memory 工具 scope）
+    pub tenant_id: i64,
+
+    /// 发起用户 ID（memory 工具按此 scope：entity_type = "user", entity_id = user_id）
+    pub user_id: i64,
+
     /// 会话配置
     pub config: SessionConfig,
+
     /// 对话历史
     pub history: ConversationHistory,
+
     /// 预算追踪
     pub budget: Budget,
+
+    /// 隔离 workspace 路径（由 workspace_root + conversation_id 派生）
+    pub workspace: PathBuf,
 }
 
 impl Session {
-    /// 创建新会话
+    /// 创建产品级会话（关联 DB Conversation）
     ///
-    /// 自动生成 UUID 作为 session id，以 `config.system_prompt` 初始化对话历史，
-    /// 从 `config.max_turns` / `config.max_cost_usd` 初始化预算追踪。
-    pub fn new(config: SessionConfig) -> Self {
+    /// - 自动生成 UUID 作为运行时追踪 ID
+    /// - 自动派生隔离 workspace 路径：`{workspace_root}/conv-{conversation_id}/`
+    pub fn new(
+        config: SessionConfig,
+        conversation_id: i64,
+        tenant_id: i64,
+        user_id: i64,
+    ) -> Self {
         let id = Uuid::new_v4().to_string();
+        let workspace = derive_workspace(&config.workspace_root, conversation_id);
         let history = ConversationHistory::new(&config.system_prompt);
         let budget = Budget::new(config.max_turns, config.max_cost_usd);
         Self {
             id,
+            conversation_id: Some(conversation_id),
+            tenant_id,
+            user_id,
             config,
             history,
             budget,
+            workspace,
         }
+    }
+
+    /// 创建纯内存会话（测试场景，不关联 DB）
+    ///
+    /// - conversation_id = None
+    /// - workspace 派生为临时目录：`{workspace_root}/tmp-{session_id}/`
+    pub fn new_in_memory(config: SessionConfig, tenant_id: i64, user_id: i64) -> Self {
+        let id = Uuid::new_v4().to_string();
+        let workspace = config.workspace_root.join(format!("tmp-{id}"));
+        let history = ConversationHistory::new(&config.system_prompt);
+        let budget = Budget::new(config.max_turns, config.max_cost_usd);
+        Self {
+            id,
+            conversation_id: None,
+            tenant_id,
+            user_id,
+            config,
+            history,
+            budget,
+            workspace,
+        }
+    }
+
+    /// 确保隔离 workspace 目录存在（Session 创建后调用一次）
+    pub async fn ensure_workspace(&self) -> anyhow::Result<()> {
+        tokio::fs::create_dir_all(&self.workspace).await?;
+        Ok(())
     }
 
     /// 追加消息到历史
@@ -145,15 +216,14 @@ impl Session {
 
     /// 构造工具执行上下文（传给 `Tool::call`）
     ///
-    /// 注意：身份字段（conversation_id / tenant_id / user_id）当前为占位值，
-    /// 步骤 4 重构 Session 时会补全真实身份注入。
+    /// ToolContext 携带隔离 workspace 路径和身份信息。
     pub fn tool_context(&self) -> ToolContext {
         ToolContext {
             session_id: self.id.clone(),
-            conversation_id: None,
-            tenant_id: 0,
-            user_id: 0,
-            workspace: self.config.workspace.clone(),
+            conversation_id: self.conversation_id,
+            tenant_id: self.tenant_id,
+            user_id: self.user_id,
+            workspace: self.workspace.clone(),
             turn: self.budget.turns,
         }
     }
