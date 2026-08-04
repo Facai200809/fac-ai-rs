@@ -118,25 +118,42 @@ pub trait Tool: Send + Sync {
     /// 执行工具
     ///
     /// - `args`：LLM 生成的调用参数（JSON Value）
-    /// - `ctx`：执行上下文（session_id、workspace 路径等，见步骤 4）
-    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
+    /// - `ctx`：执行上下文（session_id、conversation_id、tenant_id、user_id、workspace 路径等）
+    ///
+    /// ctx 中的身份信息让 memory 等工具能按租户/用户 scope，
+    /// workspace 是按 conversation 隔离的沙箱目录。详见步骤 4。
 }
 ```
 
 ### ToolContext（工具执行上下文）
 
+携带身份信息，让 memory 等工具无需额外参数即可知道"我是谁、为谁服务"（对齐[方案决策 2.6](../../design/master-loop-方案决策.md)）。
+
 ```rust
 /// 工具执行时的运行时上下文
 #[derive(Debug, Clone)]
 pub struct ToolContext {
-    /// 当前 session ID
+    /// 当前 session 运行时 ID（UUID）
     pub session_id: String,
-    /// 沙箱 workspace 路径（脚本文件读写边界）
+
+    /// 关联的 Conversation ID（雪花 ID，None 表示纯内存模式）
+    pub conversation_id: Option<i64>,
+
+    /// 租户 ID（memory / DB 相关工具按此隔离）
+    pub tenant_id: i64,
+
+    /// 发起用户 ID（memory 工具按此 scope：entity_type = "user", entity_id = user_id）
+    pub user_id: i64,
+
+    /// 隔离 workspace 路径（当前 conversation 的沙箱目录）
     pub workspace: PathBuf,
+
     /// 当前轮次号（用于预算追踪）
     pub turn: usize,
 }
 ```
+
+> **注意**：ToolContext 的身份字段（conversation_id / tenant_id / user_id）由 `Session::tool_context()` 构造时自动填充，工具实现者无需关心身份来源。
 
 ### ToolCall（解析后的工具调用，shared/schema/chat.rs）
 
@@ -257,3 +274,5 @@ shared/schema/chat.rs          agent/tool/trait.rs
 3. **ContentBlock 用 `#[serde(tag = "type")]`**：与 Claude/OpenAI 的 content block 结构对齐，方便序列化。
 4. **Message 的 content 是 `Vec<ContentBlock>`**：一条消息可含多个块（如 Assistant 消息同时有文本和工具调用）。
 5. **不引入 genai 类型**：`shared/schema/chat.rs` 和 `tool/trait.rs` 是纯领域模型，不依赖任何 provider 库。转换在 provider 层完成（步骤 5）。
+
+6. **ToolContext 携带身份信息**：`conversation_id` / `tenant_id` / `user_id` 在 `Session::tool_context()` 中自动填充。memory 工具（步骤 8）通过 `ctx.tenant_id` + `ctx.user_id` 确定读写 scope，无需额外参数。`conversation_id` 为 `None` 时表示纯内存模式，工具实现可据此判断是否跳过 DB 操作。

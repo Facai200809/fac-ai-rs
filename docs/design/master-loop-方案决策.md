@@ -1,6 +1,11 @@
 # MAS-Rust Master Loop 方案决策
 
 > 本文档基于 [master-loop-调研对比.md](./master-loop-调研对比.md) 的五家调研，给出 MAS-Rust 自己的 master loop 方案。
+>
+> **修订说明**：本文档以产品级设计为准。以下决策在本修订中确立，覆盖之前的 demo 取向设计：
+> - Agent 接收可选 `conversation_id`，有则通过 shared 层高层函数持久化，无则纯内存运行
+> - 新增 `agent_tool_executions` 表做结构化工具执行审计
+> - Session 携带 `conversation_id` / `tenant_id` / `user_id`，workspace 按 conversation 隔离
 
 ---
 
@@ -78,6 +83,14 @@
 └──────────────────────────────────────────────────────────┘
 ```
 
+> **持久化时机**（当 conversation_id 存在时）：
+> - REASON 后：assistant 消息通过 `save_msg_by_conversation_id` 落盘
+> - DISPATCH 后：每次工具执行记录写入 `agent_tool_executions`
+> - FEEDBACK 后：tool_result 消息落盘
+> - CAP 后：累计轮次/成本更新到 `chat_conversations`
+>
+> 当 conversation_id 不存在（如纯测试场景）时，上述持久化全部跳过，LoopEngine 纯内存运行。
+
 ### 2.2 内核四条铁律
 
 1. **只读并行 / 有状态串行**：`Tool::read_only()` 决定调度。查询类并行，写入/脚本执行串行。
@@ -90,6 +103,244 @@
 - ❌ 多 agent 编排 → 编排层
 - ❌ 沙箱管理 → 基础设施层
 - ❌ 交付物逻辑 → 上层应用
+
+### 2.4 数据持久化策略
+
+LoopEngine 与 DB 的关系遵循「可选 conversation_id + shared 层高层函数」模式。
+
+#### 核心原则
+
+1. **conversation_id 是可选的**：agent 运行入口接收 `Option<i64>` 作为 conversation_id。有值时启用持久化，无值时纯内存运行（测试场景）。
+
+2. **Agent 只调高层函数，不做关联查询**：agent 层不直接操作 sea-orm Entity，不拼查询条件。所有持久化通过 shared 层暴露的高层函数完成：
+
+   | agent 调用 | shared 层实现 | 说明 |
+   |-----------|-------------|------|
+   | `save_msg_by_conversation_id(db, conv_id, msg)` | 组装 Message ActiveModel + insert | 消息落盘 |
+   | `save_tool_execution(db, conv_id, turn, name, args, result, is_error, ms)` | 组装 ToolExecution ActiveModel + insert | 工具审计 |
+   | `update_conversation_status(db, conv_id, status, turns, cost)` | UPDATE chat_conversations | 状态同步 |
+   | `update_conversation_title(db, conv_id, title)` | UPDATE chat_conversations | 标题更新（agent 运行中自动提炼） |
+   | `save_memory_by_conversation_id(db, conv_id, key, value)` | resolve user_id → 写 mem_cold/warm/hot | 记忆写入（自动转换身份） |
+
+3. **Agent 层不引入 DB 连接管理**：`DatabaseConnection` 由上层（CLI / gateway）创建并传入。agent 只接收引用，不管理生命周期。
+
+4. **依赖方向不破**：agent → shared 是合法方向。新增的 shared 层高层函数放在 `shared/db/` 下（新建 `shared/db/agent_store.rs`），不引入反向依赖。
+
+#### 持久化架构
+
+```
+上层（CLI / gateway）
+  │
+  ├── 创建 Conversation 记录 → 得到 conversation_id
+  ├── 创建 DatabaseConnection
+  │
+  └── LoopEngine::new(provider, registry, hooks)
+        .run(&mut session, user_input, db: Option<&DatabaseConnection>)
+
+LoopEngine 内（conversation_id 存在时）：
+  │
+  ├── REASON 后 → shared::save_msg_by_conversation_id(db, conv_id, &msg)
+  ├── DISPATCH 后 → shared::save_tool_execution(db, conv_id, turn, ...)
+  ├── FEEDBACK 后 → shared::save_msg_by_conversation_id(db, conv_id, &result_msg)
+  └── 结束后 → shared::update_conversation_status(db, conv_id, status, turns, cost)
+
+conversation_id = None 时：以上持久化全部跳过
+```
+
+#### agent_store 模块设计
+
+放在 `src/shared/db/agent_store.rs`，归属 DB 层。agent_store 是 agent 层唯一的持久化入口，对 agent 层完全屏蔽 sea-orm 细节。
+
+##### conversation_id 自动身份解析
+
+agent 调用持久化函数时只传 `conversation_id`，不传 `tenant_id` / `user_id`。agent_store 内部负责从 conversation 记录解析出身份信息：
+
+```
+agent 调用                              agent_store 内部
+──────────                              ──────────────
+save_msg(conv_id, msg)              →   resolve(conv_id) → tenant_id
+                                         组装 Message ActiveModel（tenant_id 自动填充）
+                                         operator::insert
+
+save_tool_execution(conv_id, ...)   →   resolve(conv_id) → tenant_id
+                                         组装 ToolExecution ActiveModel
+                                         operator::insert
+
+save_memory(conv_id, key, value)    →   resolve(conv_id) → (tenant_id, user_id)
+                                         entity_type = "user"
+                                         entity_id   = user_id    ← 自动转换
+                                         组装 Memory ActiveModel
+                                         operator::insert
+```
+
+不同持久化操作对身份的依赖程度不同：
+
+| 操作 | 需要的身份 | 说明 |
+|------|-----------|------|
+| `save_msg_by_conversation_id` | tenant_id | message 表自身存 conversation_id，tenant_id 从 conversation 记录带入 |
+| `save_tool_execution` | tenant_id | 同上，审计表自身存 conversation_id |
+| `save_memory_by_conversation_id` | tenant_id + user_id | memory 表按用户绑定，需 conversation_id → user_id 转换 |
+| `update_conversation_status` | 无（只需 conv_id） | 直接 UPDATE WHERE id = conv_id |
+
+##### 性能优化：ConversationContext 一次性解析
+
+为避免每次 save 都查一次 conversation 记录，agent_store 在 LoopEngine 初始化时（conversation_id 存在时）创建一个 `ConversationContext`，一次性解析并缓存身份信息：
+
+```rust
+/// conversation 身份上下文（LoopEngine 初始化时创建一次，后续复用）
+pub struct ConversationContext {
+    db: DatabaseConnection,
+    conversation_id: i64,
+    tenant_id: i64,
+    user_id: i64,
+}
+
+impl ConversationContext {
+    /// 根据 conversation_id 查询身份（一次性 DB 查询）
+    pub async fn new(db: DatabaseConnection, conv_id: i64) -> anyhow::Result<Self>;
+
+    /// 保存消息（使用缓存的 tenant_id）
+    pub async fn save_msg(&self, msg: &Message) -> anyhow::Result<()>;
+
+    /// 保存工具执行记录
+    pub async fn save_tool_execution(&self, turn: i32, name: &str, args: &serde_json::Value,
+        result: &str, is_error: bool, duration_ms: i64) -> anyhow::Result<()>;
+
+    /// 保存记忆（自动使用 user_id 作为 entity_id）
+    pub async fn save_memory(&self, key: &str, value: &str) -> anyhow::Result<()>;
+
+    /// 更新对话状态
+    pub async fn update_status(&self, status: &str, turns: i32, cost: f64) -> anyhow::Result<()>;
+
+    /// 更新对话标题（agent 运行中自动提炼）
+    pub async fn update_title(&self, title: &str) -> anyhow::Result<()>;
+}
+```
+
+LoopEngine 持有 `Option<ConversationContext>`：有值时所有持久化走 context，无值时跳过。
+
+### 2.5 工具执行审计
+
+每次工具调用（含被 Hook 拦截的）产生一条结构化审计记录，写入 `agent_tool_executions` 表。
+
+#### 新增表：agent_tool_executions
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | i64 (PK) | 雪花 ID |
+| tenant_id | i64 | 租户隔离 |
+| conversation_id | i64 | 关联对话 |
+| turn | i32 | 轮次号 |
+| tool_name | VARCHAR | 工具名称 |
+| tool_use_id | VARCHAR | LLM 分配的调用 ID |
+| args | JSONB | 调用参数 |
+| result_summary | TEXT | 结果摘要（截断至 4KB） |
+| is_error | BOOL | 是否为可恢复错误 |
+| denied_by_hook | VARCHAR | 被 Hook 拦截时记录 Hook 名称（nullable） |
+| duration_ms | BIGINT | 执行耗时（毫秒） |
+| created_at | i64 | 创建时间 |
+
+> 这是产品级可观测性的基础：支持按 conversation 回放完整执行轨迹、按工具统计成功率、按耗时分析瓶颈。不是 hook 的附属品——hook 是决策层，这张表是事实层。
+
+#### 写入时机
+
+- Hook Allow → 工具执行完成 → 写记录（含 result_summary + duration_ms）
+- Hook Deny → 不执行工具 → 写记录（is_error=true, denied_by_hook=hook_name）
+- Hook Modify → 用修改后的参数执行 → 写记录（args 记录修改后的值）
+
+> conversation_id 不存在时，审计记录同样不写入（纯内存模式）。
+
+### 2.6 Session 身份模型与 Workspace 隔离
+
+#### Session 携带身份三元组
+
+Session 必须携带 `conversation_id` / `tenant_id` / `user_id`，它们在创建时由上层传入：
+
+- `conversation_id`：关联 DB 对话记录，消息/审计/状态持久化的锚点
+- `tenant_id`：多租户隔离，所有 DB 写入操作携带
+- `user_id`：memory 工具的 scope 依据（`entity_type = "user", entity_id = user_id`）
+
+#### ToolContext 扩展
+
+工具执行上下文同步携带身份信息，让 memory 等工具无需额外参数即可知道"我是谁、为谁服务"：
+
+```rust
+pub struct ToolContext {
+    pub session_id: String,         // 运行时 UUID
+    pub conversation_id: Option<i64>, // 可选 DB 关联
+    pub tenant_id: i64,
+    pub user_id: i64,
+    pub workspace: PathBuf,         // 隔离路径
+    pub turn: usize,
+}
+```
+
+#### Workspace 按 conversation 隔离
+
+每个 conversation 独占一个 workspace 子目录：
+
+```
+{workspace_root}/           ← 配置项 [agent] workspace
+  ├── conv-1234567890/      ← conversation_id = 1234567890
+  │   ├── test.csv
+  │   └── output.json
+  └── conv-1234567891/      ← 另一个对话
+```
+
+路径由 `{workspace_root}/conv-{conversation_id}/` 约定派生，不存储到 DB。
+
+### 2.7 数据模型改造：从占位到业务驱动
+
+> **核心理念**：之前的数据模型（chat_conversations / chat_messages / memory 三层表）全部是占位结构，字段按 CRUD 模板生成，没有考虑 agent 运行时的真实需求。从 master-loop 开始，数据模型必须围绕 agent 实际运行的业务场景重新设计。
+
+#### chat_conversations：补充运行时控制字段
+
+现有字段（占位）：user_id / title / model / system_prompt。
+
+缺失的是 agent 运行时必须的预算控制和状态追踪：
+
+| 新增字段 | 类型 | 用途 |
+|---------|------|------|
+| status | VARCHAR | 对话状态：`active` / `running` / `completed` / `stopped` / `error` |
+| max_turns | Option<i32> | 轮次上限（CAP 熔断依据） |
+| max_cost_usd | Option<f64> | 成本上限（CAP 熔断依据） |
+| total_turns | i32 | 累计轮次（每轮 CAP 检查时更新） |
+| total_cost_usd | f64 | 累计成本（每轮 CAP 检查时更新） |
+
+#### chat_messages：补充轮次标记
+
+现有字段（基本可用）：conversation_id / role / content(JSONB) / token_count。
+
+| 新增字段 | 类型 | 用途 |
+|---------|------|------|
+| turn | Option<i32> | 轮次号，将同一轮的 assistant 消息 + tool_result 关联为完整单元 |
+
+> turn 字段让「第 N 轮的 assistant 消息 + tool_result」可以作为一个完整单元回溯，对工具执行审计和上下文窗口管理至关重要。
+
+#### agent_tool_executions：新建（见 2.5 节）
+
+结构化工具执行审计表，不复用 sys_agent_logs。
+
+#### memory 三层表：从占位走向语义分层
+
+现有 cold / warm / hot 三张表字段完全相同（entity_id / entity_type / key / value），仅靠表名区分。这是典型的占位设计——三层记忆的区别没有体现到字段层面。
+
+重新定义三层记忆的语义边界：
+
+| 层 | 语义 | 写入时机 | 读取时机 | 关键变化 |
+|----|------|---------|---------|---------|
+| **cold（冷区）** | 长期用户画像 | 对话结束后由 agent 提炼写入 | 新对话初始化时注入 system prompt | 新增 `source_conversation_id`（来源溯源）、`confidence`（置信度） |
+| **warm（温区）** | 近期会话摘要 | 对话结束后写入摘要 | 新对话初始化时作为上下文 | 新增 `source_conversation_id`、`expires_at`（过期时间） |
+| **hot（热区）** | 当前会话临时态 | 对话进行中按需写入 | 同一对话内读取 | 从 `entity_id + entity_type` 多态关联改为直接绑定 `conversation_id` |
+
+> 关键变化：hot 层从 `entity_id + entity_type` 多态关联改为直接绑定 `conversation_id`——热区记忆的生命周期与对话一致，对话结束即过期，不属于用户长期数据。cold / warm 层仍按 `entity_id + entity_type`（`"user"` / `"group"`）绑定用户或组。
+
+#### 改造范围与方式
+
+- **shared/models/**：Entity 定义补字段（chat_conversations +5、chat_messages +1、mem_hot 改关联键、mem_cold/warm +2），新建 agent_tool_executions Entity
+- **shared/schema/**：DTO 同步增减字段
+- **shared/db/agent_store.rs**：新增的高层持久化函数
+- **migration**：新增 migration 文件实现表结构变更，不改已有 migration
 
 ---
 
@@ -164,7 +415,7 @@ Deno 是 MAS-Rust 的核心通用能力——agent 生成并执行脚本处理�
 
 | 校验项 | 规则 | 示例拦截 |
 |--------|------|----------|
-| **路径边界** | 文件读写仅限 workspace 目录 | 读取 `/etc/passwd`、写入 `/tmp/..` |
+| **路径边界** | 文件读写仅限当前 conversation 的隔离 workspace 目录 | 读取 `/etc/passwd`、写入 `/tmp/..` |
 | **禁止 API** | Deno 权限裁剪，关闭危险权限 | `Deno.run()`、`Deno.listen()` |
 | **网络出口** | 仅允许白名单域名 | 访问内网地址、非授权 API |
 | **代码模式** | 静态扫描可疑模式 | `eval()`、动态 `import(url)` |
@@ -190,10 +441,10 @@ Deno 是 MAS-Rust 的核心通用能力——agent 生成并执行脚本处理�
 | 类别 | 工具 | read_only | 说明 |
 |------|------|:-:|------|
 | **脚本** | `run_script` | ✗ | Deno 脚本执行（核心通用能力，受依赖白名单 + 静态校验双重约束） |
-| **数据** | `read_data` / `write_data` | ✗/✓ | key-value 或文件读写（沙箱内数据） |
+| **数据** | `read_data` / `write_data` | ✓/✗ | key-value 或文件读写（沙箱内数据） |
 | **网络** | `http_request` | ✗ | 受限 HTTP 调用 |
 | **检索** | `web_search` / `web_fetch` | ✓ | 信息检索 |
-| **记忆** | `memory_read` / `memory_write` | ✓/✗ | 跨会话持久记忆 |
+| **记忆** | `memory_read` / `memory_write` | ✓/✗ | 跨会话持久记忆（按 tenant_id + user_id scope） |
 | **通信** | `send_message` | ✗ | agent 间消息（编排用） |
 | **任务** | `create_task` / `get_result` | ✗/✓ | 子任务委托（编排用） |
 | **控制** | `finish` / `ask_user` | - | 终止/人工介入 |

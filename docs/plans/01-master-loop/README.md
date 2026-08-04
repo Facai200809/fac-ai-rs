@@ -52,6 +52,9 @@ src/agent/
 │   ├── audit.rs                  ←   AuditHook（审计日志）
 │   └── doom_loop.rs              ←   DoomLoopHook（死循环检测）
 │
+src/shared/db/
+│   ├── agent_store.rs           ← 步骤 4：ConversationContext（agent 持久化高层函数）
+│   │
 │   ── 未来扩展（不在本计划范围）──
 │   external/                     ← 外部接入统一归类
 │   ├── mcp/                      ←   MCP 远程工具（多组件时建文件夹）
@@ -74,7 +77,7 @@ src/agent/
 | 1 | [01-core-types.md](./01-core-types.md) | Tool trait + ToolContext（消息类型已迁 shared/schema） | 无 | ✅ 已实现待迁 |
 | 2 | [02-tool-registry.md](./02-tool-registry.md) | ToolRegistry 注册中心 | 步骤 1 | ✅ 已实现待迁 |
 | 3 | [03-hook-engine.md](./03-hook-engine.md) | Hook 引擎（PreToolUse / PostToolUse） | 步骤 1 | ✅ 已实现待迁 |
-| 4 | [04-session-context.md](./04-session-context.md) | Session 管理 + 上下文 + 预算 | 步骤 1 | ⬜ 待实现 |
+| 4 | [04-session-context.md](./04-session-context.md) | Session + 数据模型改造 + agent_store 持久化 | 步骤 1 | ⬜ 需重构 |
 | 5 | [05-provider-trait.md](./05-provider-trait.md) | Provider trait 抽象 + genai 封装改造 | 步骤 1 | ⬜ 待实现 |
 | 6 | [06-loop-engine.md](./06-loop-engine.md) | LoopEngine 状态机核心循环 | 步骤 1~5 | ⬜ 待实现 |
 | 7 | [07-script-runtime.md](./07-script-runtime.md) | run_script 工具 + Deno 沙箱 + 安全校验 | 步骤 1~2 | ⬜ 待实现 |
@@ -99,7 +102,7 @@ src/agent/
                  └──▶ 步骤9 集成验证
 ```
 
-步骤 1~5 之间无强依赖，可并行开发；步骤 6 是汇聚点，依赖前 5 步；步骤 7~8 依赖 1~2，可与步骤 6 并行。
+步骤 1~5 之间无强依赖，可并行开发；步骤 4 是数据模型改造的核心（agent_store + 数据库表扩展），步骤 6 是汇聚点，依赖前 5 步 + 步骤 4 的 ConversationContext；步骤 7~8 依赖 1~2，可与步骤 6 并行。
 
 ---
 

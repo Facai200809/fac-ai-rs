@@ -44,19 +44,21 @@ use std::sync::Arc;
 /// 注册全部内置工具到 Registry
 ///
 /// 在 agent 启动时调用一次，后续 MCP/A2A 工具在此之后追加注册。
+///
+/// 注意：workspace 不再在构造时传入，而是运行时从 ToolContext.workspace
+/// 动态获取（每个 conversation 独立隔离）。
 pub fn register_builtin_tools(
     registry: &mut ToolRegistry,
-    workspace: &Path,
     deno_path: &Path,
 ) {
-    // 脚本运行时（步骤 7，script/ 多文件模块）
+    // 脚本运行时（步骤 7，workspace 从 ctx 动态获取）
     registry.register(Arc::new(
-        script::ScriptTool::new(deno_path.to_path_buf(), workspace.to_path_buf())
+        script::ScriptTool::new(deno_path.to_path_buf())
     ));
 
-    // 数据读写
-    registry.register(Arc::new(data::ReadDataTool::new(workspace.to_path_buf())));
-    registry.register(Arc::new(data::WriteDataTool::new(workspace.to_path_buf())));
+    // 数据读写（workspace 从 ctx 动态获取）
+    registry.register(Arc::new(data::ReadDataTool));
+    registry.register(Arc::new(data::WriteDataTool));
 
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
@@ -65,9 +67,9 @@ pub fn register_builtin_tools(
     registry.register(Arc::new(search::WebSearchTool::new()));
     registry.register(Arc::new(search::WebFetchTool::new()));
 
-    // 记忆
-    registry.register(Arc::new(memory::MemoryReadTool::new()));
-    registry.register(Arc::new(memory::MemoryWriteTool::new()));
+    // 记忆（身份信息从 ctx 动态获取）
+    registry.register(Arc::new(memory::MemoryReadTool));
+    registry.register(Arc::new(memory::MemoryWriteTool));
 
     // 控制
     registry.register(Arc::new(control::FinishTool::new()));
@@ -85,7 +87,9 @@ pub fn register_builtin_tools(
 
 ```rust
 /// 读取沙箱数据（key-value 或文件）
-pub struct ReadDataTool { workspace: PathBuf }
+///
+/// workspace 从 ToolContext 动态获取（per-conversation 隔离）
+pub struct ReadDataTool;
 
 #[async_trait]
 impl Tool for ReadDataTool {
@@ -106,10 +110,10 @@ impl Tool for ReadDataTool {
 
     async fn call(&self, args, ctx) -> ToolResult {
         let path = args["path"].as_str()?;
-        let full = self.workspace.join(path);
+        let full = ctx.workspace.join(path);
 
         // 路径边界检查（防 ../ 穿越）
-        if !full.starts_with(&self.workspace) {
+        if !full.starts_with(&ctx.workspace) {
             return ToolResult::error("路径越界");
         }
 
@@ -125,15 +129,15 @@ impl Tool for ReadDataTool {
 }
 
 /// 写入数据到沙箱
-pub struct WriteDataTool { workspace: PathBuf }
-// read_only = false（串行）
-// 类似结构，增加写入操作
+/// workspace 从 ToolContext 动态获取
+pub struct WriteDataTool;
+// read_only = false（串行），路径边界检查同理用 ctx.workspace
 ```
 
 ### 设计要点
 - `read_data` 是 `read_only = true`，可并行
 - `write_data` 是 `read_only = false`，串行
-- 路径边界检查：规范化后必须以 workspace 开头，防 `../` 穿越
+- 路径边界检查：规范化后必须以 ctx.workspace 开头，防 `../` 穿越
 - 大文件截断：防止把 100MB 文件全量塞回 prompt
 
 ---
@@ -228,35 +232,50 @@ impl Tool for WebFetchTool {
 
 跨会话持久记忆。agent 可以主动写入和读取记忆，用于长期任务上下文保持。
 
+Memory 工具通过 `ToolContext` 携带的身份信息（`conversation_id` / `tenant_id` / `user_id`）操作 memory DB，调 shared 层的 `ConversationContext` 高层函数（见[步骤 4](./04-session-context.md)）：
+
+- **hot 层**（当前会话临时态）：通过 `conversation_id` 读写
+- **cold/warm 层**（长期用户画像/近期会话摘要）：通过 `user_id`（agent 层只读，不直接写入）
+
 ```rust
+use crate::shared::db::agent_store::ConversationContext;
+
 /// 读取记忆
+///
+/// 从 mem_hot 表读取当前会话的临时态记忆。
+/// conversation_id = None 时返回空结果（纯内存模式）。
 pub struct MemoryReadTool;
 
 impl Tool for MemoryReadTool {
     fn name(&self) -> &str { "memory_read" }
     fn description(&self) -> &str {
-        "读取当前用户/会话的持久记忆。用于回忆之前的上下文或用户偏好。"
+        "读取当前会话的临时记忆和用户偏好。用于回忆之前的上下文。"
     }
     fn read_only(&self) -> bool { true }   // 读记忆只读，可并行
-    // schema: { key?: string }（无 key 则返回全部记忆摘要）
-    // 实现：查 DB（memory 表）或 Redis
-    // 注意：当前阶段先用内存 HashMap 占位，后续接 DB
+    // schema: { key?: string }（无 key 则返回当前会话全部记忆摘要）
+    // 实现：根据 ctx.conversation_id 查 mem_hot 表
+    //       conversation_id = None 时返回空结果
 }
 
 /// 写入记忆
+///
+/// 写入 mem_hot 表（当前会话临时态）。
+/// 长期记忆（cold/warm）由 LoopEngine 在对话结束后自动提炼，不通过工具写入。
 pub struct MemoryWriteTool;
 
 impl Tool for MemoryWriteTool {
     fn name(&self) -> &str { "memory_write" }
     fn description(&self) -> &str {
-        "写入持久记忆。用于记录重要信息供未来会话使用。"
+        "写入会话级临时记忆。用于记录当前任务的重要中间信息。"
     }
     fn read_only(&self) -> bool { false }  // 写入，串行
     // schema: { key: string, value: string }
+    // 实现：根据 ctx.conversation_id + ctx.tenant_id 写 mem_hot 表
+    //       conversation_id = None 时跳过写入（纯内存模式）
 }
 ```
 
-> 注意：memory 工具需要访问 DB，当前阶段先用内存占位（`Arc<Mutex<HashMap>>`），后续接入 `shared::db`。编码时不违反依赖红线（agent → shared，不反向）。
+> memory 工具不直接操作 sea-orm，而是通过 `ConversationContext` 的方法（`save_memory` 等）间接写入。纯内存模式（`conversation_id = None`）时所有 memory 操作降级为空读/跳过。详见[步骤 4 agent_store 设计](./04-session-context.md)。
 
 ---
 
@@ -365,7 +384,7 @@ if tool.is_terminal() {
 
 2. **read_only 严格区分**：只有真正不改状态的工具才标 `true`。HTTP GET 是只读但 POST 不是——为简化，`http_request` 统一标 `false`（因为 method 参数决定副作用）。
 
-3. **memory 先用内存占位**：不提前接 DB，避免循环依赖和过度设计。内存 HashMap 足以验证 loop 逻辑，后续接入 DB 时只替换 memory.rs 内部实现。
+3. **memory 工具接 DB**：通过 `ConversationContext` 的 `save_memory` 等高层函数操作 memory 表，不直接操作 sea-orm。纯内存模式时降级为空操作。详见[步骤 4](./04-session-context.md)。
 
 4. **web_search / web_fetch 需要外部 API key**：从 `AppConfig` 读取。当前 AppConfig 还没有搜索相关配置，需要在步骤 9 集成时补上。
 

@@ -77,34 +77,62 @@ pub async fn run(cfg: &AppConfig, cmd: AgentCommand) -> anyhow::Result<()> {
 
 /// 启动 master loop
 async fn run_loop(cfg: &AppConfig, user_input: &str, max_turns: usize) -> anyhow::Result<()> {
-    // 1. 构造 Provider
+    // 1. 构造 DB 连接
+    let db = crate::shared::db::connector::connect(&cfg.database).await?;
+
+    // 2. 创建 Conversation 记录 → 得到 conversation_id
+    //    （这里简化，实际通过 shared::db 的高层函数创建）
+    let conversation_id = create_conversation(&db, &cfg.agent.llm.model).await?;
+
+    // 3. 创建 ConversationContext（一次性解析 tenant_id + user_id）
+    let ctx = crate::shared::db::agent_store::ConversationContext::new(db, conversation_id).await?;
+
+    // 4. 更新状态为 running
+    ctx.update_status("running", 0, 0.0).await?;
+
+    // 5. 构造 Provider
     let provider = provider::build_provider(&cfg.agent.llm)?;
 
-    // 2. 构造工具注册表
+    // 6. 构造工具注册表
+    //    workspace 不再在构造时传入，运行时从 ToolContext 动态获取
     let mut registry = tool::ToolRegistry::new();
-    let workspace = PathBuf::from(&cfg.agent.workspace);
     let deno_path = PathBuf::from(&cfg.agent.deno_path);
-    tool::builtin::register_builtin_tools(&mut registry, &workspace, &deno_path);
+    tool::builtin::register_builtin_tools(&mut registry, &deno_path);
 
-    // 3. 构造 Hook 引擎
+    // 7. 构造 Hook 引擎
     let mut hooks = hook::HookEngine::new();
     hooks.register(Arc::new(hook::AuditHook));
     hooks.register(Arc::new(hook::DoomLoopHook::new(10, 5)));
 
-    // 4. 构造 Session
+    // 8. 构造 Session（产品级，关联 DB）
     let session_config = session::SessionConfig {
         system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-        workspace,
+        workspace_root: PathBuf::from(&cfg.agent.workspace),
         max_turns,
         ..Default::default()
     };
-    let mut session = session::Session::new(session_config);
+    let mut session = session::Session::new(
+        session_config,
+        conversation_id,
+        ctx.tenant_id,
+        ctx.user_id,
+    );
+    session.ensure_workspace().await?;
 
-    // 5. 构造并启动 LoopEngine
-    let engine = loop_engine::LoopEngine::new(provider, registry, hooks);
+    // 9. 构造并启动 LoopEngine（传入 ConversationContext）
+    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx));
     let outcome = engine.run(&mut session, user_input).await?;
 
-    // 6. 输出结果
+    // 10. 最终状态持久化
+    if let Some(ref ctx) = engine.store {
+        let status = match &outcome {
+            LoopOutcome::Completed { .. } => "completed",
+            LoopOutcome::BudgetExhausted { .. } => "budget_exhausted",
+        };
+        ctx.update_status(status, session.budget.turns as i32, session.budget.cost_usd).await?;
+    }
+
+    // 11. 输出结果
     match outcome {
         LoopOutcome::Completed { text } => {
             println!("{text}");
@@ -320,6 +348,28 @@ mas agent run "做一个复杂任务" --max-turns 2
 
 模拟 agent 反复调用相同工具（可用 mock provider），验证 DoomLoopHook 拦截。
 
+### 场景 6：消息持久化验证
+
+```bash
+mas agent run "用一句话介绍 Rust"
+```
+
+运行后查询 DB，验证：
+- `chat_messages` 表有完整的消息记录（user + assistant）
+- `chat_conversations.status` 为 `completed`
+- `chat_conversations.total_turns` >= 1
+
+### 场景 7：工具执行审计验证
+
+```bash
+mas agent run "查一下北京今天的天气"
+```
+
+运行后查询 DB，验证：
+- `agent_tool_executions` 表有工具执行记录
+- 记录包含 tool_name / args / result_summary / duration_ms / is_error
+- `conversation_id` 正确关联
+
 ---
 
 ## 9.6 src/agent/mod.rs 最终模块登记
@@ -347,20 +397,22 @@ pub mod provider;     // LLM Provider 适配
 
 ```
 阶段 1（基础类型，可并行）：
-  步骤 1 核心数据结构
+  步骤 1 核心数据结构（含 ToolContext 扩展）
   步骤 5 Provider trait 改造
     → 跑通 "Provider trait + 现有 genai" 编译
 
-阶段 2（基础设施，可并行）：
+阶段 2（基础设施 + 数据模型，可并行）：
   步骤 2 Registry
   步骤 3 Hook
-  步骤 4 Session
-    → 跑通 "注册表 + hook + session" 编译
+  步骤 4 Session + 数据模型改造 + agent_store
+    → 迁移建表（migration）
+    → 跑通 "agent_store + session + registry + hook" 编译
 
 阶段 3（核心汇聚）：
-  步骤 6 LoopEngine
+  步骤 6 LoopEngine（含 ConversationContext 持久化）
     → 跑通 "LoopEngine + Provider + Registry（空工具）" 编译
     → 验收场景 1（纯对话）
+    → 验收场景 6（消息持久化）
 
 阶段 4（核心工具）：
   步骤 7 ScriptTool
@@ -369,6 +421,7 @@ pub mod provider;     // LLM Provider 适配
 阶段 5（完整工具集）：
   步骤 8 其余工具
     → 验收场景 2（单工具调用）
+    → 验收场景 7（工具执行审计）
 
 阶段 6（集成验证）：
   步骤 9 CLI + 配置 + 完整验收
@@ -400,6 +453,8 @@ pub mod provider;     // LLM Provider 适配
 - [ ] 验收场景 3：脚本分析 CSV，LLM + 脚本分工
 - [ ] 验收场景 4：预算熔断正常
 - [ ] 验收场景 5：doom_loop 检测生效
+- [ ] 验收场景 6：消息已落盘 chat_messages
+- [ ] 验收场景 7：工具执行记录已落盘 agent_tool_executions
 - [ ] 脚本安全防线：未授权 import 被拦截
 - [ ] 脚本安全防线：`../` 路径穿越被拦截
 - [ ] config.toml / config.example.toml / loader.rs 三处同步

@@ -120,15 +120,17 @@ impl ToolRegistry {
 
 ```rust
 // 创建并填充注册表
+// workspace 不再在构造时传入，运行时从 ToolContext 动态获取
 let mut registry = ToolRegistry::new();
-registry.register(Arc::new(ScriptTool::new(deno_path, workspace.clone())));
-registry.register(Arc::new(ReadDataTool::new(workspace.clone())));
+registry.register(Arc::new(ScriptTool::new(deno_path)));
+registry.register(Arc::new(ReadDataTool));
 registry.register(Arc::new(WebSearchTool::new(api_key)));
 // 未来：registry.register(mcp_adapter.into_tool());
 
 // LoopEngine 内查找
 if let Some(tool) = registry.get(&tool_call.name) {
     let result = tool.call(tool_call.args, &ctx).await;
+    // ctx.workspace 携带当前 conversation 的隔离路径
     // ...
 }
 ```

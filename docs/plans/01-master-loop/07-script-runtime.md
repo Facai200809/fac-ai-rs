@@ -40,15 +40,17 @@ use crate::shared::schema::chat::ToolResult;
 use super::{DenoRunner, ScriptValidator};  // 同模块内 runner / validator
 
 /// 脚本执行工具——agent 的核心通用能力
+///
+/// workspace 从 ToolContext 动态获取（per-conversation 隔离），不在构造时固定。
 pub struct ScriptTool {
     runner: DenoRunner,
     validator: ScriptValidator,
 }
 
 impl ScriptTool {
-    pub fn new(deno_path: PathBuf, workspace: PathBuf) -> Self {
+    pub fn new(deno_path: PathBuf) -> Self {
         Self {
-            runner: DenoRunner::new(deno_path, workspace),
+            runner: DenoRunner::new(deno_path),
             validator: ScriptValidator::new(),
         }
     }
@@ -83,7 +85,7 @@ impl Tool for ScriptTool {
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let code = args["code"].as_str().unwrap_or("");
 
-        // 防线 2：静态校验
+        // 防线 2：静态校验（workspace 从 ctx 动态获取）
         if let Err(violations) = self.validator.validate(code, &ctx.workspace) {
             return ToolResult::error(
                 &ctx.session_id,  // 注：实际应用 tool_use_id
@@ -91,7 +93,7 @@ impl Tool for ScriptTool {
             );
         }
 
-        // 执行脚本
+        // 执行脚本（workspace 从 ctx 动态获取）
         match self.runner.run(code, ctx).await {
             Ok(output) => ToolResult::ok("", output),
             Err(e) => ToolResult::error("", format!("脚本执行失败：{e}")),
@@ -236,17 +238,20 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 /// Deno 脚本执行器
+///
+/// workspace 不再在构造时固定，而是从 ToolContext 动态获取
+/// （每个 conversation 独立隔离）。
 pub struct DenoRunner {
     /// Deno 二进制路径
     deno_path: PathBuf,
-    /// workspace 根目录
-    workspace: PathBuf,
 }
 
 impl DenoRunner {
-    pub fn new(deno_path: PathBuf, workspace: PathBuf) -> Self { ... }
+    pub fn new(deno_path: PathBuf) -> Self { ... }
 
     /// 执行脚本
+    ///
+    /// workspace 从 ctx 动态获取，确保脚本执行在正确的 conversation 隔离目录内。
     ///
     /// 安全约束通过 Deno CLI flags 实现：
     /// --allow-read=<workspace>   文件读仅限 workspace
@@ -255,17 +260,18 @@ impl DenoRunner {
     /// --no-prompt                禁止交互式权限请求
     /// --cached-only              禁止运行时下载依赖
     pub async fn run(&self, code: &str, ctx: &ToolContext) -> anyhow::Result<String> {
+        let workspace = &ctx.workspace;
         // 1. 写脚本到 workspace 内的临时文件
-        let script_path = self.workspace.join(format!(".script_{}.ts", ctx.turn));
+        let script_path = workspace.join(format!(".script_{}.ts", ctx.turn));
         tokio::fs::write(&script_path, code).await?;
 
         // 2. 构造 Deno 命令
         let output = Command::new(&self.deno_path)
             .args([
                 "run",
-                // ── 权限裁剪 ──
-                &format!("--allow-read={}", self.workspace.display()),
-                &format!("--allow-write={}", self.workspace.display()),
+                // ── 权限裁剪（workspace 从 ctx 动态获取）──
+                &format!("--allow-read={}", workspace.display()),
+                &format!("--allow-write={}", workspace.display()),
                 "--allow-net=api.example.com,registry.npmjs.org",  // 网络白名单
                 "--no-prompt",
                 "--cached-only",

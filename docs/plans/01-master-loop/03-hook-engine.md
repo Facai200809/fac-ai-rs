@@ -102,6 +102,8 @@ pub enum HookDecision {
 #[derive(Debug, Clone)]
 pub struct HookContext {
     pub session_id: String,
+    /// 关联的 Conversation ID（None 表示纯内存模式）
+    pub conversation_id: Option<i64>,
     pub turn: usize,
 }
 ```
