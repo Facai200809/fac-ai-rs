@@ -24,6 +24,7 @@ use genai::chat::{
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
+use tracing::warn;
 
 // ── Client 构造 ────────────────────────────────────────────
 
@@ -255,7 +256,10 @@ fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
 /// 按 input_tokens × input_price + output_tokens × output_price 计算。
 /// 未收录的模型返回 0.0（仅 warn 一次）。
 pub(crate) fn calculate_cost(usage: &Usage, model: &str) -> f64 {
-    let (input_per_m, output_per_m) = model_pricing(model);
+    let Some((input_per_m, output_per_m)) = model_pricing(model) else {
+        warn!(model = model, "模型不在价格表中，成本计算跳过");
+        return 0.0;
+    };
 
     let input_tokens = usage.prompt_tokens.unwrap_or(0) as f64;
     let output_tokens = usage.completion_tokens.unwrap_or(0) as f64;
@@ -268,33 +272,33 @@ pub(crate) fn calculate_cost(usage: &Usage, model: &str) -> f64 {
 /// 返回 `(input_price_per_million, output_price_per_million)`。
 /// 价格来源：各 provider 官方定价（2025 年），后续迁移到配置文件。
 /// 仅做前缀匹配，如 `deepseek-chat` 匹配 `deepseek-chat` 和 `deepseek-chat-v3`。
-fn model_pricing(model: &str) -> (f64, f64) {
+fn model_pricing(model: &str) -> Option<(f64, f64)> {
     // DeepSeek
     if model.starts_with("deepseek-chat") || model.starts_with("deepseek-v3") {
-        return (0.27, 1.10);
+        return Some((0.27, 1.10));
     }
     if model.starts_with("deepseek-reasoner") || model.starts_with("deepseek-r1") {
-        return (0.55, 2.19);
+        return Some((0.55, 2.19));
     }
     // OpenAI
     if model.starts_with("gpt-4o-mini") {
-        return (0.15, 0.60);
+        return Some((0.15, 0.60));
     }
     if model.starts_with("gpt-4o") {
-        return (2.50, 10.00);
+        return Some((2.50, 10.00));
     }
     if model.starts_with("gpt-4-turbo") {
-        return (10.00, 30.00);
+        return Some((10.00, 30.00));
     }
     // Anthropic
     if model.starts_with("claude-3-5-sonnet") || model.starts_with("claude-3.5-sonnet") {
-        return (3.00, 15.00);
+        return Some((3.00, 15.00));
     }
     if model.starts_with("claude-3-5-haiku") || model.starts_with("claude-3.5-haiku") {
-        return (0.80, 4.00);
+        return Some((0.80, 4.00));
     }
     if model.starts_with("claude-3-opus") {
-        return (15.00, 75.00);
+        return Some((15.00, 75.00));
     }
-    (1.0, 1.0)
+    None
 }

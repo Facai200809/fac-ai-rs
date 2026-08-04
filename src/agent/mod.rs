@@ -1,13 +1,12 @@
 //! Agent 核心运行时
 //!
-//! 当前阶段：LLM Provider trait 抽象 + genai 封装（步骤 5）
 //! 已实现：
 //! - Tool trait + ToolRegistry（步骤 1+2）
 //! - Hook 引擎（步骤 3）
 //! - Session 管理（步骤 4）
 //! - LLM Provider 适配层（步骤 5）
+//! - Master Loop 状态机（步骤 6）
 //! 未来将包含：
-//! - master loop 状态机（reason → tool → feedback）
 //! - 脚本运行时 + 基础工具集
 
 /// 工具子系统（步骤 1+2）：Tool trait + ToolContext + ToolSpec + ToolRegistry
@@ -21,6 +20,9 @@ pub mod store;
 
 /// LLM Provider 适配层（步骤 5）：LlmProvider trait + genai 封装
 pub mod provider;
+
+/// Master Loop 引擎（步骤 6）：reason → tool → feedback 状态机核心循环
+pub mod loop_engine;
 
 use crate::shared::config::loader::AppConfig;
 

@@ -16,6 +16,7 @@
 //! - [`session`]：Session 管理（预算追踪/会话状态/工具上下文）。
 //! - [`agent_store`]：ConversationContext 工具函数（角色映射/字符串截断/JSON 截断）。
 //! - [`provider`]：Provider trait（StopReason/ProviderResponse/cost）。
+//! - [`loop_engine`]：LoopEngine 状态机（EndTurn/ToolUse/预算耗尽/Hook 拦截）。
 
 pub mod agent_core;
 pub mod base;
@@ -31,4 +32,5 @@ pub mod hook_engine;
 pub mod session;
 pub mod agent_store;
 pub mod provider;
+pub mod loop_engine;
 pub mod user_role;
