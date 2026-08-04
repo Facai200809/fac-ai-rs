@@ -261,6 +261,9 @@ impl Tool for WriteTool {
 fn mock_ctx() -> ToolContext {
     ToolContext {
         session_id: "s1".into(),
+        conversation_id: Some(1),
+        tenant_id: 1,
+        user_id: 1,
         workspace: PathBuf::from("/tmp/ws"),
         turn: 1,
     }

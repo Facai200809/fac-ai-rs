@@ -144,9 +144,15 @@ impl Session {
     }
 
     /// 构造工具执行上下文（传给 `Tool::call`）
+    ///
+    /// 注意：身份字段（conversation_id / tenant_id / user_id）当前为占位值，
+    /// 步骤 4 重构 Session 时会补全真实身份注入。
     pub fn tool_context(&self) -> ToolContext {
         ToolContext {
             session_id: self.id.clone(),
+            conversation_id: None,
+            tenant_id: 0,
+            user_id: 0,
             workspace: self.config.workspace.clone(),
             turn: self.budget.turns,
         }
