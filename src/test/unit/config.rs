@@ -33,6 +33,11 @@ fn valid_config() -> AppConfig {
             mcp_enable: true,
             skill_enable: true,
             a2a_enable: true,
+            workspace: "./workspace".into(),
+            deno_path: "deno".into(),
+            max_turns: 50,
+            max_cost_usd: 5.0,
+            tool_timeout_secs: 30,
             llm: LlmConfig {
                 base_url: "http://localhost:11434".into(),
                 provider: "openai".into(),

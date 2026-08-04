@@ -274,6 +274,9 @@ pub(crate) fn calculate_cost(usage: &Usage, model: &str) -> f64 {
 /// 仅做前缀匹配，如 `deepseek-chat` 匹配 `deepseek-chat` 和 `deepseek-chat-v3`。
 fn model_pricing(model: &str) -> Option<(f64, f64)> {
     // DeepSeek
+    if model.starts_with("deepseek-v4-flash") {
+        return Some((0.14, 0.28));
+    }
     if model.starts_with("deepseek-chat") || model.starts_with("deepseek-v3") {
         return Some((0.27, 1.10));
     }

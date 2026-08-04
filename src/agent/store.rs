@@ -53,6 +53,16 @@ impl ConversationContext {
         })
     }
 
+    /// 获取租户 ID
+    pub fn tenant_id(&self) -> i64 {
+        self.tenant_id
+    }
+
+    /// 获取用户 ID
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
     /// 保存消息（使用缓存的 tenant_id + conversation_id）
     ///
     /// 内部组装 message ActiveModel，role / content / turn 由调用方提供。

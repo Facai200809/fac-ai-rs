@@ -49,6 +49,25 @@ pub struct AgentConfig {
     #[serde(rename = "a2a-enable")]
     pub a2a_enable: bool,
     pub llm: LlmConfig,
+
+    /// 沙箱 workspace 根目录
+    pub workspace: String,
+
+    /// Deno 二进制路径
+    #[serde(rename = "deno-path")]
+    pub deno_path: String,
+
+    /// 默认最大轮次
+    #[serde(rename = "max-turns")]
+    pub max_turns: usize,
+
+    /// 默认成本上限（美元）
+    #[serde(rename = "max-cost-usd")]
+    pub max_cost_usd: f64,
+
+    /// 单次工具超时（秒）
+    #[serde(rename = "tool-timeout-secs")]
+    pub tool_timeout_secs: u64,
 }
 
 /// LLM Provider 配置

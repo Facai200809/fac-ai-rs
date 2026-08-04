@@ -65,8 +65,8 @@ use crate::shared::config::loader::AppConfig;
 /// `agent demo chat`   → 原有 provider demo（保留）
 pub async fn run(cfg: &AppConfig, cmd: AgentCommand) -> anyhow::Result<()> {
     match cmd {
-        AgentCommand::Run { input, max_turns } => {
-            run_loop(cfg, &input, max_turns).await
+        AgentCommand::Run { conversation_id, input, max_turns } => {
+            run_loop(cfg, conversation_id, &input, max_turns).await
         }
         AgentCommand::Demo { kind } => {
             // 保留原有 demo 入口
@@ -76,63 +76,77 @@ pub async fn run(cfg: &AppConfig, cmd: AgentCommand) -> anyhow::Result<()> {
 }
 
 /// 启动 master loop
-async fn run_loop(cfg: &AppConfig, user_input: &str, max_turns: usize) -> anyhow::Result<()> {
-    // 1. 构造 DB 连接
-    let db = crate::shared::db::connector::connect(&cfg.database).await?;
-
-    // 2. 创建 Conversation 记录 → 得到 conversation_id
-    //    （这里简化，实际通过 shared::db 的高层函数创建）
-    let conversation_id = create_conversation(&db, &cfg.agent.llm.model).await?;
-
-    // 3. 创建 ConversationContext（一次性解析 tenant_id + user_id）
-    let ctx = crate::shared::db::agent_store::ConversationContext::new(db, conversation_id).await?;
-
-    // 4. 更新状态为 running
-    ctx.update_status("running", 0, 0.0).await?;
-
-    // 5. 构造 Provider
+///
+/// **conversation_id 为 Some 时**：走 DB 持久化——由调用方创建 conversation 并传入 id，
+/// agent 层不负责创建。生产调用链：前端 → gateway 创建 conversation → 一边发任务给
+/// agent（传 id），一边直接返回 id 给前端。
+///
+/// **conversation_id 为 None 时**：纯内存模式——不做任何持久化，不连 DB，
+/// 适合本地调试和快速验证。Session 用 `new_in_memory` 初始化。
+async fn run_loop(
+    cfg: &AppConfig,
+    conversation_id: Option<i64>,
+    user_input: &str,
+    max_turns: usize,
+) -> anyhow::Result<()> {
+    // 1. 构造 Provider
     let provider = provider::build_provider(&cfg.agent.llm)?;
 
-    // 6. 构造工具注册表
+    // 2. 构造工具注册表
     //    workspace 不再在构造时传入，运行时从 ToolContext 动态获取
     let mut registry = tool::ToolRegistry::new();
     let deno_path = PathBuf::from(&cfg.agent.deno_path);
     tool::builtin::register_builtin_tools(&mut registry, &deno_path);
 
-    // 7. 构造 Hook 引擎
+    // 3. 构造 Hook 引擎
     let mut hooks = hook::HookEngine::new();
     hooks.register(Arc::new(hook::AuditHook));
     hooks.register(Arc::new(hook::DoomLoopHook::new(10, 5)));
 
-    // 8. 构造 Session（产品级，关联 DB）
-    let session_config = session::SessionConfig {
-        system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-        workspace_root: PathBuf::from(&cfg.agent.workspace),
-        max_turns,
-        ..Default::default()
+    // 4. 根据 conversation_id 是否存在分两条路径
+    let outcome = match conversation_id {
+        Some(conv_id) => {
+            // ── DB 持久化模式 ──
+            let db = crate::shared::db::connector::connect(&cfg.database).await?;
+            let ctx = crate::shared::db::agent_store::ConversationContext::new(db, conv_id).await?;
+            ctx.update_status("running", 0, 0.0).await?;
+
+            let session_config = session::SessionConfig {
+                system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+                workspace_root: PathBuf::from(&cfg.agent.workspace),
+                max_turns,
+                max_cost_usd: cfg.agent.max_cost_usd,
+                ..Default::default()
+            };
+            let mut session = session::Session::new(
+                session_config,
+                conv_id,
+                ctx.tenant_id,
+                ctx.user_id,
+            );
+            session.ensure_workspace().await?;
+
+            let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx));
+            engine.run(&mut session, user_input).await?
+        }
+        None => {
+            // ── 纯内存模式（不连 DB，不持久化） ──
+            let session_config = session::SessionConfig {
+                system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+                workspace_root: PathBuf::from(&cfg.agent.workspace),
+                max_turns,
+                max_cost_usd: cfg.agent.max_cost_usd,
+                ..Default::default()
+            };
+            let mut session = session::Session::new_in_memory(session_config, 1, 1);
+            session.ensure_workspace().await?;
+
+            let engine = loop_engine::LoopEngine::new(provider, registry, hooks, None);
+            engine.run(&mut session, user_input).await?
+        }
     };
-    let mut session = session::Session::new(
-        session_config,
-        conversation_id,
-        ctx.tenant_id,
-        ctx.user_id,
-    );
-    session.ensure_workspace().await?;
 
-    // 9. 构造并启动 LoopEngine（传入 ConversationContext）
-    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx));
-    let outcome = engine.run(&mut session, user_input).await?;
-
-    // 10. 最终状态持久化
-    if let Some(ref ctx) = engine.store {
-        let status = match &outcome {
-            LoopOutcome::Completed { .. } => "completed",
-            LoopOutcome::BudgetExhausted { .. } => "budget_exhausted",
-        };
-        ctx.update_status(status, session.budget.turns as i32, session.budget.cost_usd).await?;
-    }
-
-    // 11. 输出结果
+    // 5. 输出结果
     match outcome {
         LoopOutcome::Completed { text } => {
             println!("{text}");
@@ -191,7 +205,17 @@ use clap::Subcommand;
 #[derive(Subcommand, Debug)]
 pub enum AgentCommand {
     /// 启动 master loop 执行任务
+    ///
+    /// `--conversation-id` 可选：
+    /// - 传入时走 DB 持久化（消息/审计/记忆全部落盘）
+    /// - 不传时走纯内存模式（不做任何持久化，适合本地调试）
+    ///
+    /// 生产场景由 gateway 创建 conversation 后传入 id。
     Run {
+        /// 关联的 Conversation ID（可选，不传则纯内存模式）
+        #[arg(long)]
+        conversation_id: Option<i64>,
+
         /// 用户输入的任务描述
         input: String,
 
@@ -302,17 +326,27 @@ reqwest = { version = "0.12", features = ["json"] }  # http_request / web_fetch
 
 ## 9.5 验收场景
 
-### 场景 1：基本对话（无工具）
+> **两种运行模式**：
+> - **纯内存模式**（不传 `--conversation-id`）：不连 DB，不持久化，适合本地快速验证
+> - **持久化模式**（传 `--conversation-id`）：走 DB，消息/审计/记忆全部落盘
+>
+> **集成测试场景说明**：需要持久化的场景（6/7）在集成测试脚本中通过
+> `shared/db` 层的 `operator::insert` 创建 conversation 记录获取 id，
+> 再传给 `run_loop`。CLI 手动测试时可先通过 gateway API 创建 conversation。
+
+### 场景 1：基本对话（无工具）——纯内存模式
 
 ```bash
+# 不传 --conversation-id，纯内存模式，快速验证
 mas agent run "用三句话介绍 Rust 的所有权系统"
 ```
 
 期望：
 - LoopEngine INIT → REASON → EndTurn
 - 1 轮即完成，打印 LLM 回答
+- 不连 DB，无持久化
 
-### 场景 2：单工具调用
+### 场景 2：单工具调用——纯内存模式
 
 ```bash
 mas agent run "查一下北京今天的天气"  # 配合 mock 工具或 http_request
@@ -322,7 +356,7 @@ mas agent run "查一下北京今天的天气"  # 配合 mock 工具或 http_req
 - REASON → ToolUse → DISPATCH → FEEDBACK → REASON → EndTurn
 - 2 轮完成，工具执行后有最终回答
 
-### 场景 3：脚本工具
+### 场景 3：脚本工具——纯内存模式
 
 ```bash
 # 准备测试数据
@@ -335,7 +369,7 @@ mas agent run "分析 workspace/test.csv 的数据，按 name 统计平均分"
 - LLM 生成聚合脚本 → run_script 执行 → 返回统计结果 → LLM 做结论分析
 - 验证 LLM 推理 + 脚本计算的分工模式
 
-### 场景 4：预算熔断
+### 场景 4：预算熔断——纯内存模式
 
 ```bash
 mas agent run "做一个复杂任务" --max-turns 2
@@ -348,27 +382,48 @@ mas agent run "做一个复杂任务" --max-turns 2
 
 模拟 agent 反复调用相同工具（可用 mock provider），验证 DoomLoopHook 拦截。
 
-### 场景 6：消息持久化验证
+### 场景 6：消息持久化验证——持久化模式（集成测试）
 
-```bash
-mas agent run "用一句话介绍 Rust"
+集成测试脚本（`src/test/integration/`）中创建 conversation 后验证持久化：
+
+```rust
+// 集成测试伪代码
+let db = shared::db::connector::connect(&cfg.database).await?;
+
+// 测试脚本负责创建 conversation
+let conv = conversation::ActiveModel {
+    tenant_id: Set(1),
+    user_id: Set(1),
+    title: Set("测试会话".into()),
+    status: Set("pending".into()),
+    ..Default::default()
+};
+let conv_record = operator::insert(&db, conv).await?;
+let conv_id = conv_record.id;
+
+// 启动 agent loop（持久化模式）
+agent::run_loop(&cfg, Some(conv_id), "用一句话介绍 Rust", 50).await?;
+
+// 验证 DB 落盘
+// - chat_messages 表有完整的消息记录（user + assistant）
+// - chat_conversations.status 为 completed
+// - chat_conversations.total_turns >= 1
 ```
 
-运行后查询 DB，验证：
-- `chat_messages` 表有完整的消息记录（user + assistant）
-- `chat_conversations.status` 为 `completed`
-- `chat_conversations.total_turns` >= 1
+### 场景 7：工具执行审计验证——持久化模式（集成测试）
 
-### 场景 7：工具执行审计验证
+同场景 6，集成测试中创建 conversation 后执行含工具调用的任务：
 
-```bash
-mas agent run "查一下北京今天的天气"
+```rust
+// 集成测试伪代码
+let conv_id = create_test_conversation(&db).await?;
+agent::run_loop(&cfg, Some(conv_id), "查一下北京今天的天气", 50).await?;
+
+// 验证 DB 落盘
+// - agent_tool_executions 表有工具执行记录
+// - 记录包含 tool_name / args / result_summary / duration_ms / is_error
+// - conversation_id 正确关联
 ```
-
-运行后查询 DB，验证：
-- `agent_tool_executions` 表有工具执行记录
-- 记录包含 tool_name / args / result_summary / duration_ms / is_error
-- `conversation_id` 正确关联
 
 ---
 
@@ -409,10 +464,10 @@ pub mod provider;     // LLM Provider 适配
     → 跑通 "agent_store + session + registry + hook" 编译
 
 阶段 3（核心汇聚）：
-  步骤 6 LoopEngine（含 ConversationContext 持久化）
+  步骤 6 LoopEngine（含 ConversationContext 持久化 + 最终状态更新）
     → 跑通 "LoopEngine + Provider + Registry（空工具）" 编译
-    → 验收场景 1（纯对话）
-    → 验收场景 6（消息持久化）
+    → 验收场景 1（纯对话——纯内存模式）
+    → 验收场景 6（消息持久化——集成测试）
 
 阶段 4（核心工具）：
   步骤 7 ScriptTool
@@ -436,11 +491,17 @@ pub mod provider;     // LLM Provider 适配
 
 2. **保留 demo 入口**：原有 `agent demo` 命令保留，作为 provider 连通性验证工具。`agent run` 是新的主命令。
 
-3. **config 三处同步**：新增 agent 配置字段时，`config.toml`、`config.example.toml`、`loader.rs` 必须同步更新，`validate()` 中增加校验（如 workspace 路径存在性检查）。
+3. **conversation 生命周期归属**：`conversation_id` 由调用方创建并传入，agent 层不负责创建 conversation。生产调用链：前端 → gateway 创建 conversation 记录 → 一边发任务给 agent（传 `conversation_id`），一边直接返回 id 给前端。这样前端可以立即拿到 id 去轮询状态，不需要等 agent 跑完。集成测试中由测试脚本通过 `shared/db` 层创建 conversation。
 
-4. **workspace 目录管理**：当前阶段用配置路径（`./workspace`），未来由沙箱管理模块动态分配。目录不存在时自动创建。
+4. **双模式运行**：`conversation_id` 为 `Option<i64>`——不传时走纯内存模式（不连 DB，不持久化，适合本地快速验证 LLM 连通性和工具逻辑），传入时走 DB 持久化（消息/审计/记忆全部落盘）。
 
-5. **system prompt 可配置**：当前硬编码 `MASTER_SYSTEM_PROMPT`，未来应支持从文件或配置读取，便于不同场景定制 agent 行为。
+5. **LoopEngine 最终状态落盘**：LoopEngine 已通过 `store: Option<ConversationContext>` 天然支持双模式（None 时所有持久化自动跳过）。唯一需要补的是持久化模式下循环结束后的最终状态更新——当前 `run()` 只在循环中更新 `"running"`，返回前需补一行 `update_status("completed" / "budget_exhausted")`。
+
+6. **config 三处同步**：新增 agent 配置字段时，`config.toml`、`config.example.toml`、`loader.rs` 必须同步更新，`validate()` 中增加校验（如 workspace 路径存在性检查）。
+
+7. **workspace 目录管理**：当前阶段用配置路径（`./workspace`），未来由沙箱管理模块动态分配。目录不存在时自动创建。
+
+8. **system prompt 可配置**：当前硬编码 `MASTER_SYSTEM_PROMPT`，未来应支持从文件或配置读取，便于不同场景定制 agent 行为。
 
 ---
 

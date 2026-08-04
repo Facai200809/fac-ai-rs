@@ -15,6 +15,13 @@ mcp-enable = true
 skill-enable = true
 a2a-enable = true
 
+# 运行时配置
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-usd = 5.0
+tool-timeout-secs = 30
+
 [agent.llm]
 # provider 可选值：openai / deepseek / anthropic / gemini / ollama
 base-url = ""

@@ -107,6 +107,30 @@ impl LoopEngine {
         }
         session.append(user_msg);
 
+        let outcome = self.run_inner(session).await?;
+
+        // ── 最终状态落盘 ──
+        // LoopEngine 持有 store 所有权，循环结束后在此统一更新最终状态
+        if let Some(ref store) = self.store {
+            let (status, turns, cost) = match &outcome {
+                LoopOutcome::Completed { .. } => {
+                    ("completed", session.budget.turns as i32, session.budget.cost_usd)
+                }
+                LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
+                    ("budget_exhausted", *turns as i32, *cost_usd)
+                }
+            };
+            store.update_status(status, turns, cost).await?;
+        }
+
+        Ok(outcome)
+    }
+
+    /// 内层循环（不含最终状态更新，由 run() 统一处理）
+    async fn run_inner(
+        &self,
+        session: &mut Session,
+    ) -> anyhow::Result<LoopOutcome> {
         loop {
             let turn = session.budget.turns;
 
