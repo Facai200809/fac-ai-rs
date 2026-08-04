@@ -176,6 +176,25 @@ impl LoopEngine {
                 }
                 session.append(msg);
             }
+
+            // ── 终止工具检查 ──
+            // finish / ask_user 等终止工具调用后直接结束循环
+            for call in &response.tool_calls {
+                if let Some(tool) = self.registry.get(&call.name) {
+                    if tool.is_terminal() {
+                        let text = tool_results
+                            .iter()
+                            .find(|r| r.tool_use_id == call.id)
+                            .map(|r| r.content.clone())
+                            .unwrap_or_default();
+                        tracing::info!(
+                            tool = %call.name,
+                            "终止工具触发，循环结束"
+                        );
+                        return Ok(LoopOutcome::Completed { text });
+                    }
+                }
+            }
         }
     }
 

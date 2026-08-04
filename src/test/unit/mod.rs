@@ -18,6 +18,7 @@
 //! - [`provider`]：Provider trait（StopReason/ProviderResponse/cost）。
 //! - [`loop_engine`]：LoopEngine 状态机（EndTurn/ToolUse/预算耗尽/Hook 拦截）。
 //! - [`script_runtime`]：脚本运行时（DependencyAllowlist/ScriptValidator/ScriptTool）。
+//! - [`builtin_tools`]：内置工具集（ReadDataTool/WriteDataTool/HttpRequestTool/WebSearchTool/FinishTool 等）。
 
 pub mod agent_core;
 pub mod base;
@@ -35,4 +36,5 @@ pub mod agent_store;
 pub mod provider;
 pub mod loop_engine;
 pub mod script_runtime;
+pub mod builtin_tools;
 pub mod user_role;

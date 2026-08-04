@@ -62,6 +62,15 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// 是否为终止工具——调用后 LoopEngine 应终止循环
+    ///
+    /// `finish`（任务完成）和 `ask_user`（请求用户输入）重写为 `true`，
+    /// LoopEngine 在 dispatch 后检测到终止工具即提取结果内容并退出循环。
+    /// 普通工具使用默认值 `false`。
+    fn is_terminal(&self) -> bool {
+        false
+    }
+
     /// 执行工具
     ///
     /// - `args`：LLM 生成的调用参数（JSON Value）

@@ -181,7 +181,7 @@ async fn 空代码返回错误() {
 }
 
 #[tokio::test]
-async fn 含禁止API返回校验错误() {
+async fn 含禁止api返回校验错误() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
     let args = serde_json::json!({
         "code": "Deno.Command(['rm', '-rf', '/'])"

@@ -13,6 +13,7 @@ use crate::agent::hook::{Hook, HookContext, HookDecision, HookEngine, HookPoint}
 use crate::agent::loop_engine::{LoopEngine, LoopOutcome};
 use crate::agent::provider::{LlmProvider, ProviderResponse, StopReason};
 use crate::agent::session::{Session, SessionConfig};
+use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 use crate::shared::schema::chat::{ConversationHistory, ToolCall, ToolResult};
 
@@ -458,5 +459,40 @@ async fn 空工具调用列表正常处理() {
     assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text == "恢复"));
     // system + user + assistant(tool_use空) + assistant(text) = 4
     // （没有 tool_result 消息，因为 tool_calls 为空）
+    assert_eq!(session.history.messages.len(), 4);
+}
+
+#[tokio::test]
+async fn 终止工具finish触发循环结束() {
+    // MockProvider 先返回 finish 工具调用，再返回 EndTurn（不应被调用）
+    let provider = MockProvider::new(vec![
+        tool_use(vec![ToolCall {
+            id: "call_finish".into(),
+            name: "finish".into(),
+            args: json!({"summary": "任务已完成，结果如下..."}),
+        }]),
+        end_turn("不应到达"),
+    ]);
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(FinishTool));
+
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "完成任务").await.unwrap();
+
+    // finish 工具的 summary 作为最终输出
+    assert!(
+        matches!(outcome, LoopOutcome::Completed { ref text } if text == "任务已完成，结果如下..."),
+        "finish 工具应触发 Completed，实际：{outcome:?}"
+    );
+    // 只调用了 1 次 LLM（finish 后直接终止，不进入第二轮）
+    // system + user + assistant(tool_use) + tool_result = 4
     assert_eq!(session.history.messages.len(), 4);
 }
