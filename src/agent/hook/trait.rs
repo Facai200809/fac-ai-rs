@@ -33,10 +33,14 @@ pub enum HookDecision {
 }
 
 /// Hook 执行时的上下文
+///
+/// `conversation_id` 为 `None` 时表示纯内存模式（测试场景）。
 #[derive(Debug, Clone)]
 pub struct HookContext {
-    /// 当前 session ID
+    /// 当前 session 运行时 ID（UUID）
     pub session_id: String,
+    /// 关联的 Conversation ID（雪花 ID，None 表示纯内存模式）
+    pub conversation_id: Option<i64>,
     /// 当前轮次号
     pub turn: usize,
 }
