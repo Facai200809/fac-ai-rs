@@ -3,3 +3,4 @@
 //! 依赖 `deadpool-redis` 提供连接池。
 
 pub mod connector;
+pub mod publisher;
