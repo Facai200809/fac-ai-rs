@@ -10,8 +10,10 @@
 //! - 消息落盘失败则中断——数据完整性优先
 //! - 工具执行失败返回 isError——agent 自我修正，不中断 loop
 
+use std::sync::Arc;
+
 use crate::agent::hook::{HookContext, HookDecision, HookEngine};
-use crate::agent::provider::{LlmProvider, StopReason};
+use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::Session;
 use crate::agent::store::{truncate_str, ConversationContext};
 use crate::agent::tool::{ToolContext, ToolRegistry};
@@ -63,23 +65,31 @@ pub struct LoopEngine {
     /// 有值时运行中实时持久化消息和工具执行审计；
     /// 无值时纯内存运行（测试场景）。
     store: Option<ConversationContext>,
+    /// 流式事件 sink
+    ///
+    /// Provider 在流式推理时经此 sink 发布事件（text/reason/tool delta）。
+    /// 持久化模式用 `RedisStreamSink`，纯内存模式用 `NoopSink`。
+    event_sink: Arc<dyn StreamEventSink>,
 }
 
 impl LoopEngine {
     /// 创建 LoopEngine
     ///
     /// - `store` 为 `Some` 时启用持久化，为 `None` 时纯内存运行
+    /// - `event_sink` 用于发布流式事件（持久化模式用 `RedisStreamSink`，纯内存模式用 `NoopSink`）
     pub fn new(
         provider: Box<dyn LlmProvider>,
         registry: ToolRegistry,
         hooks: HookEngine,
         store: Option<ConversationContext>,
+        event_sink: Arc<dyn StreamEventSink>,
     ) -> Self {
         Self {
             provider,
             registry,
             hooks,
             store,
+            event_sink,
         }
     }
 
@@ -134,10 +144,17 @@ impl LoopEngine {
         loop {
             let turn = session.budget.turns;
 
-            // ── REASON ── LLM 推理
+            // ── 更新 sink 的轮次 ──
+            self.event_sink.set_turn(turn);
+
+            // ── REASON ── LLM 推理（流式）
             let response = self
                 .provider
-                .chat(&session.history, &self.registry.tool_specs())
+                .chat_stream(
+                    &session.history,
+                    &self.registry.tool_specs(),
+                    self.event_sink.as_ref(),
+                )
                 .await?;
 
             let assistant_msg = response.to_message();

@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::shared::config::loader::AppConfig;
+use crate::shared::redis::connector as redis_connector;
 
 /// Master loop 的 system prompt
 const MASTER_SYSTEM_PROMPT: &str = "\
@@ -111,7 +112,17 @@ pub async fn run_loop(
             );
             session.ensure_workspace().await?;
 
-            let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx));
+            // 构造 RedisStreamSink——流式事件发布到 redis pub/sub
+            let redis_pool = redis_connector::create_pool(&cfg.redis)?;
+            let sink = Arc::new(provider::RedisStreamSink::new(
+                redis_pool,
+                conv_id,
+                session.id.clone(),
+            ));
+
+            let engine = loop_engine::LoopEngine::new(
+                provider, registry, hooks, Some(ctx), sink,
+            );
             engine.run(&mut session, user_input).await?
         }
         None => {
@@ -127,7 +138,12 @@ pub async fn run_loop(
             let mut session = session::Session::new_in_memory(session_config, 1, 1);
             session.ensure_workspace().await?;
 
-            let engine = loop_engine::LoopEngine::new(provider, registry, hooks, None);
+            // 纯内存模式用 NoopSink——丢弃所有事件
+            let sink = Arc::new(provider::NoopSink);
+
+            let engine = loop_engine::LoopEngine::new(
+                provider, registry, hooks, None, sink,
+            );
             engine.run(&mut session, user_input).await?
         }
     };

@@ -11,7 +11,7 @@
 
 use crate::agent::hook::{Hook, HookContext, HookDecision, HookEngine, HookPoint};
 use crate::agent::loop_engine::{LoopEngine, LoopOutcome};
-use crate::agent::provider::{LlmProvider, ProviderResponse, StopReason};
+use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
 use crate::agent::session::{Session, SessionConfig};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
@@ -214,6 +214,7 @@ async fn 首轮_end_turn立即完成() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -235,6 +236,7 @@ async fn 工具调用后_end_turn闭环() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -258,6 +260,7 @@ async fn 预算耗尽返回_budget_exhausted() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     // max_turns = 2：执行 2 轮后预算耗尽
     let mut session = make_session(2);
@@ -278,6 +281,7 @@ async fn 未知工具返回_is_error不中断() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -303,6 +307,7 @@ async fn max_tokens视为完成() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -324,6 +329,7 @@ async fn hook拦截返回错误消息() {
         make_registry(),
         hooks,
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -354,6 +360,7 @@ async fn hook修改参数后继续执行() {
         make_registry(),
         hooks,
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -386,6 +393,7 @@ async fn 多工具并行执行结果按序排列() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -424,6 +432,7 @@ async fn 多轮工具调用闭环() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -451,6 +460,7 @@ async fn 空工具调用列表正常处理() {
         make_registry(),
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
@@ -482,6 +492,7 @@ async fn 终止工具finish触发循环结束() {
         registry,
         HookEngine::new(),
         None,
+        Arc::new(NoopSink),
     );
     let mut session = make_session(50);
 
