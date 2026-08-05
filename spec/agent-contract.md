@@ -21,7 +21,8 @@ INIT
   │ store.save_msg(user_msg)              ← 持久化（可选）
   ▼
 REASON ◀─────────────────────────────────┐
-  │ provider.chat(history, tools)         │
+  │ sink.set_turn(turn)                   │
+  │ provider.chat_stream(history, tools, sink) │
   │ store.save_msg(assistant_msg, turn)   ← 持久化
   ▼                                       │
 CAP: 预算/状态同步                          │
@@ -212,9 +213,44 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | 方法 | 输入 | 输出 | 保证 |
 |------|------|------|------|
 | `chat()` | `&ConversationHistory` + `&[ToolSpec]` | `ProviderResponse` | 完整响应（非流式） |
+| `chat_stream()` | `&ConversationHistory` + `&[ToolSpec]` + `&dyn StreamEventSink` | `ProviderResponse` | 流式消费 chunk 经 sink 发布事件，流结束后返回完整响应 |
 
-- Provider **MUST** 返回完整响应后 LoopEngine 才做决策。
-- 流式输出（streaming）当前 **不纳入** trait——master loop 需要完整响应（`stop_reason` + `tool_calls`）才决策，流式只是 UX 优化。
+- LoopEngine 使用 `chat_stream()` 进行推理——与 `chat()` 行为一致，返回完整的 `ProviderResponse` 后才做决策。
+- `chat_stream()` 有默认实现（退化为 `chat()`），不支持流式的 Provider 或测试 Mock 无需额外编码。
+- 流式事件经 `StreamEventSink` 发布，但 **MUST NOT** 影响循环决策——事件只是 UX 优化。
+
+### StreamEventSink trait
+
+| 方法 | 语义 |
+|------|------|
+| `emit(event)` | 发布一个 `AgentStreamEvent`，失败返回 Err（调用方 warn 不中断） |
+| `set_turn(turn)` | 更新当前轮次（LoopEngine 每轮推理前调用） |
+
+两种实现：
+- `RedisStreamSink`：发布到 redis pub/sub（持久化模式）
+- `NoopSink`：丢弃所有事件（纯内存模式 / 测试）
+
+### 流式事件类型（AgentStreamEvent）
+
+采用 start / delta / end 生命周期模式，每组共享 `message_id`：
+
+| 生命周期 | text（通用载体） | reason（推理） | tool（工具调用） |
+|:---:|:---:|:---:|:---:|
+| start | `TextStart { message_id, meta }` | `ReasonStart { message_id }` | `ToolStart { message_id, tool_name }` |
+| delta | `TextDelta { message_id, delta }` | `ReasonDelta { message_id, delta }` | `ToolDelta { message_id, delta }` |
+| end | `TextEnd { message_id, whole }` | `ReasonEnd { message_id }` | `ToolEnd { message_id }` |
+
+外加流级别事件（无 message_id）：`StreamStart` / `StreamEnd { stop_reason }` / `StreamError { error }`。
+
+- `message_id`：text/reason 用 UUID，tool 用 `tool_call_id`。
+- `meta`：TextStart 的可选信封头，当前始终 `None`，后续扩展占位。
+- `whole`：TextEnd 的完整文本，从聚合结果填充。
+
+### Redis pub/sub channel 命名
+
+- Channel 规则：`agent:stream:{conversation_id}`
+- 事件经 `StreamEventEnvelope` 包装（附加 conversation_id / session_id / turn / sequence / timestamp）后序列化为扁平 JSON 发布。
+- emit 失败 **MUST** 仅 warn 日志，不中断 loop。
 
 ### StopReason 枚举
 
