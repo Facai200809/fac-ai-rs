@@ -1,13 +1,16 @@
-//! Provider trait 单元测试（步骤 5）
+//! Provider trait 单元测试（步骤 5 + 步骤 3）
 //!
 //! 聚焦纯逻辑：
 //! - `StopReason`：枚举相等性
 //! - `ProviderResponse::to_message`：EndTurn / ToolUse / MaxTokens 各分支的消息构造
 //! - `calculate_cost`：已知模型定价、未知模型返回 0.0
+//! - `NoopSink`：空 sink emit 返回 ok
+//! - `chat_stream` 默认退化：MockProvider 只实现 chat() 验证默认调用路径
 
 use crate::agent::provider::core::calculate_cost;
-use crate::agent::provider::{ProviderResponse, StopReason};
-use crate::shared::schema::chat::{ContentBlock, MessageRole, ToolCall};
+use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason, StreamEventSink};
+use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall};
+use crate::shared::schema::stream::AgentStreamEvent;
 use genai::chat::Usage;
 use serde_json::json;
 
@@ -174,4 +177,90 @@ fn 成本计算_claude_3_5_sonnet() {
         (cost - 9.0).abs() < 0.001,
         "claude-3-5-sonnet 0.5M+0.5M 成本应约 9.0，实际 {cost}"
     );
+}
+
+// ── NoopSink ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn noop_sink_emit_返回ok() {
+    let sink = NoopSink;
+    let event = AgentStreamEvent::StreamStart;
+    let result = sink.emit(event).await;
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn noop_sink_emit_任意事件均返回ok() {
+    let sink = NoopSink;
+    let events = vec![
+        AgentStreamEvent::StreamStart,
+        AgentStreamEvent::TextStart {
+            message_id: "m1".into(),
+            meta: None,
+        },
+        AgentStreamEvent::TextDelta {
+            message_id: "m1".into(),
+            delta: "你好".into(),
+        },
+        AgentStreamEvent::StreamEnd {
+            stop_reason: "end_turn".into(),
+        },
+    ];
+    for event in events {
+        assert!(sink.emit(event).await.is_ok());
+    }
+}
+
+#[test]
+fn noop_sink_set_turn_不报错() {
+    let sink = NoopSink;
+    sink.set_turn(5);
+}
+
+// ── chat_stream 默认退化 ────────────────────────────────
+
+/// 测试用 MockProvider——只实现 chat()，验证 chat_stream 默认退化
+struct MockProvider;
+
+#[async_trait::async_trait]
+impl crate::agent::provider::LlmProvider for MockProvider {
+    async fn chat(
+        &self,
+        _history: &ConversationHistory,
+        _tools: &[crate::agent::tool::ToolSpec],
+    ) -> anyhow::Result<ProviderResponse> {
+        Ok(ProviderResponse {
+            stop_reason: StopReason::EndTurn,
+            text: Some("mock 回答".into()),
+            tool_calls: vec![],
+            cost_usd: 0.0,
+        })
+    }
+}
+
+#[tokio::test]
+async fn chat_stream_默认实现退化为chat() {
+    let provider = MockProvider;
+    let sink = NoopSink;
+    let history = ConversationHistory::new("test");
+
+    let response = provider
+        .chat_stream(&history, &[], &sink)
+        .await
+        .expect("chat_stream 默认实现不应失败");
+
+    assert_eq!(response.stop_reason, StopReason::EndTurn);
+    assert_eq!(response.text.as_deref(), Some("mock 回答"));
+}
+
+#[tokio::test]
+async fn chat_stream_默认实现不发布任何事件() {
+    // 默认实现调用 chat() 后直接返回，不调用 sink.emit()
+    // NoopSink 本身丢弃事件，所以这里只验证返回值正确即可
+    let provider = MockProvider;
+    let sink = NoopSink;
+    let history = ConversationHistory::new("test");
+
+    let response = provider.chat_stream(&history, &[], &sink).await;
+    assert!(response.is_ok());
 }

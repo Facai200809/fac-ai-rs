@@ -11,8 +11,9 @@
 //! - `core.rs`：genai Provider 核心实现 + 转换函数 + 成本计算
 //! - `extra.rs`：可复用聊天工具（`chat_normal` / `chat_with_tool` / `chat_with_format`）
 //! - `demo.rs`：连通性验证 demo（`run_chat_demo` / `run_tool_demo` / `run_structured_demo`）
+//! - `stream_sink.rs`：流式事件 sink 实现（`NoopSink` / `RedisStreamSink`）
 
-/// Provider trait 定义（LlmProvider / ProviderResponse / StopReason）
+/// Provider trait 定义（LlmProvider / ProviderResponse / StopReason / StreamEventSink）
 #[path = "trait.rs"]
 pub mod provider_trait;
 /// genai Provider 核心实现 + 转换函数 + 成本计算
@@ -21,8 +22,11 @@ pub mod core;
 pub mod extra;
 /// 连通性验证 demo
 pub mod demo;
+/// 流式事件 sink 实现（NoopSink / RedisStreamSink）
+pub mod stream_sink;
 
-pub use provider_trait::{LlmProvider, ProviderResponse, StopReason};
+pub use provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
+pub use stream_sink::NoopSink;
 
 use crate::shared::config::loader::LlmConfig;
 

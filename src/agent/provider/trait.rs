@@ -11,6 +11,7 @@
 
 use crate::agent::tool::ToolSpec;
 use crate::shared::schema::chat::{ConversationHistory, Message, ToolCall};
+use crate::shared::schema::stream::AgentStreamEvent;
 
 /// LLM 推理的停止原因
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,14 +56,49 @@ impl ProviderResponse {
     }
 }
 
+// ════════════════════════════════════════════════════════════════
+// StreamEventSink trait（流式事件输出接口）
+// ════════════════════════════════════════════════════════════════
+
+/// 流式事件输出接口——Provider 在消费 LLM 流式响应时调用它发布事件
+///
+/// 实现方负责：
+/// 1. 维护传输元信息（conversation_id / session_id / turn / sequence）
+/// 2. 将 [`AgentStreamEvent`] 包装为 `StreamEventEnvelope` 并发布到目标通道
+///
+/// # 两种实现
+/// - `RedisStreamSink`：发布到 redis pub/sub（生产环境，步骤 4 实现）
+/// - [`NoopSink`](crate::agent::provider::NoopSink)：丢弃所有事件（测试 / 纯内存模式）
+///
+/// turn 由 LoopEngine 在每轮推理前通过 `set_turn()` 更新。
+#[async_trait::async_trait]
+pub trait StreamEventSink: Send + Sync {
+    /// 发布一个流式事件
+    ///
+    /// 实现方应将 event 包装为 `StreamEventEnvelope`（补充元信息）后发布。
+    /// 发布失败不应 panic——返回 Err 让 Provider 决定是否中断（通常仅 warn）。
+    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()>;
+
+    /// 更新当前轮次（LoopEngine 每轮推理前调用）
+    ///
+    /// 默认空实现——`NoopSink` 不需要维护状态。
+    fn set_turn(&self, _turn: usize) {}
+}
+
+// ════════════════════════════════════════════════════════════════
+// LlmProvider trait（LLM 推理统一接口）
+// ════════════════════════════════════════════════════════════════
+
 /// LLM Provider 统一接口
 ///
 /// LoopEngine 面向此 trait 编程，不绑定 genai 或任何特定 provider。
-/// 流式输出（streaming）不纳入 trait——master loop 需要完整响应后才决策，
-/// 流式只是 UX 优化，可在 Provider 层内部处理流式并在返回时给完整结果。
+///
+/// 流式输出通过 [`chat_stream`](Self::chat_stream) 方法实现：
+/// 消费流式 chunk 时经 [`StreamEventSink`] 发布事件，
+/// 流结束后返回完整的 [`ProviderResponse`]，LoopEngine 照常决策。
 #[async_trait::async_trait]
 pub trait LlmProvider: Send + Sync {
-    /// 执行一次推理
+    /// 执行一次推理（非流式，完整返回）
     ///
     /// - `history`：完整对话历史（含 system prompt）
     /// - `tools`：可用工具规格（注入 LLM 的 tools 参数）
@@ -73,4 +109,29 @@ pub trait LlmProvider: Send + Sync {
         history: &ConversationHistory,
         tools: &[ToolSpec],
     ) -> anyhow::Result<ProviderResponse>;
+
+    /// 执行一次流式推理
+    ///
+    /// 行为与 [`chat()`](Self::chat) 完全一致——返回完整的 [`ProviderResponse`]——
+    /// 区别在于消费流式 chunk 时通过 `sink` 发布事件：
+    ///
+    /// 1. 调用 LLM 的流式 API（如 genai `exec_chat_stream`）
+    /// 2. 每收到 chunk → 转换为 [`AgentStreamEvent`] → `sink.emit(event)`
+    /// 3. 流结束后聚合所有 chunk 为完整的 [`ProviderResponse`] 返回
+    ///
+    /// `sink` 由 LoopEngine 传入（持有 conversation_id / session_id 等元信息）。
+    ///
+    /// # 默认实现
+    /// 调用 [`chat()`](Self::chat)，不发布任何事件——
+    /// 用于不支持流式的 Provider 或测试 Mock。
+    async fn chat_stream(
+        &self,
+        history: &ConversationHistory,
+        tools: &[ToolSpec],
+        sink: &dyn StreamEventSink,
+    ) -> anyhow::Result<ProviderResponse> {
+        // 默认实现：退化为非流式
+        let _ = sink; // 抑制 unused 警告
+        self.chat(history, tools).await
+    }
 }
