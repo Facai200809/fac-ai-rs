@@ -15,11 +15,14 @@
 │  入口层    main.rs / cli/                    │
 ├─────────────────────────────────────────────┤
 │  应用层    agent/   gateway/   worker/       │
+│            migration/                        │
 ├─────────────────────────────────────────────┤
 │  共享层    shared/                           │
 │            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
+│            ├─ auth/                          │  ← 叶子（密码哈希，无内部依赖）
 │            ├─ models/                        │  ← 自包含（仅内部 base）
-│            └─ db/                            │  ← 依赖 config + schema
+│            ├─ db/                            │  ← 依赖 config + schema
+│            └─ redis/                         │  ← 依赖 config
 └─────────────────────────────────────────────┘
 ```
 
@@ -35,16 +38,17 @@
 
 | 模块 | 职责 | 允许依赖 |
 |------|------|----------|
-| `main.rs` | 进程入口，初始化日志，调用 `cli::run` | `cli`, `shared::trace` |
-| `cli/` | clap 命令解析与子命令分发 | `agent`, `gateway`, `worker`, `shared` |
+| `main.rs` | 进程入口，加载并校验配置、初始化日志与雪花 ID，调用 `cli::run` | `cli`, `shared`（config / logger / models） |
+| `cli/` | clap 命令解析与子命令分发 | `agent`, `gateway`, `worker`, `migration`, `shared` |
 
 ### 应用层
 
 | 模块 | 职责 | 允许依赖 |
 |------|------|----------|
 | `agent/` | Agent 核心运行时：master loop 状态机、Tool trait + Registry、LLM Provider 适配、Session 管理 | `shared` |
-| `gateway/` | HTTP 网关：axum 路由、JWT 中间件、Swagger、与 agent 的 channel 通信 | `shared`, `agent`(仅 channel 接口) |
-| `worker/` | 后台任务：从队列消费任务、调用 agent 执行长任务、结果写 DB | `shared`, `agent`(仅调用接口) |
+| `gateway/` | HTTP 网关：axum 路由、JWT 中间件、Swagger、声明式路由框架、业务 handler 直连 DB | `shared` |
+| `worker/` | 后台任务（占位）：未来从队列消费任务、调用 agent 执行长任务、结果写 DB | `shared` |
+| `migration/` | 数据库迁移：基于 sea-orm-migration 的版本化建表/改表，由 cli 触发执行 | 无内部依赖（仅 sea-orm-migration 外部 crate） |
 
 ### 共享层（`shared/`）
 
@@ -53,8 +57,10 @@
 | `config/` | 配置结构定义 + TOML 加载 + `validate` | **叶子**，不依赖 shared 内任何其他模块 |
 | `schema/` | 纯数据结构（DTO / 分页 `common.rs` / 请求响应体），无 IO | **叶子** |
 | `logger/` | 日志初始化 | **叶子** |
-| `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
+| `auth/` | 密码哈希工具（argon2），无 IO | **叶子** |
+| `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`agent`/`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
 | `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`） | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
+| `redis/` | Redis 连接池管理（deadpool-redis） | 依赖 `config`（连接参数） |
 
 ---
 
@@ -65,17 +71,20 @@
 依据当前代码中实际的 `use crate::` 关系整理，仅以下方向合法：
 
 ```
-main.rs            → cli, shared::trace
-cli                → agent, gateway, worker, shared
+main.rs            → cli, shared(config / logger / models)
+cli                → agent, gateway, worker, migration, shared
 agent              → shared
-gateway            → shared, agent(channel 接口)
-worker             → shared, agent(调用接口)
+gateway            → shared
+worker             → shared
+migration          → （无内部依赖，仅 sea-orm-migration）
 
 shared::db         → shared::config, shared::schema
 shared::models     → shared::models::base（仅内部）
+shared::redis      → shared::config
 shared::config     → （无）
 shared::schema     → （无）
 shared::logger     → （无）
+shared::auth       → （无）
 ```
 
 ### 3.2 禁止的反向 / 跨层依赖（红线）
@@ -85,8 +94,8 @@ shared::logger     → （无）
 1. **共享层不得依赖应用层或入口层**
    - `shared::*` 中出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli` → 禁止。
 2. **叶子模块不得依赖同层其他模块**
-   - `config` / `schema` / `logger` 之间不得互相 `use crate::shared::xxx`。
-   - 例如 `config` 不许 `use crate::shared::schema::*`。
+   - `config` / `schema` / `logger` / `auth` 之间不得互相 `use crate::shared::xxx`。
+   - 例如 `config` 不许 `use crate::shared::schema::*`。（`redis` 非叶子，允许依赖 `config`。）
 3. **models 不得依赖 db**
    - Entity 定义（`models/`）只描述结构，不含查询逻辑；`use crate::shared::db::*` 在 `models/` 中 → 禁止。
    - 查询逻辑统一放 `db/`，由调用方组合 entity + db 工具。
@@ -94,8 +103,8 @@ shared::logger     → （无）
    - `db/` 当前是泛型 CRUD（`reader`/`operator` 用泛型 `E: EntityTrait`），不绑定具体 entity。
    - 若确需在 db 层引用某 entity，必须走泛型参数，而非 `use crate::shared::models::*`。
 5. **应用层模块之间不得直接 import 业务实现**
-   - `agent` 不得 `use crate::gateway`；`gateway` 只能依赖 `agent` 暴露的**接口/channel**，不得深入其内部函数。
-   - 跨应用层协作一律经 `shared` 中转或经显式 channel / trait 抽象。
+   - `agent` 不得 `use crate::gateway`；当前 `gateway` / `worker` 均不依赖 `agent`，各自独立工作。
+   - 未来若 `gateway` / `worker` 需要与 `agent` 协作，必须经显式 channel / trait 抽象，不得深入其内部函数；跨应用层协作一律经 `shared` 中转。
 
 ### 3.3 自检命令
 
@@ -106,7 +115,7 @@ shared::logger     → （无）
 grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
 
 # 叶子模块是否互相依赖（应无输出）
-grep -rn -E "use crate::shared::(config|schema|logger)::" src/shared/config/ src/shared/schema/ src/shared/logger/
+grep -rn -E "use crate::shared::(config|schema|logger|auth)::" src/shared/config/ src/shared/schema/ src/shared/logger/ src/shared/auth/
 
 # models 是否依赖 db（应无输出）
 grep -rn "use crate::shared::db" src/shared/models/
