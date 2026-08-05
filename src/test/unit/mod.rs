@@ -37,4 +37,5 @@ pub mod provider;
 pub mod loop_engine;
 pub mod script_runtime;
 pub mod builtin_tools;
+pub mod stream_event;
 pub mod user_role;
