@@ -14,16 +14,20 @@ use crate::shared::config::loader::LlmConfig;
 use crate::shared::schema::chat::{
     ContentBlock, ConversationHistory, MessageRole, ToolCall,
 };
+use crate::shared::schema::stream::AgentStreamEvent;
 
-use super::provider_trait::{LlmProvider, ProviderResponse, StopReason};
+use super::provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
 
+use futures::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatRequest, ChatResponse, ContentPart, MessageContent, StopReason as GenaiStopReason, Tool,
-    ToolCall as GenaiToolCall, ToolResponse as GenaiToolResponse, Usage,
+    ChatOptions, ChatRequest, ChatResponse, ChatStreamEvent, ContentPart, MessageContent,
+    StopReason as GenaiStopReason, Tool, ToolCall as GenaiToolCall,
+    ToolResponse as GenaiToolResponse, Usage,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
+use uuid::Uuid;
 use tracing::warn;
 
 // ── Client 构造 ────────────────────────────────────────────
@@ -104,6 +108,261 @@ impl LlmProvider for GenaiProvider {
 
         // 3. 转换：genai ChatResponse → ProviderResponse
         Ok(convert_genai_response(res, &self.model))
+    }
+
+    // 覆盖 chat_stream 为真正的流式实现
+    async fn chat_stream(
+        &self,
+        history: &ConversationHistory,
+        tools: &[ToolSpec],
+        sink: &dyn StreamEventSink,
+    ) -> anyhow::Result<ProviderResponse> {
+        self.do_chat_stream(history, tools, sink).await
+    }
+}
+
+// ── 流式推理实现 ─────────────────────────────────────────
+
+impl GenaiProvider {
+    /// 流式推理的内部实现
+    ///
+    /// 消费 genai `ChatStream`，翻译事件并发布，最终聚合为 [`ProviderResponse`]。
+    ///
+    /// # 流程
+    /// 1. 转换 history → genai `ChatRequest`（复用现有转换函数）
+    /// 2. 开启 `capture_content` + `capture_usage`，发起流式请求
+    /// 3. 消费每个 `ChatStreamEvent`，翻译为 [`AgentStreamEvent`] 经 sink 发布
+    /// 4. 流结束后从 `StreamEnd` 聚合完整响应
+    ///
+    /// # emit 失败策略
+    /// `sink.emit()` 返回 Err 时 warn 日志但不中断——
+    /// redis 连接闪断不应导致 agent 核心推理中断。
+    async fn do_chat_stream(
+        &self,
+        history: &ConversationHistory,
+        tools: &[ToolSpec],
+        sink: &dyn StreamEventSink,
+    ) -> anyhow::Result<ProviderResponse> {
+        // 1. 转换 history → genai ChatRequest（复用现有转换函数）
+        let chat_req = convert_history_to_genai(history, tools);
+
+        // 2. 构造 ChatOptions——开启 capture，用于流结束后聚合完整响应
+        let opts = ChatOptions::default()
+            .with_capture_usage(true) // 捕获 token 用量（计算成本）
+            .with_capture_content(true); // 捕获完整文本内容
+
+        // 3. 发起流式请求
+        let chat_stream_resp = self
+            .client
+            .exec_chat_stream(&self.model, chat_req, Some(&opts))
+            .await?;
+        let mut chat_stream = chat_stream_resp.stream;
+
+        // 4. 发出 StreamStart
+        emit_or_warn(sink, AgentStreamEvent::StreamStart).await;
+
+        // 5. 状态跟踪（message_id 关联 start/delta/end）
+        //    genai 不提供语义级 start/end 事件，由我们做状态机转换。
+        //    每组 start/delta/end 共享一个 message_id。
+        let mut text_message_id: Option<String> = None; // TextStart 时分配
+        let mut reason_message_id: Option<String> = None; // ReasonStart 时分配
+        // tool_call_id → started 标记（一个流中可能有多个工具调用）
+        let mut started_tool_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+
+        // 6. 消费流
+        let mut stream_end_data: Option<genai::chat::StreamEnd> = None;
+        while let Some(result) = chat_stream.next().await {
+            match result? {
+                ChatStreamEvent::Start => {
+                    // genai 的 Start 事件，已被我们的 StreamStart 覆盖
+                }
+
+                ChatStreamEvent::Chunk(chunk) => {
+                    // 文本增量
+                    let msg_id = match &text_message_id {
+                        Some(id) => id.clone(),
+                        None => {
+                            // 首次见到 text chunk → 分配 message_id + 发 TextStart
+                            let id = Uuid::new_v4().to_string();
+                            emit_or_warn(
+                                sink,
+                                AgentStreamEvent::TextStart {
+                                    message_id: id.clone(),
+                                    meta: None, // 当前始终 None，后续扩展时填充
+                                },
+                            )
+                            .await;
+                            text_message_id = Some(id.clone());
+                            id
+                        }
+                    };
+                    emit_or_warn(
+                        sink,
+                        AgentStreamEvent::TextDelta {
+                            message_id: msg_id,
+                            delta: chunk.content.clone(),
+                        },
+                    )
+                    .await;
+                }
+
+                ChatStreamEvent::ReasoningChunk(chunk) => {
+                    // 推理增量（如 deepseek-reasoner 的思考过程）
+                    let msg_id = match &reason_message_id {
+                        Some(id) => id.clone(),
+                        None => {
+                            let id = Uuid::new_v4().to_string();
+                            emit_or_warn(
+                                sink,
+                                AgentStreamEvent::ReasonStart {
+                                    message_id: id.clone(),
+                                },
+                            )
+                            .await;
+                            reason_message_id = Some(id.clone());
+                            id
+                        }
+                    };
+                    emit_or_warn(
+                        sink,
+                        AgentStreamEvent::ReasonDelta {
+                            message_id: msg_id,
+                            delta: chunk.content.clone(),
+                        },
+                    )
+                    .await;
+                }
+
+                ChatStreamEvent::ToolCallChunk(chunk) => {
+                    // 工具调用增量——message_id 直接用 tool_call_id
+                    let tc = &chunk.tool_call;
+                    let id = tc.call_id.clone();
+
+                    // 首次见到此 tool_call_id → ToolStart
+                    if !started_tool_ids.contains(&id) {
+                        started_tool_ids.insert(id.clone());
+                        emit_or_warn(
+                            sink,
+                            AgentStreamEvent::ToolStart {
+                                message_id: id.clone(), // = tool_call_id
+                                tool_name: tc.fn_name.clone(),
+                            },
+                        )
+                        .await;
+                    }
+                    // 参数增量
+                    emit_or_warn(
+                        sink,
+                        AgentStreamEvent::ToolDelta {
+                            message_id: id.clone(),
+                            delta: tc.fn_arguments.to_string(),
+                        },
+                    )
+                    .await;
+                }
+
+                ChatStreamEvent::End(end) => {
+                    stream_end_data = Some(end);
+                }
+
+                _ => {
+                    // ThoughtSignatureChunk 等其他事件暂不处理
+                }
+            }
+        }
+
+        // 7. 从 StreamEnd 聚合 ProviderResponse（在发 End 事件之前提取，因为 whole 需要）
+        let end = stream_end_data
+            .ok_or_else(|| anyhow::anyhow!("流式响应异常终止：未收到 End 事件"))?;
+
+        // 映射 stop_reason
+        let stop_reason = map_genai_stop_reason(end.captured_stop_reason.as_ref());
+
+        // 提取完整文本
+        let text = end.captured_first_text().map(|s| s.to_string());
+
+        // 提取工具调用列表
+        let tool_calls: Vec<ToolCall> = end
+            .captured_tool_calls()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tc| ToolCall {
+                id: tc.call_id.clone(),
+                name: tc.fn_name.clone(),
+                args: tc.fn_arguments.clone(),
+            })
+            .collect();
+
+        // 计算成本
+        let cost_usd = end
+            .captured_usage
+            .as_ref()
+            .map(|usage| calculate_cost(usage, &self.model))
+            .unwrap_or(0.0);
+
+        // 8. 发出各内容的 End 事件（如果曾 Started），TextEnd 携带 whole
+        if let Some(msg_id) = &text_message_id {
+            emit_or_warn(
+                sink,
+                AgentStreamEvent::TextEnd {
+                    message_id: msg_id.clone(),
+                    whole: text.clone(), // 从聚合结果填充完整文本
+                },
+            )
+            .await;
+        }
+        if let Some(msg_id) = &reason_message_id {
+            emit_or_warn(
+                sink,
+                AgentStreamEvent::ReasonEnd {
+                    message_id: msg_id.clone(),
+                },
+            )
+            .await;
+        }
+        for id in &started_tool_ids {
+            emit_or_warn(
+                sink,
+                AgentStreamEvent::ToolEnd {
+                    message_id: id.clone(),
+                },
+            )
+            .await;
+        }
+
+        // 9. 发出 StreamEnd
+        let stop_reason_str = match &stop_reason {
+            StopReason::EndTurn => "end_turn",
+            StopReason::ToolUse => "tool_use",
+            StopReason::MaxTokens => "max_tokens",
+            StopReason::Other(s) => s,
+        };
+        emit_or_warn(
+            sink,
+            AgentStreamEvent::StreamEnd {
+                stop_reason: stop_reason_str.to_string(),
+            },
+        )
+        .await;
+
+        // 10. 返回 ProviderResponse（与 chat() 返回值格式完全一致）
+        Ok(ProviderResponse {
+            stop_reason,
+            text,
+            tool_calls,
+            cost_usd,
+        })
+    }
+}
+
+/// emit 失败时 warn 日志但不中断
+///
+/// redis 连接闪断不应导致 agent 核心推理中断——
+/// 流式事件是 UX 优化，丢失几个 chunk 不应影响核心流程。
+async fn emit_or_warn(sink: &dyn StreamEventSink, event: AgentStreamEvent) {
+    if let Err(e) = sink.emit(event).await {
+        tracing::warn!(error = %e, "流式事件发布失败");
     }
 }
 
@@ -203,18 +462,25 @@ fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPart> {
         .collect()
 }
 
-/// genai `ChatResponse` → 我们的 `ProviderResponse`
+/// genai `StopReason` → 我们的 `StopReason`
 ///
-/// 根据 genai 的 `StopReason` 映射到我们的 [`StopReason`]，
-/// 提取文本和工具调用，计算成本。
-fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
-    let stop_reason = match &res.stop_reason {
+/// 流式和非流式两条路径共用，避免重复代码。
+pub(crate) fn map_genai_stop_reason(reason: Option<&GenaiStopReason>) -> StopReason {
+    match reason {
         Some(GenaiStopReason::Completed(_)) => StopReason::EndTurn,
         Some(GenaiStopReason::ToolCall(_)) => StopReason::ToolUse,
         Some(GenaiStopReason::MaxTokens(_)) => StopReason::MaxTokens,
         Some(other) => StopReason::Other(other.raw().to_string()),
         None => StopReason::EndTurn,
-    };
+    }
+}
+
+/// genai `ChatResponse` → 我们的 `ProviderResponse`
+///
+/// 根据 genai 的 `StopReason` 映射到我们的 [`StopReason`]，
+/// 提取文本和工具调用，计算成本。
+fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
+    let stop_reason = map_genai_stop_reason(res.stop_reason.as_ref());
 
     // 提取文本
     let text = res.first_text().map(|s| s.to_string());

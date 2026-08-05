@@ -26,7 +26,7 @@ pub mod demo;
 pub mod stream_sink;
 
 pub use provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
-pub use stream_sink::NoopSink;
+pub use stream_sink::{NoopSink, RedisStreamSink};
 
 use crate::shared::config::loader::LlmConfig;
 

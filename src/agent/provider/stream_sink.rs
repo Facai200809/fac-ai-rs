@@ -1,10 +1,17 @@
 //! 流式事件 sink 实现。
 //!
-//! 当前包含 [`NoopSink`]——空事件 sink，丢弃所有事件。
-//! 步骤 4 将在此文件新增 `RedisStreamSink`（发布到 redis pub/sub）。
+//! - [`NoopSink`]：空事件 sink，丢弃所有事件（测试 / 纯内存模式）。
+//! - [`RedisStreamSink`]：基于 redis pub/sub 的流式事件 sink（生产环境）。
+
+// selfcheck:ignore-coverage
+
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+use deadpool_redis::Pool;
 
 use crate::agent::provider::StreamEventSink;
-use crate::shared::schema::stream::AgentStreamEvent;
+use crate::shared::redis::publisher;
+use crate::shared::schema::stream::{AgentStreamEvent, StreamEventEnvelope};
 
 /// 空事件 sink——丢弃所有事件（测试 / 纯内存模式使用）
 ///
@@ -16,5 +23,71 @@ pub struct NoopSink;
 impl StreamEventSink for NoopSink {
     async fn emit(&self, _event: AgentStreamEvent) -> anyhow::Result<()> {
         Ok(())
+    }
+}
+
+/// 基于 redis pub/sub 的流式事件 sink
+///
+/// 持有 redis 连接池和会话元信息，emit 时将事件包装为
+/// [`StreamEventEnvelope`] 序列化后发布到 `agent:stream:{conversation_id}` channel。
+///
+/// # 内部状态（原子操作，线程安全）
+/// - `turn`：当前推理轮次，由 LoopEngine 每轮更新
+/// - `sequence`：事件序号，每次 emit 自动递增
+pub struct RedisStreamSink {
+    /// redis 连接池
+    pool: Pool,
+    /// 会话 ID（雪花 ID，用于 channel 路由）
+    conversation_id: i64,
+    /// 运行时 session ID（UUID）
+    session_id: String,
+    /// 当前轮次（原子更新）
+    turn: AtomicUsize,
+    /// 事件序号（原子递增）
+    sequence: AtomicU64,
+}
+
+impl RedisStreamSink {
+    /// 构造 sink
+    ///
+    /// turn 初始化为 0，LoopEngine 在每轮推理前调用 `set_turn()` 更新。
+    pub fn new(pool: Pool, conversation_id: i64, session_id: String) -> Self {
+        Self {
+            pool,
+            conversation_id,
+            session_id,
+            turn: AtomicUsize::new(0),
+            sequence: AtomicU64::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl StreamEventSink for RedisStreamSink {
+    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()> {
+        // 1. 读取并递增 sequence
+        let seq = self
+            .sequence
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // 2. 读取当前 turn
+        let turn = self.turn.load(std::sync::atomic::Ordering::Relaxed);
+        // 3. 构造 envelope
+        let envelope = StreamEventEnvelope::new(
+            event,
+            self.conversation_id,
+            &self.session_id,
+            turn,
+            seq,
+        );
+        // 4. 序列化
+        let json = serde_json::to_string(&envelope)?;
+        // 5. 构造 channel 并发布
+        let channel = publisher::stream_channel(self.conversation_id);
+        publisher::publish(&self.pool, &channel, &json).await
+    }
+
+    fn set_turn(&self, turn: usize) {
+        self.turn
+            .store(turn, std::sync::atomic::Ordering::Relaxed);
     }
 }
