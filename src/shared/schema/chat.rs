@@ -102,6 +102,9 @@ pub struct ToolCall {
 pub struct Message {
     pub role: MessageRole,
     pub content: Vec<ContentBlock>,
+    /// 所属轮次（从 1 递增的 loop 序号），用于滑动窗口按 turn 裁剪。
+    /// None 表示未关联轮次（如 system 消息）。
+    pub turn: Option<i32>,
 }
 
 impl Message {
@@ -110,6 +113,7 @@ impl Message {
         Self {
             role: MessageRole::User,
             content: vec![ContentBlock::Text { text: text.into() }],
+            turn: None,
         }
     }
 
@@ -118,6 +122,7 @@ impl Message {
         Self {
             role: MessageRole::System,
             content: vec![ContentBlock::Text { text: text.into() }],
+            turn: None,
         }
     }
 
@@ -126,6 +131,7 @@ impl Message {
         Self {
             role: MessageRole::Assistant,
             content: vec![ContentBlock::Text { text: text.into() }],
+            turn: None,
         }
     }
 
@@ -144,6 +150,7 @@ impl Message {
         Self {
             role: MessageRole::Assistant,
             content,
+            turn: None,
         }
     }
 
@@ -158,7 +165,14 @@ impl Message {
                 content: result.content.clone(),
                 is_error: result.is_error,
             }],
+            turn: None,
         }
+    }
+
+    /// 设置所属轮次（builder 风格）
+    pub fn with_turn(mut self, turn: i32) -> Self {
+        self.turn = Some(turn);
+        self
     }
 }
 

@@ -9,12 +9,15 @@
 //! - workspace 按 conversation 隔离：`{workspace_root}/conv-{conversation_id}/`
 //! - Budget 是 Session 的内部状态，LoopEngine 通过 `is_budget_exhausted()` 查询
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use uuid::Uuid;
 
 use crate::agent::tool::ToolContext;
-use crate::shared::schema::chat::{ConversationHistory, Message};
+use crate::shared::models::chat::message as msg_model;
+use crate::shared::schema::chat::{ContentBlock, ConversationHistory, Message, MessageRole};
 
 // ════════════════════════════════════════════════════════════════
 // SessionConfig（会话配置）
@@ -40,6 +43,9 @@ pub struct SessionConfig {
 
     /// 单次工具执行超时（秒）
     pub tool_timeout_secs: u64,
+
+    /// 滑动窗口大小（热区保留的最大 turn 数），默认 20
+    pub max_context_window: usize,
 }
 
 impl Default for SessionConfig {
@@ -50,6 +56,7 @@ impl Default for SessionConfig {
             max_turns: 50,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
+            max_context_window: 20,
         }
     }
 }
@@ -227,4 +234,185 @@ impl Session {
             turn: self.budget.turns,
         }
     }
+
+    /// 从 DB 加载最近 N 个 turn 的历史消息并创建 Session
+    ///
+    /// 查询策略（两阶段）：
+    /// 1. 查询所有消息，按 turn DESC + created_at ASC 排序
+    /// 2. 从最新消息向前扫描，收集最近 `max_context_window` 个 distinct turn
+    ///
+    /// 首条 system 消息会被丢弃（后续 ContextBuilder 会注入新 system_prompt）。
+    pub async fn load_from_db(
+        config: SessionConfig,
+        conversation_id: i64,
+        tenant_id: i64,
+        user_id: i64,
+        db: &DatabaseConnection,
+    ) -> anyhow::Result<Self> {
+        // 1. 查询该 conversation 下所有未删除消息，按 turn DESC + created_at ASC 排序
+        let all_rows: Vec<msg_model::Model> = msg_model::Entity::find()
+            .filter(msg_model::Column::ConversationId.eq(conversation_id))
+            .filter(msg_model::Column::DeletedAt.is_null())
+            .order_by_desc(msg_model::Column::Turn)
+            .order_by_asc(msg_model::Column::CreatedAt)
+            .all(db)
+            .await?;
+
+        // 2. 从最新消息向前扫描，收集最近 max_context_window 个 distinct turn
+        let max_window = config.max_context_window;
+        let mut turns_to_include = HashSet::new();
+        for row in &all_rows {
+            if let Some(t) = row.turn {
+                if turns_to_include.len() < max_window {
+                    turns_to_include.insert(t);
+                } else if !turns_to_include.contains(&t) {
+                    // 已收集足够的 distinct turn，且这是一个更早的 turn，停止
+                    break;
+                }
+            }
+        }
+
+        // 3. 筛选属于这些 turn 的消息，转换为核心 Message，按 turn ASC + created_at ASC 排序
+        let mut raw_msgs: Vec<(i32, i64, Message)> = Vec::new();
+        for row in &all_rows {
+            if let Some(t) = row.turn {
+                if turns_to_include.contains(&t) {
+                    let msg = model_to_message(row)?;
+                    raw_msgs.push((t, row.created_at, msg));
+                }
+            }
+        }
+        // 按 turn ASC, created_at ASC 排序恢复时间顺序
+        raw_msgs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        // 4. 跳过首条 system 消息（后续 ContextBuilder 会注入新 system_prompt）
+        let msgs: Vec<Message> = raw_msgs
+            .into_iter()
+            .map(|(_, _, m)| m)
+            .skip_while(|m| matches!(m.role, MessageRole::System))
+            .collect();
+
+        // 5. 构造 ConversationHistory
+        let mut history = ConversationHistory::default();
+        history.extend(msgs);
+
+        // 6. 创建 Session
+        let id = Uuid::new_v4().to_string();
+        let workspace = derive_workspace(&config.workspace_root, conversation_id);
+        let budget = Budget::new(config.max_turns, config.max_cost_usd);
+
+        Ok(Self {
+            id,
+            conversation_id: Some(conversation_id),
+            tenant_id,
+            user_id,
+            config,
+            history,
+            budget,
+            workspace,
+        })
+    }
+
+    /// 滑动窗口兜底：按 distinct turn 计数裁剪
+    ///
+    /// 保留 system（首条）+ 最近 N 个 turn 的全部消息。
+    /// 仅在单次 run() 内 tool 执行后调用，不影响 DB。
+    pub fn enforce_window(&mut self, max_turns: usize) {
+        let msgs = &self.history.messages;
+        if msgs.is_empty() {
+            return;
+        }
+
+        // 1. 从尾到头遍历，用 HashSet 收集 distinct turn 值
+        let mut seen_turns = HashSet::new();
+        let mut keep_from = 0usize; // 第一个要保留的 index
+
+        for (i, msg) in msgs.iter().enumerate().rev() {
+            if let Some(t) = msg.turn {
+                if seen_turns.len() < max_turns {
+                    seen_turns.insert(t);
+                    keep_from = i;
+                } else if seen_turns.contains(&t) {
+                    keep_from = i;
+                } else {
+                    // 已收集足够的 distinct turn，且遇到更早的 turn
+                    break;
+                }
+            }
+        }
+
+        // 2. 检查首条是否为 system 消息（需要无条件保留）
+        let keep_system = msgs
+            .first()
+            .map(|m| matches!(m.role, MessageRole::System))
+            .unwrap_or(false);
+
+        // 3. 裁剪：保留 system + keep_from.. 的消息
+        if keep_system && keep_from > 0 {
+            let mut new_msgs: Vec<Message> = Vec::with_capacity(1 + msgs.len() - keep_from);
+            new_msgs.push(msgs[0].clone());
+            new_msgs.extend_from_slice(&msgs[keep_from..]);
+            self.history.messages = new_msgs;
+        } else if keep_from > 0 {
+            self.history.messages.drain(..keep_from);
+        }
+    }
+
+    /// 替换首条 system 消息（ContextBuilder 调用）
+    ///
+    /// 若首条是 System → 原地替换；否则 → insert(0, Message::system(prompt))。
+    pub fn set_system_prompt(&mut self, prompt: &str) {
+        let first_is_system = self
+            .history
+            .messages
+            .first()
+            .map(|m| matches!(m.role, MessageRole::System))
+            .unwrap_or(false);
+
+        if first_is_system {
+            self.history.messages[0] = Message::system(prompt);
+        } else {
+            self.history
+                .messages
+                .insert(0, Message::system(prompt));
+        }
+    }
+
+    /// 获取最近一条 user 消息的文本内容（任务锚点来源）
+    pub fn last_user_message(&self) -> &str {
+        self.history
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, MessageRole::User))
+            .and_then(|m| {
+                m.content.first().and_then(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+            })
+            .unwrap_or("")
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// 辅助函数
+// ════════════════════════════════════════════════════════════════
+
+/// 将 DB 消息 Model 转换为核心 Message
+fn model_to_message(m: &msg_model::Model) -> anyhow::Result<Message> {
+    let role = match m.role.as_str() {
+        "system" => MessageRole::System,
+        "user" => MessageRole::User,
+        "assistant" => MessageRole::Assistant,
+        "tool" => MessageRole::Tool,
+        other => anyhow::bail!("未知的消息角色: {}", other),
+    };
+    let content: Vec<ContentBlock> =
+        serde_json::from_value(m.content.clone()).unwrap_or_default();
+    Ok(Message {
+        role,
+        content,
+        turn: m.turn,
+    })
 }
