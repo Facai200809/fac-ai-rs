@@ -189,6 +189,19 @@ impl Message {
         }
     }
 
+    /// 工具结果消息（自定义内容——OutputTruncator 截断后注入用）
+    pub fn tool_result_with_content(tool_use_id: &str, content: String, is_error: bool) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                content,
+                is_error,
+            }],
+            turn: None,
+        }
+    }
+
     /// 设置所属轮次（builder 风格）
     pub fn with_turn(mut self, turn: i32) -> Self {
         self.turn = Some(turn);

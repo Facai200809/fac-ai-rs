@@ -1,9 +1,9 @@
-//! Session 管理与上下文管理（步骤 4）单元测试。
+//! Session 管理（plan 03 步骤 4 重构后）单元测试。
 //!
 //! 聚焦纯逻辑：
 //! - `Budget`：预算追踪（轮次/成本边界、无限制模式、累加）
 //! - `SessionConfig`：默认值合理性
-//! - `Session`：创建初始化（产品级 + 纯内存）、消息追加、预算消费、工具上下文构造、workspace 派生
+//! - `Session`：创建初始化（产品级 + 纯内存）、消息追加、预算消费、工具上下文构造、workspace 派生、checkpoint 恢复
 
 // 测试函数名含英文术语（Budget/Session/turn/cost 等），允许 non_snake_case
 #![allow(non_snake_case)]
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::agent::session::{Budget, Session, SessionConfig};
 use crate::agent::store::CheckpointRestore;
-use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
+use crate::shared::schema::chat::{Message, MessageRole};
 
 // ── fixture ──────────────────────────────────────────────
 
@@ -368,43 +368,6 @@ fn Message_with_turn链式调用() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// Session::set_system_prompt
-// ════════════════════════════════════════════════════════════════
-
-#[test]
-fn set_system_prompt首条为system时原地替换() {
-    let mut session = Session::new(test_config(), 100, 1, 1);
-    assert_eq!(session.history.messages.len(), 1);
-    assert!(matches!(session.history.messages[0].role, MessageRole::System));
-
-    session.set_system_prompt("新的系统提示");
-    assert_eq!(session.history.messages.len(), 1);
-    assert!(matches!(session.history.messages[0].role, MessageRole::System));
-    if let ContentBlock::Text { text } = &session.history.messages[0].content[0] {
-        assert_eq!(text, "新的系统提示");
-    } else {
-        panic!("应为 Text block");
-    }
-}
-
-#[test]
-fn set_system_prompt首条非system时插入新system() {
-    // 构造不含 system 消息的历史
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    // 手动清空历史（去掉构造函数自动加的 system 消息）
-    session.history.messages.clear();
-    session.history.append(Message::user("第一条用户消息"));
-
-    session.set_system_prompt("注入的系统提示");
-
-    assert_eq!(session.history.messages.len(), 2);
-    // 首条应为新注入的 system
-    assert!(matches!(session.history.messages[0].role, MessageRole::System));
-    // 原用户消息在 index 1
-    assert!(matches!(session.history.messages[1].role, MessageRole::User));
-}
-
-// ════════════════════════════════════════════════════════════════
 // Session::last_user_message
 // ════════════════════════════════════════════════════════════════
 
@@ -437,163 +400,6 @@ fn last_user_message历史为空时返回空字符串() {
 
     let text = session.last_user_message();
     assert_eq!(text, "");
-}
-
-// ════════════════════════════════════════════════════════════════
-// Session::enforce_window
-// ════════════════════════════════════════════════════════════════
-
-/// 构造带 turn 标记的测试历史（不含 system 消息）
-fn build_history_with_turns(turns: &[(i32, &str)]) -> Vec<Message> {
-    turns
-        .iter()
-        .map(|(t, text)| Message::user(*text).with_turn(*t))
-        .collect()
-}
-
-#[test]
-fn enforce_window历史为空时不变() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-
-    session.enforce_window(3);
-    assert!(session.history.messages.is_empty());
-}
-
-#[test]
-fn enforce_window消息数小于窗口时不裁剪() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-    session.history.messages = build_history_with_turns(&[
-        (1, "m1"),
-        (2, "m2"),
-    ]);
-
-    session.enforce_window(5);
-    // 只有 2 个 turn，不裁剪
-    assert_eq!(session.history.messages.len(), 2);
-}
-
-#[test]
-fn enforce_window按distinct_turn裁剪() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-    // turn 1~5，共 5 个 distinct turn，窗口=3，应保留 turn 3/4/5
-    session.history.messages = build_history_with_turns(&[
-        (1, "t1-msg"),
-        (2, "t2-msg"),
-        (3, "t3-msg"),
-        (4, "t4-msg"),
-        (5, "t5-msg"),
-    ]);
-
-    session.enforce_window(3);
-
-    assert_eq!(session.history.messages.len(), 3);
-    assert_eq!(session.history.messages[0].turn, Some(3));
-    assert_eq!(session.history.messages[1].turn, Some(4));
-    assert_eq!(session.history.messages[2].turn, Some(5));
-}
-
-#[test]
-fn enforce_window同一turn内多条消息全部保留() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-    // turn 1 有 2 条，turn 2 有 1 条，turn 3 有 2 条
-    session.history.messages = vec![
-        Message::user("t1-1").with_turn(1),
-        Message::assistant_text("t1-2").with_turn(1),
-        Message::user("t2-1").with_turn(2),
-        Message::user("t3-1").with_turn(3),
-        Message::assistant_text("t3-2").with_turn(3),
-    ];
-
-    // 窗口=2，保留 turn 2 和 turn 3，共 1+2=3 条
-    session.enforce_window(2);
-
-    assert_eq!(session.history.messages.len(), 3);
-    assert_eq!(session.history.messages[0].turn, Some(2));
-    assert_eq!(session.history.messages[1].turn, Some(3));
-    assert_eq!(session.history.messages[2].turn, Some(3));
-}
-
-#[test]
-fn enforce_window保留首条system消息() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-    // system + turn 1~5，窗口=2，应保留 system + turn 4/5
-    let mut msgs = vec![Message::system("系统提示")];
-    msgs.extend(build_history_with_turns(&[
-        (1, "t1"),
-        (2, "t2"),
-        (3, "t3"),
-        (4, "t4"),
-        (5, "t5"),
-    ]));
-    session.history.messages = msgs;
-
-    session.enforce_window(2);
-
-    // system + 2 条 (turn 4/5) = 3 条
-    assert_eq!(session.history.messages.len(), 3);
-    assert!(matches!(session.history.messages[0].role, MessageRole::System));
-    assert_eq!(session.history.messages[1].turn, Some(4));
-    assert_eq!(session.history.messages[2].turn, Some(5));
-}
-
-#[test]
-fn enforce_window没有system消息时不额外保留() {
-    let mut session = Session::new_in_memory(test_config(), 1, 1);
-    session.history.messages.clear();
-    session.history.messages = build_history_with_turns(&[
-        (1, "t1"),
-        (2, "t2"),
-        (3, "t3"),
-    ]);
-
-    session.enforce_window(1);
-
-    // 仅保留最近 1 个 turn
-    assert_eq!(session.history.messages.len(), 1);
-    assert_eq!(session.history.messages[0].turn, Some(3));
-}
-
-// ════════════════════════════════════════════════════════════════
-// Session::load_from_db（需活体 DB，标记 ignore）
-// ════════════════════════════════════════════════════════════════
-
-#[tokio::test]
-#[ignore = "需要活体数据库连接，手动执行：cargo test -- --ignored"]
-async fn load_from_db基本流程验证() {
-    use crate::shared::config::loader::DatabaseConfig;
-
-    // 此测试需要可用的数据库连接
-    // 手动执行前需确保 test DB 中已有 conversation 和消息数据
-    let db_cfg = DatabaseConfig {
-        driver: "postgres".into(),
-        host: "localhost".into(),
-        port: 5432,
-        username: "mas".into(),
-        password: "mas".into(),
-        db: "mas_test".into(),
-        max_connections: 2,
-    };
-    let db = crate::shared::db::connector::connect(&db_cfg).await;
-    // 如果连接失败，测试直接 panic（符合 #[ignore] 的手动执行预期）
-    let db = db.expect("需要可用的 test DB");
-
-    let config = SessionConfig {
-        system_prompt: "测试".into(),
-        workspace_root: PathBuf::from("/tmp/ws"),
-        max_turns: 10,
-        max_cost_usd: 1.0,
-        tool_timeout_secs: 30,
-        max_context_window: 5,
-    };
-
-    let session = Session::load_from_db(config, 1, 1, 1, &db).await;
-    // 没有数据时不应 panic，返回 Ok
-    assert!(session.is_ok());
 }
 
 // ════════════════════════════════════════════════════════════════

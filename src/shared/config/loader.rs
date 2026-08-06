@@ -68,6 +68,18 @@ pub struct AgentConfig {
     /// 单次工具超时（秒）
     #[serde(rename = "tool-timeout-secs")]
     pub tool_timeout_secs: u64,
+
+    /// 上下文滑动窗口大小（热区保留的最大 turn 数），默认 20
+    #[serde(rename = "max-context-window")]
+    pub max_context_window: usize,
+
+    /// 温记忆最大注入条数，默认 10
+    #[serde(rename = "max-warm-records")]
+    pub max_warm_records: usize,
+
+    /// 工具输出最大字节数（超出则截断 + 落盘），默认 51200（50KB）
+    #[serde(rename = "tool-output-max-bytes")]
+    pub tool_output_max_bytes: usize,
 }
 
 /// LLM Provider 配置

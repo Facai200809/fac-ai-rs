@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
+use crate::agent::context::{builder::ContextBuilder, memory_injector::{MemoryInjection, MemoryInjector}, truncator::OutputTruncator, ContextConfig};
 use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
@@ -59,7 +60,8 @@ pub enum LoopOutcome {
 /// Master Loop 引擎——工具使用状态机的核心实现
 ///
 /// 持有 Provider（推理）、Registry（执行）、Hook（拦截/审计）三大组件，
-/// 加上可选的持久化上下文（ConversationContext）。
+/// 加上可选的持久化上下文（ConversationContext）与上下文管理三组件
+/// （ContextBuilder 组装 / MemoryInjector 记忆格式化 / OutputTruncator 截断）。
 ///
 /// LoopEngine 是单 agent 闭环。多 agent 编排在更上层（Orchestrator 持有
 /// 多个 LoopEngine 实例），内核零改动。
@@ -80,6 +82,14 @@ pub struct LoopEngine {
     /// Provider 在流式推理时经此 sink 发布事件（text/reason/tool delta）。
     /// 持久化模式用 `RedisStreamSink`，纯内存模式用 `NoopSink`。
     event_sink: Arc<dyn StreamEventSink>,
+
+    // ── 上下文管理三组件（plan 03 步骤 6 新增，ADR-002 决策 1/2）──
+    /// 上下文组装器（base_prompt + 窗口裁剪）
+    context_builder: ContextBuilder,
+    /// 记忆格式化器（无 DB 纯函数，查询下沉 store）
+    memory_injector: MemoryInjector,
+    /// 工具输出截断器（阈值 + 落盘）
+    output_truncator: OutputTruncator,
 }
 
 impl LoopEngine {
@@ -87,12 +97,15 @@ impl LoopEngine {
     ///
     /// - `store` 为 `Some` 时启用持久化，为 `None` 时纯内存运行
     /// - `event_sink` 用于发布流式事件（持久化模式用 `RedisStreamSink`，纯内存模式用 `NoopSink`）
+    /// - `ctx_cfg` 聚合上下文管理配置（base_prompt / 窗口 / 记忆条数 / 截断阈值），
+    ///   替代 v1 的 4 个散参数
     pub fn new(
         provider: Box<dyn LlmProvider>,
         registry: ToolRegistry,
         hooks: HookEngine,
         store: Option<ConversationContext>,
         event_sink: Arc<dyn StreamEventSink>,
+        ctx_cfg: ContextConfig,
     ) -> Self {
         Self {
             provider,
@@ -100,6 +113,9 @@ impl LoopEngine {
             hooks,
             store,
             event_sink,
+            context_builder: ContextBuilder::new(ctx_cfg.base_prompt, ctx_cfg.max_context_window),
+            memory_injector: MemoryInjector::new(ctx_cfg.max_warm_records),
+            output_truncator: OutputTruncator::new(ctx_cfg.tool_output_max_bytes),
         }
     }
 
@@ -281,7 +297,7 @@ impl LoopEngine {
                     let (results, mut exec_recs) =
                         self.dispatch_tools(&[tool_call], &ctx, turn as usize).await?;
                     if let Some(result) = results.into_iter().next() {
-                        let msg = Message::tool_result(&result);
+                        let msg = Message::tool_result(&result).with_turn(turn);
                         messages.push((msg.clone(), Some(turn)));
                         session.append(msg);
                         execs.append(&mut exec_recs);
@@ -289,7 +305,7 @@ impl LoopEngine {
                 }
                 Some(ResumePlan::UseResult(value)) => {
                     let result = ToolResult::ok(&call.tool_use_id, value_to_text(value));
-                    let msg = Message::tool_result(&result);
+                    let msg = Message::tool_result(&result).with_turn(turn);
                     messages.push((msg.clone(), Some(turn)));
                     session.append(msg);
                     execs.push(ToolExecRecord {
@@ -305,7 +321,7 @@ impl LoopEngine {
                 }
                 Some(ResumePlan::Cancel) => {
                     let result = ToolResult::error(&call.tool_use_id, "已取消");
-                    let msg = Message::tool_result(&result);
+                    let msg = Message::tool_result(&result).with_turn(turn);
                     messages.push((msg.clone(), Some(turn)));
                     session.append(msg);
                     execs.push(ToolExecRecord {
@@ -377,6 +393,19 @@ impl LoopEngine {
                 history: session.history.clone(),
                 tools: self.registry.tool_specs(),
             };
+
+            // ── 上下文组装（BeforeInference 相位，每轮刷新，ADR-002 决策 1/2）──
+            // 记忆查询下沉 store（DB 模式）；纯内存模式无记忆注入（行为对齐，无分支降级）
+            let injection = if let Some(ref store) = self.store {
+                let bundle = store.load_memories(session.user_id, "user").await?;
+                self.memory_injector.format(&bundle.cold, &bundle.warm)
+            } else {
+                MemoryInjection::default()
+            };
+            // 组装 system_prompt + 替换 system 消息 + 窗口裁剪（作用于 req 视图，不触碰 Session）
+            self.context_builder.apply(session, &mut req, &injection);
+
+            // 既有 hook 相位（仍可继续修改 req 视图，向后兼容）
             let _ = self.hooks.run_before_inference(&hook_ctx, &mut req).await;
 
             let mut response = self
@@ -389,7 +418,7 @@ impl LoopEngine {
                 .await
                 .map_err(anyhow::Error::msg)?;
 
-            let assistant_msg = response.to_message();
+            let assistant_msg = response.to_message().with_turn(turn as i32);
 
             // ── 本轮待持久化集合（StepEnd 统一 checkpoint，唯一写入口）──
             // seed_messages 只用于首轮（用户输入），take 后后续轮次为空
@@ -471,9 +500,28 @@ impl LoopEngine {
                 return Ok(LoopOutcome::Suspended { text, suspended_calls });
             }
 
-            // ── FEEDBACK ── 工具结果注入上下文（非挂起结果）
+            // ── FEEDBACK ── 工具结果注入上下文（截断在注入前统一处理，StepEnd 组装期）
             for result in &tool_results {
-                let msg = Message::tool_result(result);
+                // 工具名按 tool_use_id 从本轮调用清单关联（ToolResult 不携带名称）
+                let tool_name = response
+                    .tool_calls
+                    .iter()
+                    .find(|c| c.id == result.tool_use_id)
+                    .map(|c| c.name.as_str())
+                    .unwrap_or("tool");
+                // 截断：超阈值落盘 + 占位符；未超限原样返回（含降级路径，不阻断 loop）
+                let truncated = self
+                    .output_truncator
+                    .truncate(tool_name, &result.content, &session.workspace);
+
+                // 用截断后文本构造 tool_result 消息，并标记所属轮次（窗口裁剪依据）
+                let msg = Message::tool_result_with_content(
+                    &result.tool_use_id,
+                    truncated.text,
+                    result.is_error,
+                )
+                .with_turn(turn as i32);
+
                 delta_messages.push((msg.clone(), Some(turn as i32)));
                 session.append(msg);
             }

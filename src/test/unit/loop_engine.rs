@@ -9,17 +9,20 @@
 //! - Hook 拦截
 //! - 只读工具并行 + 结果排序
 
-use crate::agent::hook::{Hook, HookContext, HookDecision, HookEngine, HookPoint};
+use crate::agent::context::ContextConfig;
+use crate::agent::hook::{
+    Hook, HookContext, HookDecision, HookEngine, HookPoint, InferenceRequest,
+};
 use crate::agent::loop_engine::{plan_replay, LoopEngine, LoopOutcome, ResumePlan};
 use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
 use crate::agent::session::{Session, SessionConfig, SuspendedCall};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
-use crate::shared::schema::chat::{ConversationHistory, ToolCall, ToolResult};
+use crate::shared::schema::chat::{ConversationHistory, Message, MessageRole, ToolCall, ToolResult};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
@@ -216,6 +219,7 @@ async fn 首轮_end_turn立即完成() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -238,6 +242,7 @@ async fn 工具调用后_end_turn闭环() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -262,6 +267,7 @@ async fn 预算耗尽返回_budget_exhausted() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     // max_turns = 2：执行 2 轮后预算耗尽
     let mut session = make_session(2);
@@ -283,6 +289,7 @@ async fn 未知工具返回_is_error不中断() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -309,6 +316,7 @@ async fn max_tokens视为完成() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -331,6 +339,7 @@ async fn hook拦截返回错误消息() {
         hooks,
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -362,6 +371,7 @@ async fn hook修改参数后继续执行() {
         hooks,
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -395,6 +405,7 @@ async fn 多工具并行执行结果按序排列() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -434,6 +445,7 @@ async fn 多轮工具调用闭环() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -462,6 +474,7 @@ async fn 空工具调用列表正常处理() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -494,6 +507,7 @@ async fn 终止工具finish触发循环结束() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -533,6 +547,7 @@ async fn ask_user触发挂起_返回Suspended且run_status为Waiting() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -566,6 +581,7 @@ async fn 普通工具结果suspended默认为false() {
         HookEngine::new(),
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -769,6 +785,7 @@ async fn hook_Suspend决策触发挂起_Suspended且不执行工具() {
         hooks,
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -800,6 +817,7 @@ async fn hook_SetResult决策不执行工具_直接注入结果() {
         hooks,
         None,
         Arc::new(NoopSink),
+        ContextConfig::default(),
     );
     let mut session = make_session(50);
 
@@ -815,4 +833,210 @@ async fn hook_SetResult决策不执行工具_直接注入结果() {
         }
         other => panic!("期望 ToolResult block，实际 {other:?}"),
     }
+}
+
+// ════════════════════════════════════════════════════════════════
+// plan 03 步骤 6：上下文管理三组件集成（组装 / 截断 / 窗口裁剪）
+// ════════════════════════════════════════════════════════════════
+
+/// 长输出工具——输出远超默认阈值的文本（截断集成测试用）
+struct LongOutputTool;
+
+#[async_trait::async_trait]
+impl Tool for LongOutputTool {
+    fn name(&self) -> &str {
+        "long_output"
+    }
+    fn description(&self) -> &str {
+        "返回超长输出"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({})
+    }
+    async fn call(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        ToolResult::ok("test_call", "x".repeat(200))
+    }
+}
+
+/// 推理观察 hook——记录每次 before_inference 时的请求历史视图（组装 / 裁剪断言用）
+///
+/// ContextBuilder 在 run_before_inference **之前**执行（plan 06 设计要点 2），
+/// 因此本 hook 观察到的是组装 + 裁剪后的最终请求视图。
+struct CaptureHistoryHook {
+    /// 每次 before_inference 的 history 快照（时间序）
+    snapshots: Mutex<Vec<ConversationHistory>>,
+}
+
+impl CaptureHistoryHook {
+    fn new() -> Self {
+        Self {
+            snapshots: Mutex::new(Vec::new()),
+        }
+    }
+    fn snapshot(&self, idx: usize) -> ConversationHistory {
+        self.snapshots
+            .lock()
+            .unwrap()
+            .get(idx)
+            .cloned()
+            .expect("应有对应轮次的快照")
+    }
+}
+
+#[async_trait::async_trait]
+impl Hook for CaptureHistoryHook {
+    fn name(&self) -> &str {
+        "capture_history"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::BeforeInference
+    }
+    async fn before_inference(
+        &self,
+        _ctx: &HookContext,
+        req: &mut InferenceRequest,
+    ) -> HookDecision {
+        self.snapshots.lock().unwrap().push(req.history.clone());
+        HookDecision::Allow
+    }
+}
+
+/// 组装生效：单轮推理后请求视图首条 system 含工具清单与任务锚点
+///
+/// 纯内存模式（store=None）下记忆注入为空（plan 06 设计要点 6），
+/// 记忆段拼接已在 `unit::context` 覆盖，此处验证 loop 内组装链路。
+#[tokio::test]
+async fn 上下文组装生效_system含工具清单与任务锚点() {
+    let provider = MockProvider::new(vec![end_turn("你好")]);
+    let capture = Arc::new(CaptureHistoryHook::new());
+    let mut hooks = HookEngine::new();
+    hooks.register(capture.clone());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        hooks,
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let _ = engine.run(&mut session, "请帮我完成报表").await.unwrap();
+
+    let snap = capture.snapshot(0);
+    let sys = &snap.messages[0];
+    assert!(matches!(sys.role, MessageRole::System));
+    let text = match &sys.content[0] {
+        crate::shared::schema::chat::ContentBlock::Text { text } => text.clone(),
+        other => panic!("期望 Text block，实际 {other:?}"),
+    };
+    // 工具清单从注册表动态生成（注册表即真相源）
+    assert!(text.contains("### echo"), "system 应含动态工具清单");
+    assert!(text.contains("回显输入参数"));
+    // 任务锚点取最近 user 消息
+    assert!(text.contains("用户要求你完成: \"请帮我完成报表\""));
+    // 纯内存模式无记忆注入
+    assert!(!text.contains("## 长期记忆"));
+    assert!(!text.contains("## 近期记忆"));
+}
+
+/// 截断生效：工具输出超阈值 → 注入占位符 + workspace 落盘完整内容
+#[tokio::test]
+async fn 工具输出截断生效_注入占位符并落盘() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_long", "long_output")]),
+        end_turn("完成"),
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(LongOutputTool));
+
+    // 阈值调小到 64 字节（ContextConfig 聚合配置）
+    let ctx_cfg = ContextConfig {
+        tool_output_max_bytes: 64,
+        ..Default::default()
+    };
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ctx_cfg,
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "触发长输出").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // tool_result 消息文本含占位符（截断后注入）
+    let tool_msg = session
+        .history
+        .messages
+        .iter()
+        .find(|m| matches!(m.role, MessageRole::Tool))
+        .expect("应有 tool_result 消息");
+    let content = match &tool_msg.content[0] {
+        crate::shared::schema::chat::ContentBlock::ToolResult { content, .. } => content.clone(),
+        other => panic!("期望 ToolResult block，实际 {other:?}"),
+    };
+    assert!(content.contains("[前半部分...]"), "注入内容应含截断占位符");
+    assert!(content.contains("字节已截断"));
+    assert!(content.contains(".mas/cache/tool-outputs/long_output_"), "应含落盘相对路径");
+    // half = 32：不应出现超过 half 的连续原始内容（中间部分已丢弃）
+    assert!(!content.contains(&"x".repeat(40)), "不应包含中间部分内容");
+
+    // workspace 下生成完整输出文件
+    let cache_dir = session.workspace.join(".mas/cache/tool-outputs");
+    let files: Vec<_> = std::fs::read_dir(&cache_dir)
+        .unwrap_or_else(|_| panic!("应生成缓存目录：{}", cache_dir.display()))
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "应恰好生成 1 个落盘文件");
+    let full = std::fs::read_to_string(&files[0]).unwrap();
+    assert_eq!(full, "x".repeat(200), "落盘内容应为完整输出");
+    let _ = std::fs::remove_dir_all(&session.workspace);
+}
+
+/// 窗口裁剪生效：max_context_window=2 时第 4 轮推理视图只含最近 2 个 distinct turn
+#[tokio::test]
+async fn 窗口裁剪生效_请求视图只含最近2个turn() {
+    // 4 次推理：前 3 轮 tool_use（各产生 1 个 turn），第 4 轮 EndTurn
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("c1", "echo")]),
+        tool_use(vec![tc("c2", "echo")]),
+        tool_use(vec![tc("c3", "echo")]),
+        end_turn("完成"),
+    ]);
+    let capture = Arc::new(CaptureHistoryHook::new());
+    let mut hooks = HookEngine::new();
+    hooks.register(capture.clone());
+    let ctx_cfg = ContextConfig {
+        max_context_window: 2,
+        ..Default::default()
+    };
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        hooks,
+        None,
+        Arc::new(NoopSink),
+        ctx_cfg,
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "多轮任务").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 第 4 轮（idx=3）推理视图：裁剪后只含最近 2 个 distinct turn（turn 1 / 2）
+    let snap = capture.snapshot(3);
+    let turns: Vec<Option<i32>> = snap.messages.iter().map(|m| m.turn).collect();
+    assert!(
+        turns.iter().all(|t| t.is_none() || matches!(t, Some(1) | Some(2))),
+        "视图内 turn 应只属于最近 2 个：{turns:?}"
+    );
+    // system 保留 + turn 1/2 各 2 条（assistant + tool_result）
+    assert_eq!(snap.messages.len(), 5);
+    assert!(matches!(snap.messages[0].role, MessageRole::System));
+    // 更早的 turn 0 消息已被裁剪
+    assert!(!turns.contains(&Some(0)), "turn 0 应被窗口裁剪");
 }

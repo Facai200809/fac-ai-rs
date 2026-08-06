@@ -12,7 +12,7 @@
 //! - 不同操作对身份的依赖不同：save_msg 只需 tenant_id，save_memory 还需 user_id
 
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+    ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter, QueryOrder, Set,
 };
 
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
@@ -20,8 +20,9 @@ use crate::shared::db::operator;
 use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution};
 use crate::shared::models::base;
 use crate::shared::models::chat::{conversation, message};
-use crate::shared::models::memory::hot;
+use crate::shared::models::memory::{cold, hot, warm};
 use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
+use crate::shared::schema::memory::MemoryRecord;
 
 /// conversation 身份上下文（LoopEngine 初始化时创建一次，后续复用）
 ///
@@ -93,6 +94,18 @@ pub struct CheckpointRestore {
     pub state: Option<serde_json::Value>,
     /// 最近窗口消息（时间正序，不含首条 system）
     pub messages: Vec<Message>,
+}
+
+/// 冷/温记忆查询结果（MemoryInjector 只消费此结构做格式化）
+///
+/// 查询下沉 store（ADR-002 决策 1）——store 是 agent 层唯一持久化通道（含读），
+/// 条数策略（warm 截断）是展示层关注点，留在 MemoryInjector。
+#[derive(Debug, Clone, Default)]
+pub struct MemoryBundle {
+    /// 冷记忆（按 confidence 降序，无数量限制）
+    pub cold: Vec<MemoryRecord>,
+    /// 温记忆（按 created_at 降序，已过滤过期，未截断条数）
+    pub warm: Vec<MemoryRecord>,
 }
 
 impl ConversationContext {
@@ -327,10 +340,48 @@ impl ConversationContext {
         Ok(())
     }
 
+    /// 加载冷/温记忆（查询下沉 store——agent 层唯一持久化通道，ADR-002 决策 1）
+    ///
+    /// - 冷记忆：`tenant_id + entity_id + entity_type` 匹配，`deleted_at IS NULL`，
+    ///   按 confidence 降序，无数量限制（冷记忆通常条数少）
+    /// - 温记忆：同上匹配 + `expires_at IS NULL OR expires_at > now_millis()`，
+    ///   按 created_at 降序，不在此截断条数（条数策略由 MemoryInjector 决定）
+    pub async fn load_memories(
+        &self,
+        entity_id: i64,
+        entity_type: &str,
+    ) -> anyhow::Result<MemoryBundle> {
+        let cold_rows = cold::Entity::find()
+            .filter(cold::Column::TenantId.eq(self.tenant_id))
+            .filter(cold::Column::EntityId.eq(entity_id))
+            .filter(cold::Column::EntityType.eq(entity_type))
+            .filter(cold::Column::DeletedAt.is_null())
+            .order_by_desc(cold::Column::Confidence)
+            .all(&self.db)
+            .await?;
+        let warm_rows = warm::Entity::find()
+            .filter(warm::Column::TenantId.eq(self.tenant_id))
+            .filter(warm::Column::EntityId.eq(entity_id))
+            .filter(warm::Column::EntityType.eq(entity_type))
+            .filter(warm::Column::DeletedAt.is_null())
+            .filter(
+                warm::Column::ExpiresAt
+                    .is_null()
+                    .or(warm::Column::ExpiresAt.gt(base::now_millis())),
+            )
+            .order_by_desc(warm::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        Ok(MemoryBundle {
+            cold: cold_rows.into_iter().map(MemoryRecord::from).collect(),
+            warm: warm_rows.into_iter().map(MemoryRecord::from).collect(),
+        })
+    }
+
     /// 对称读——恢复最新 checkpoint（run 快照 + 最近窗口消息）
     ///
     /// 无快照（旧会话 / 首次运行）时返回默认执行现场（status=active、turn=0、cost=0），
-    /// 消息窗口始终加载（保证历史消息可恢复，与 `Session::load_from_db` 行为一致）。
+    /// 消息窗口始终加载（保证历史消息可恢复，与公共 `load_recent_messages` 语义一致）。
     pub async fn load_checkpoint(
         &self,
         max_window_turns: usize,
@@ -479,7 +530,7 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max_bytes: usize) -> serde_js
 
 /// 加载某 conversation 最近 `max_window_turns` 个 distinct turn 的消息（时间正序）
 ///
-/// 两阶段查询（与 `Session::load_from_db` 同逻辑，抽为公共函数供两处复用）：
+/// 两阶段查询（checkpoint 恢复与历史加载共用的公共函数）：
 /// 1. 按 turn DESC 收集最近 `max_window_turns` 个 distinct turn
 /// 2. 加载这些 turn 的全部消息，按 turn ASC + created_at ASC 排序
 /// 首条 system 消息会被丢弃（调用方会注入新的 system_prompt）。

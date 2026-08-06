@@ -22,6 +22,14 @@ max-turns = 50
 max-cost-usd = 5.0
 tool-timeout-secs = 30
 
+# 上下文管理（plan 03）
+# 滑动窗口大小——热区最多保留几个 turn（一次 user→assistant 往返），默认 20
+max-context-window = 20
+# 温记忆最大注入条数，默认 10
+max-warm-records = 10
+# 单次工具输出最大字节数，超出截断 + 落盘，默认 51200（50KB）
+tool-output-max-bytes = 51200
+
 [agent.llm]
 # provider 可选值：openai / deepseek / anthropic / gemini / ollama
 base-url = ""

@@ -23,6 +23,8 @@ pub mod store;
 pub mod provider;
 /// Master Loop 引擎（步骤 6）：reason → tool → feedback 状态机核心循环
 pub mod loop_engine;
+/// 上下文管理（plan 03，依据 ADR-002 重构）：ContextBuilder / MemoryInjector / OutputTruncator
+pub mod context;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,18 +32,10 @@ use std::sync::Arc;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::redis::connector as redis_connector;
 
-/// Master loop 的 system prompt
+/// Master loop 的 system prompt（base_prompt，不含工具清单——
+/// 工具能力描述由 ContextBuilder 从注册表动态生成，注册表即真相源）
 const MASTER_SYSTEM_PROMPT: &str = "\
 你是一个通用任务智能体。你可以使用工具完成用户的任务。\n\
-\n\
-可用工具包括：\n\
-- run_script：执行 TypeScript 脚本处理数据（大数据分析、计算、转换）\n\
-- read_data / write_data：读写 workspace 文件\n\
-- web_search / web_fetch：搜索和抓取网络信息\n\
-- memory_read / memory_write：读写持久记忆\n\
-- http_request：发起 HTTP 请求\n\
-- finish：任务完成后调用（附带总结）\n\
-- ask_user：缺少必要信息时向用户提问\n\
 \n\
 原则：\n\
 1. 大数据处理用 run_script，不要试图全量读入\n\
@@ -99,12 +93,20 @@ pub async fn run_loop(
         }
         None => {
             // ── 纯内存模式（不连 DB，不持久化） ──
+            // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
+            let ctx_cfg = context::ContextConfig {
+                base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+                max_context_window: cfg.agent.max_context_window,
+                max_warm_records: cfg.agent.max_warm_records,
+                tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
+            };
             let session_config = session::SessionConfig {
                 system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
                 workspace_root: PathBuf::from(&cfg.agent.workspace),
                 max_turns,
                 max_cost_usd: cfg.agent.max_cost_usd,
                 tool_timeout_secs: cfg.agent.tool_timeout_secs,
+                max_context_window: cfg.agent.max_context_window,
                 ..Default::default()
             };
             let mut session = session::Session::new_in_memory(session_config, 1, 1);
@@ -114,7 +116,7 @@ pub async fn run_loop(
             let sink = Arc::new(provider::NoopSink);
 
             let engine = loop_engine::LoopEngine::new(
-                provider, registry, hooks, None, sink,
+                provider, registry, hooks, None, sink, ctx_cfg,
             );
             engine.run(&mut session, user_input).await?
         }
@@ -150,6 +152,7 @@ async fn build_persistent_engine(
         max_turns,
         max_cost_usd: cfg.agent.max_cost_usd,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
+        max_context_window: cfg.agent.max_context_window,
         ..Default::default()
     };
     let session = session::Session::new(
@@ -168,7 +171,14 @@ async fn build_persistent_engine(
         session.id.clone(),
     ));
 
-    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink);
+    // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
+    let ctx_cfg = context::ContextConfig {
+        base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+        max_context_window: cfg.agent.max_context_window,
+        max_warm_records: cfg.agent.max_warm_records,
+        tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
+    };
+    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink, ctx_cfg);
     Ok((engine, session))
 }
 

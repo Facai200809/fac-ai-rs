@@ -38,6 +38,9 @@ fn valid_config() -> AppConfig {
             max_turns: 50,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
+            max_context_window: 20,
+            max_warm_records: 10,
+            tool_output_max_bytes: 51200,
             llm: LlmConfig {
                 base_url: "http://localhost:11434".into(),
                 provider: "openai".into(),
@@ -300,4 +303,91 @@ fn redis_url_空密码时不包含密码段() {
 
     // 空密码时应直接 redis://host:port/db，不出现 :@
     assert_eq!(url, "redis://localhost:6379/0");
+}
+
+// ────────────────────────────────────────────────────────────────────
+// plan 03：上下文管理三字段（kebab-case 映射 + 0 值校验）
+// ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn toml解析_含三个新字段_kebab_case映射正确() {
+    let toml_str = r#"
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1
+mode = "dev"
+
+[gateway]
+host = "0.0.0.0"
+port = 8080
+jwt-secret = "s"
+jwt-exp-hours = 24
+
+[agent]
+mcp-enable = true
+skill-enable = true
+a2a-enable = true
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-usd = 5.0
+tool-timeout-secs = 30
+max-context-window = 20
+max-warm-records = 10
+tool-output-max-bytes = 51200
+
+[agent.llm]
+base-url = "http://localhost:11434"
+provider = "openai"
+api-key = "sk"
+model = "gpt-4"
+
+[worker]
+max-concurrency = 10
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "mas"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
+"#;
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
+    assert_eq!(cfg.agent.max_context_window, 20);
+    assert_eq!(cfg.agent.max_warm_records, 10);
+    assert_eq!(cfg.agent.tool_output_max_bytes, 51200);
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn 三个新字段为零时收集错误() {
+    let mut cfg = valid_config();
+    cfg.agent.max_context_window = 0;
+    assert_eq!(
+        cfg.collect_errors(),
+        vec!["agent.max-context-window 必须大于 0"]
+    );
+
+    let mut cfg = valid_config();
+    cfg.agent.max_warm_records = 0;
+    assert_eq!(
+        cfg.collect_errors(),
+        vec!["agent.max-warm-records 必须大于 0"]
+    );
+
+    let mut cfg = valid_config();
+    cfg.agent.tool_output_max_bytes = 0;
+    assert_eq!(
+        cfg.collect_errors(),
+        vec!["agent.tool-output-max-bytes 必须大于 0"]
+    );
 }

@@ -32,6 +32,7 @@ pub mod soft_delete;
 pub mod tool_registry;
 pub mod hook_engine;
 pub mod session;
+pub mod context;
 pub mod agent_store;
 pub mod provider;
 pub mod loop_engine;
