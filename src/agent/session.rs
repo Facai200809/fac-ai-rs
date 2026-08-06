@@ -12,11 +12,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::DatabaseConnection;
 use uuid::Uuid;
 
+use crate::agent::store::load_recent_messages;
 use crate::agent::tool::ToolContext;
-use crate::shared::models::chat::message as msg_model;
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, Message, MessageRole};
 
 // ════════════════════════════════════════════════════════════════
@@ -249,48 +249,10 @@ impl Session {
         user_id: i64,
         db: &DatabaseConnection,
     ) -> anyhow::Result<Self> {
-        // 1. 查询该 conversation 下所有未删除消息，按 turn DESC + created_at ASC 排序
-        let all_rows: Vec<msg_model::Model> = msg_model::Entity::find()
-            .filter(msg_model::Column::ConversationId.eq(conversation_id))
-            .filter(msg_model::Column::DeletedAt.is_null())
-            .order_by_desc(msg_model::Column::Turn)
-            .order_by_asc(msg_model::Column::CreatedAt)
-            .all(db)
-            .await?;
-
-        // 2. 从最新消息向前扫描，收集最近 max_context_window 个 distinct turn
-        let max_window = config.max_context_window;
-        let mut turns_to_include = HashSet::new();
-        for row in &all_rows {
-            if let Some(t) = row.turn {
-                if turns_to_include.len() < max_window {
-                    turns_to_include.insert(t);
-                } else if !turns_to_include.contains(&t) {
-                    // 已收集足够的 distinct turn，且这是一个更早的 turn，停止
-                    break;
-                }
-            }
-        }
-
-        // 3. 筛选属于这些 turn 的消息，转换为核心 Message，按 turn ASC + created_at ASC 排序
-        let mut raw_msgs: Vec<(i32, i64, Message)> = Vec::new();
-        for row in &all_rows {
-            if let Some(t) = row.turn {
-                if turns_to_include.contains(&t) {
-                    let msg = model_to_message(row)?;
-                    raw_msgs.push((t, row.created_at, msg));
-                }
-            }
-        }
-        // 按 turn ASC, created_at ASC 排序恢复时间顺序
-        raw_msgs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        // 4. 跳过首条 system 消息（后续 ContextBuilder 会注入新 system_prompt）
-        let msgs: Vec<Message> = raw_msgs
-            .into_iter()
-            .map(|(_, _, m)| m)
-            .skip_while(|m| matches!(m.role, MessageRole::System))
-            .collect();
+        // 1~4. 复用公共函数加载最近 max_context_window 个 distinct turn 的消息
+        //      （两阶段查询 + 转核心 Message + 排序 + 跳过首条 system，
+        //        与 store::load_checkpoint 共用同一逻辑，见 store.rs）
+        let msgs = load_recent_messages(db, conversation_id, config.max_context_window).await?;
 
         // 5. 构造 ConversationHistory
         let mut history = ConversationHistory::default();
@@ -393,26 +355,4 @@ impl Session {
             })
             .unwrap_or("")
     }
-}
-
-// ════════════════════════════════════════════════════════════════
-// 辅助函数
-// ════════════════════════════════════════════════════════════════
-
-/// 将 DB 消息 Model 转换为核心 Message
-fn model_to_message(m: &msg_model::Model) -> anyhow::Result<Message> {
-    let role = match m.role.as_str() {
-        "system" => MessageRole::System,
-        "user" => MessageRole::User,
-        "assistant" => MessageRole::Assistant,
-        "tool" => MessageRole::Tool,
-        other => anyhow::bail!("未知的消息角色: {}", other),
-    };
-    let content: Vec<ContentBlock> =
-        serde_json::from_value(m.content.clone()).unwrap_or_default();
-    Ok(Message {
-        role,
-        content,
-        turn: m.turn,
-    })
 }

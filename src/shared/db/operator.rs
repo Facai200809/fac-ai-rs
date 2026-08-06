@@ -2,11 +2,19 @@
 // 调用方自行构建 ActiveModel，这里负责执行
 
 use sea_orm::{
-    ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, DeleteResult, EntityTrait,
-    IntoActiveModel,
+    ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, DatabaseTransaction, DeleteResult,
+    EntityTrait, IntoActiveModel, TransactionTrait,
 };
 
 use crate::shared::db::SoftDeleteActiveModel;
+
+/// 开启一个数据库事务（checkpoint 单事务提交用，见 `agent-contract.md` §7）
+///
+/// 事务内操作需配合 `ConnectionTrait`（`&DatabaseTransaction`）执行，
+/// 完成后由调用方显式 `commit()` / `rollback()`。
+pub async fn begin(db: &DatabaseConnection) -> anyhow::Result<DatabaseTransaction> {
+    Ok(db.begin().await?)
+}
 
 /// 插入一条记录
 ///

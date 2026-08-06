@@ -11,14 +11,16 @@
 //! - 后续所有操作复用缓存身份，不重复查询
 //! - 不同操作对身份的依赖不同：save_msg 只需 tenant_id，save_memory 还需 user_id
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+};
 
 use crate::shared::db::operator;
-use crate::shared::models::agent::tool_execution;
+use crate::shared::models::agent::{run_snapshot, tool_execution};
 use crate::shared::models::base;
 use crate::shared::models::chat::{conversation, message};
 use crate::shared::models::memory::hot;
-use crate::shared::schema::chat::{Message, MessageRole};
+use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
 
 /// conversation 身份上下文（LoopEngine 初始化时创建一次，后续复用）
 ///
@@ -33,6 +35,63 @@ pub struct ConversationContext {
     tenant_id: i64,
     /// 缓存的用户 ID（从 conversation 记录一次性解析）
     user_id: i64,
+}
+
+// ════════════════════════════════════════════════════════════════
+// Checkpoint 类型（演进重构步骤 2：事务性 checkpoint）
+// ════════════════════════════════════════════════════════════════
+
+/// 一条工具执行审计记录（checkpoint 内批量写入）
+#[derive(Debug, Clone)]
+pub struct ToolExecRecord {
+    /// 所属轮次
+    pub turn: i32,
+    /// 工具名称
+    pub tool_name: String,
+    /// LLM 分配的调用 ID
+    pub tool_use_id: Option<String>,
+    /// 调用参数
+    pub args: serde_json::Value,
+    /// 结果摘要（写入前会截断到 4KB）
+    pub result_summary: String,
+    /// 是否错误
+    pub is_error: bool,
+    /// 被哪个 hook 拦截（如 "pre_tool_use"）
+    pub denied_by_hook: Option<String>,
+    /// 执行耗时（毫秒）
+    pub duration_ms: i64,
+}
+
+/// 一轮 checkpoint 的写入载荷（LoopEngine 在 StepEnd 组装）
+#[derive(Debug, Clone)]
+pub struct CheckpointDelta {
+    /// 本轮新增消息：(消息, turn)
+    pub messages: Vec<(Message, Option<i32>)>,
+    /// 本轮工具执行审计
+    pub tool_executions: Vec<ToolExecRecord>,
+    /// 会话状态：running / waiting / completed / budget_exhausted
+    pub status: &'static str,
+    /// 已执行轮次（Budget.turns）
+    pub turn: i32,
+    /// 已消耗成本（Budget.cost_usd）
+    pub cost_usd: f64,
+    /// 扩展状态（挂起调用清单等，演进重构步骤 4 使用）
+    pub state: Option<serde_json::Value>,
+}
+
+/// checkpoint 的对称读结果——崩溃恢复的执行现场
+#[derive(Debug, Clone)]
+pub struct CheckpointRestore {
+    /// 恢复的会话状态
+    pub status: String,
+    /// 恢复的轮次
+    pub turn: i32,
+    /// 恢复的成本
+    pub cost_usd: f64,
+    /// 扩展状态（步骤 4 的挂起调用清单等）
+    pub state: Option<serde_json::Value>,
+    /// 最近窗口消息（时间正序，不含首条 system）
+    pub messages: Vec<Message>,
 }
 
 impl ConversationContext {
@@ -165,6 +224,131 @@ impl ConversationContext {
             .await?;
         Ok(())
     }
+
+    // ════════════════════════════════════════════════════════════════
+    // 演进重构步骤 2：事务性 checkpoint（唯一写入口）
+    // ════════════════════════════════════════════════════════════════
+
+    /// 唯一写入口——单事务提交一轮 checkpoint（消息 + 工具审计 + run 快照 + 会话状态）
+    ///
+    /// 任一写失败整体回滚（数据完整性优先，见 `coding-rule.md` §10.1）。
+    /// LoopEngine 在每轮 StepEnd 与 run 结束时调用，禁止散落 save_msg / update_status 直调。
+    pub async fn checkpoint(&self, delta: &CheckpointDelta) -> anyhow::Result<()> {
+        let tx = operator::begin(&self.db).await?;
+
+        // 1. 消息落盘
+        for (msg, turn) in &delta.messages {
+            let active = message::ActiveModel {
+                tenant_id: Set(self.tenant_id),
+                conversation_id: Set(self.conversation_id),
+                role: Set(role_to_string(&msg.role)),
+                content: Set(serde_json::to_value(&msg.content)?),
+                token_count: Set(None),
+                turn: Set(*turn),
+                ..Default::default()
+            };
+            message::Entity::insert(active).exec(&tx).await?;
+        }
+
+        // 2. 工具审计落盘（同事务）
+        for exec in &delta.tool_executions {
+            let active = tool_execution::ActiveModel {
+                tenant_id: Set(self.tenant_id),
+                conversation_id: Set(self.conversation_id),
+                turn: Set(exec.turn),
+                tool_name: Set(exec.tool_name.clone()),
+                tool_use_id: Set(exec.tool_use_id.clone()),
+                args: Set(Some(truncate_json(&exec.args, 4096))),
+                result_summary: Set(Some(truncate_str(&exec.result_summary, 4096))),
+                is_error: Set(exec.is_error),
+                denied_by_hook: Set(exec.denied_by_hook.clone()),
+                duration_ms: Set(Some(exec.duration_ms)),
+                ..Default::default()
+            };
+            tool_execution::Entity::insert(active).exec(&tx).await?;
+        }
+
+        // 3. run 快照 upsert（先查后更/插；每 conversation 仅一行最新快照）
+        let existing = run_snapshot::Entity::find()
+            .filter(run_snapshot::Column::ConversationId.eq(self.conversation_id))
+            .filter(run_snapshot::Column::DeletedAt.is_null())
+            .one(&tx)
+            .await?;
+        if let Some(model) = existing {
+            let mut active: run_snapshot::ActiveModel = model.into();
+            active.status = Set(delta.status.to_string());
+            active.turn = Set(delta.turn);
+            active.cost_usd = Set(delta.cost_usd);
+            active.state = Set(delta.state.clone());
+            run_snapshot::Entity::update(active).exec(&tx).await?;
+        } else {
+            let active = run_snapshot::ActiveModel {
+                tenant_id: Set(self.tenant_id),
+                conversation_id: Set(self.conversation_id),
+                status: Set(delta.status.to_string()),
+                turn: Set(delta.turn),
+                cost_usd: Set(delta.cost_usd),
+                state: Set(delta.state.clone()),
+                ..Default::default()
+            };
+            run_snapshot::Entity::insert(active).exec(&tx).await?;
+        }
+
+        // 4. 会话状态同步
+        conversation::Entity::update_many()
+            .col_expr(
+                conversation::Column::Status,
+                sea_orm::sea_query::Expr::value(delta.status),
+            )
+            .col_expr(
+                conversation::Column::TotalTurns,
+                sea_orm::sea_query::Expr::value(delta.turn),
+            )
+            .col_expr(
+                conversation::Column::TotalCostUsd,
+                sea_orm::sea_query::Expr::value(delta.cost_usd),
+            )
+            .col_expr(
+                conversation::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(base::now_millis()),
+            )
+            .filter(conversation::Column::Id.eq(self.conversation_id))
+            .exec(&tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 对称读——恢复最新 checkpoint（run 快照 + 最近窗口消息）
+    ///
+    /// 无快照（旧会话 / 首次运行）时返回默认执行现场（status=active、turn=0、cost=0），
+    /// 消息窗口始终加载（保证历史消息可恢复，与 `Session::load_from_db` 行为一致）。
+    pub async fn load_checkpoint(
+        &self,
+        max_window_turns: usize,
+    ) -> anyhow::Result<CheckpointRestore> {
+        let snap = run_snapshot::Entity::find()
+            .filter(run_snapshot::Column::ConversationId.eq(self.conversation_id))
+            .filter(run_snapshot::Column::DeletedAt.is_null())
+            .order_by_desc(run_snapshot::Column::CreatedAt)
+            .one(&self.db)
+            .await?;
+
+        let messages =
+            load_recent_messages(&self.db, self.conversation_id, max_window_turns).await?;
+
+        Ok(CheckpointRestore {
+            status: snap
+                .as_ref()
+                .map(|s| s.status.clone())
+                .unwrap_or_else(|| "active".into()),
+            turn: snap.as_ref().map(|s| s.turn).unwrap_or(0),
+            cost_usd: snap.as_ref().map(|s| s.cost_usd).unwrap_or(0.0),
+            state: snap.and_then(|s| s.state),
+            messages,
+        })
+    }
 }
 
 // ── 内部工具函数 ──
@@ -199,4 +383,78 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max_bytes: usize) -> serde_js
         return v.clone();
     }
     serde_json::Value::String(truncate_str(&s, max_bytes))
+}
+
+// ── 公共消息加载（演进重构步骤 2：checkpoint 恢复复用） ──
+
+/// 加载某 conversation 最近 `max_window_turns` 个 distinct turn 的消息（时间正序）
+///
+/// 两阶段查询（与 `Session::load_from_db` 同逻辑，抽为公共函数供两处复用）：
+/// 1. 按 turn DESC 收集最近 `max_window_turns` 个 distinct turn
+/// 2. 加载这些 turn 的全部消息，按 turn ASC + created_at ASC 排序
+/// 首条 system 消息会被丢弃（调用方会注入新的 system_prompt）。
+pub(crate) async fn load_recent_messages(
+    db: &DatabaseConnection,
+    conversation_id: i64,
+    max_window_turns: usize,
+) -> anyhow::Result<Vec<Message>> {
+    use std::collections::HashSet;
+
+    // 1. 查询该 conversation 下所有未删除消息，按 turn DESC + created_at ASC 排序
+    let all_rows: Vec<message::Model> = message::Entity::find()
+        .filter(message::Column::ConversationId.eq(conversation_id))
+        .filter(message::Column::DeletedAt.is_null())
+        .order_by_desc(message::Column::Turn)
+        .order_by_asc(message::Column::CreatedAt)
+        .all(db)
+        .await?;
+
+    // 2. 从最新消息向前扫描，收集最近 max_window_turns 个 distinct turn
+    let mut turns_to_include = HashSet::new();
+    for row in &all_rows {
+        if let Some(t) = row.turn {
+            if turns_to_include.len() < max_window_turns {
+                turns_to_include.insert(t);
+            } else if !turns_to_include.contains(&t) {
+                // 已收集足够的 distinct turn，且这是一个更早的 turn，停止
+                break;
+            }
+        }
+    }
+
+    // 3. 筛选属于这些 turn 的消息，转核心 Message，按 turn ASC + created_at ASC 排序
+    let mut raw: Vec<(i32, i64, Message)> = Vec::new();
+    for row in &all_rows {
+        if let Some(t) = row.turn {
+            if turns_to_include.contains(&t) {
+                let msg = model_to_message(row)?;
+                raw.push((t, row.created_at, msg));
+            }
+        }
+    }
+    raw.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    // 4. 跳过首条 system 消息（后续 ContextBuilder 会注入新 system_prompt）
+    Ok(raw
+        .into_iter()
+        .map(|(_, _, m)| m)
+        .skip_while(|m| matches!(m.role, MessageRole::System))
+        .collect())
+}
+
+/// 将 DB 消息 Model 转换为核心 Message
+pub(crate) fn model_to_message(m: &message::Model) -> anyhow::Result<Message> {
+    let role = match m.role.as_str() {
+        "system" => MessageRole::System,
+        "user" => MessageRole::User,
+        "assistant" => MessageRole::Assistant,
+        "tool" => MessageRole::Tool,
+        other => anyhow::bail!("未知的消息角色: {}", other),
+    };
+    let content: Vec<ContentBlock> = serde_json::from_value(m.content.clone()).unwrap_or_default();
+    Ok(Message {
+        role,
+        content,
+        turn: m.turn,
+    })
 }

@@ -23,6 +23,7 @@ pub mod m20260801_000001_initial;
 pub mod m20260801_000002_add_user_email_phone;
 pub mod m20260801_000003_message_content_to_jsonb;
 pub mod m20260804_000001_agent_runtime_tables;
+pub mod m20260806_000001_run_snapshots;
 
 use sea_orm_migration::prelude::*;
 
@@ -40,6 +41,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260801_000002_add_user_email_phone::Migration),
             Box::new(m20260801_000003_message_content_to_jsonb::Migration),
             Box::new(m20260804_000001_agent_runtime_tables::Migration),
+            Box::new(m20260806_000001_run_snapshots::Migration),
         ]
     }
 }
