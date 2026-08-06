@@ -107,6 +107,7 @@
 |----|------|----------|
 | `active` | 初始状态 | Conversation 创建时（默认值） |
 | `running` | agent 正在执行 | LoopEngine 每轮 CAP 阶段更新 |
+| `waiting` | 挂起等待外部决策 | 循环挂起（`ask_user` / Hook `Suspend` 决策） |
 | `completed` | 正常完成 | 循环结束（EndTurn / 终止工具 / MaxTokens） |
 | `budget_exhausted` | 预算耗尽 | 循环结束（轮次或成本超限） |
 
@@ -117,6 +118,10 @@
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
 | `agent_tool_executions` | 多租户 | `conversation_id`, `turn`, `tool_name`, `tool_use_id`, `args` (JSONB), `result_summary`, `is_error`, `denied_by_hook`, `duration_ms` |
+| `agent_run_snapshots` | 多租户 | `conversation_id`, `status`, `turn`, `cost_usd`, `state` (JSONB) —— 每 conversation 一份最新 run 快照（upsert） |
+| `agent_resume_decisions` | 多租户 | `conversation_id`, `tool_use_id`, `action`, `mode`, `value` (JSONB) —— 挂起恢复决策 |
+
+> `agent_run_snapshots` 是事务性 checkpoint 的落盘点（见 [agent-contract.md](./agent-contract.md) §7）：消息与工具审计仍在 `chat_messages` / `agent_tool_executions`，`checkpoint()` 在单事务内同时写入三者并更新 `chat_conversations` 状态。
 
 ### memory 模块
 
@@ -136,7 +141,7 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（20 条）
+### 索引清单（23 条）
 
 | 表 | 索引列 |
 |----|--------|
@@ -160,6 +165,9 @@
 | `mem_hot` | `conversation_id` |
 | `agent_tool_executions` | `conversation_id` |
 | `agent_tool_executions` | `conversation_id`, `turn`（复合） |
+| `agent_run_snapshots` | `conversation_id` |
+| `agent_resume_decisions` | `conversation_id` |
+| `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |
 
 ---
 
@@ -181,6 +189,7 @@
 | `operator::update` | `(db, ActiveModel) → Model` | 更新，触发 `before_save(insert=false)` |
 | `operator::soft_delete` | `(db, ActiveModel) → Model` | 软删，设置 `deleted_at` |
 | `operator::delete` | `(db, ActiveModel) → DeleteResult` | 硬删，物理删除行 |
+| `operator::begin` | `(db) → DatabaseTransaction` | 开启事务（checkpoint 单事务提交用，见 `agent-contract.md` §7） |
 
 ### 过滤操作符
 

@@ -1,0 +1,36 @@
+# MAS-Rust Agent 上下文
+
+本项目遵循 `.agent` 通用 agent 目录约定（AgentCoder/AgentOS 风格），供所有支持该约定的智能体读取（Claude Code / Cursor / Cline / Gemini CLI / Trae 等）。本目录由原 `.qoder/` 迁移而来。
+
+## 目录结构
+
+```
+.agent/
+├── AGENTS.md                          ← 本索引
+├── rules/                             ← 始终生效的规则
+│   ├── coding-rule.md                 ← 编码红线（依赖方向/import/错误处理/Entity/DTO/配置/注释/复用）
+│   └── test-rule.md                   ← 测试代码规范（归口/拆分/命名/自检）
+└── skills/                            ← 技能（SKILL.md 格式，按需加载）
+    ├── mas-plan/                      ← 生成分步骤实现计划
+    ├── mas-coding/                    ← 按计划落地为可编译代码（自动调用 mas-selfcheck 闭环）
+    └── mas-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约）
+```
+
+## 规则
+
+- `rules/coding-rule.md`：`trigger: always_on`——编写或修改任何 `.rs` 文件前必须遵守
+- `rules/test-rule.md`：`trigger: model_decision`——编写测试代码时必看
+
+## 技能
+
+- `/mas-plan`：依据 `docs/design/` 下的设计文档，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
+- `/mas-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 mas-selfcheck 自检
+- `/mas-selfcheck`：运行 `.agent/skills/mas-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检并订正
+
+## 关键约定
+
+- 依赖方向：`agent → shared`，`use crate::` 路径只能往下走（`rules/coding-rule.md` §1，红线）
+- 测试归口：`src/test/` 模块树，禁止业务源码散落测试（`rules/test-rule.md` §1，红线）
+- 架构全景：`ARCHITECTURE.md`
+- 行为契约：`spec/`（api / auth / database / migration）
+- 实现计划：`docs/plans/`

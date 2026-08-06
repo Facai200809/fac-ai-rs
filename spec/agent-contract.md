@@ -17,47 +17,52 @@ LoopEngine `run()` **MUST** 按以下状态机执行：
 
 ```
 INIT
+  │ load_checkpoint()（持久化模式：恢复 run 快照 + 消息窗口）
   │ session.append(user_msg)
-  │ store.save_msg(user_msg)              ← 持久化（可选）
   ▼
 REASON ◀─────────────────────────────────┐
-  │ sink.set_turn(turn)                   │
+  │ hooks.before_inference()（相位注入）   │
   │ provider.chat_stream(history, tools, sink) │
-  │ store.save_msg(assistant_msg, turn)   ← 持久化
+  │ hooks.after_inference()（相位注入）    │
   ▼                                       │
 CAP: 预算/状态同步                          │
-  │ store.update_status("running", ...)   │
   ▼                                       │
 终止判断                                    │
   ├─ EndTurn ────▶ Completed              │
   ├─ 预算耗尽 ──▶ BudgetExhausted         │
+  ├─ 挂起工具 ──▶ Suspended（waiting）     │
   ├─ 终止工具 ──▶ Completed               │
   │                                       │
   └─ ToolUse                              │
        ▼                                  │
   DISPATCH (只读并行 / 有状态串行)          │
-       │ store.save_tool_execution(...)   │
+       │ ToolGate 裁决（Block>Suspend>SetResult）│
        ▼                                  │
   FEEDBACK ───────────────────────────────┘
   session.append(tool_result_msg)
-  store.save_msg(tool_result_msg, turn)
+  ▼
+StepEnd checkpoint()（唯一写入口，单事务：
+  消息 + 工具审计 + run 快照 + 会话状态）
 ```
 
 ### 循环结果（LoopOutcome）
 
-循环结束 **MUST** 返回以下三种结果之一：
+循环结束 **MUST** 返回以下四种结果之一：
 
 | 结果 | 触发条件 | DB status 值 |
 |------|----------|-------------|
 | `Completed { text }` | `stop_reason == EndTurn` | `"completed"` |
-| `Completed { text }` | 终止工具（`finish` / `ask_user`）触发 | `"completed"` |
+| `Completed { text }` | 终止工具（`finish`）触发 | `"completed"` |
 | `Completed { text }` | `stop_reason` 非 `ToolUse` 非 `EndTurn`（如 `MaxTokens`） | `"completed"` |
 | `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限 | `"budget_exhausted"` |
+| `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
+
+> `ask_user` 从终止工具改为挂起工具后，不再触发 `Completed`（见 §3 挂起信号）。
 
 ### 最终状态落盘
 
-- 持久化模式下，`run()` 返回前 **MUST** 调用 `store.update_status(status, turns, cost)` 统一更新最终状态。
-- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`。
+- 持久化模式下，`run()` 返回前 **MUST** 将最终状态经 `checkpoint()` 写入 run 快照，并同步 `chat_conversations.status`。
+- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`。
 
 ---
 
@@ -127,9 +132,17 @@ LoopEngine 的 `dispatch_tools` **MUST** 按 `read_only()` 分两组执行：
 | `tool_use_id` | 对应 LLM 分配的调用 ID |
 | `content` | 返回给 LLM 的文本内容 |
 | `is_error` | `true` = 可恢复错误，loop 继续运行让 agent 自我修正；`false` = 成功 |
+| `suspended` | `false` = 正常结果；`true` = 挂起信号（**MUST NOT** 注入 tool_result 消息，run 进入 `Waiting`） |
 
 - 工具执行失败 **MUST** 返回 `ToolResult::error`（`is_error = true`），**MUST NOT** panic 或中断循环。
 - 未知工具名 **MUST** 返回 `ToolResult::error("未知工具：xxx")`。
+
+### 工具挂起信号
+
+- 需要外部决策的工具（`ask_user`）**MUST** 返回 `ToolResult::suspend(...)`（`suspended = true`），**禁止**用"返回文本 + 直接结束"模拟。
+- 挂起结果的 `content` 作为展示文本（如 `ask_user` 的提问），**MUST** 记录到 `Session.suspended_calls`，**MUST NOT** 作为 tool_result 注入上下文回传 LLM。
+- `finish` 仍为终止工具，**MUST NOT** 使用挂起信号。
+- 纯内存模式（`conversation_id = None`）**MAY** 将挂起降级为直接返回文本；持久化模式 **MUST NOT** 降级。
 
 ---
 
@@ -139,22 +152,30 @@ LoopEngine 的 `dispatch_tools` **MUST** 按 `read_only()` 分两组执行：
 
 | 拦截点 | 时机 | 返回值 | 能力 |
 |--------|------|--------|------|
-| `PreToolUse` | 工具执行前 | `HookDecision` | 拦截 / 修改参数 / 放行 |
+| `BeforeInference` | 推理请求构造后、`provider.chat_stream` 前 | `HookDecision` | 修改 system prompt / 工具清单 / 请求参数（`InferenceRequest`） |
+| `AfterInference` | LLM 响应到达后 | `()` | 检查响应、修改 tool_calls、请求终止 |
+| `PreToolUse` | 工具执行前 | `HookDecision` | 拦截 / 挂起 / 替换结果 / 修改参数 / 放行 |
 | `PostToolUse` | 工具执行后 | `()`（无返回） | 审计 / 日志 / 后处理 |
 
 ### PreToolUse 决策合并规则
 
-当多个 Hook 注册时，`HookEngine::pre_tool_use` **MUST** 按以下规则合并决策：
+当多个 Hook 注册时，`HookEngine::pre_tool_use` **MUST** 收集全部决策后按以下优先级合并：
 
 | 优先级 | 决策 | 行为 |
 |--------|------|------|
-| 最高 | `Deny` | 任一 Hook 返回 Deny → 拦截（取第一个 Deny 的 reason） |
-| 中 | `Modify` | 以最后一个 Modify 的 `new_args` 为准 |
+| 最高 | `Deny`（Block） | 拦截，**MUST NOT** 执行工具；取首个 Deny 的 reason |
+| ↑ | `Suspend` | 进入挂起流程（§1 `Suspended` / §3 挂起信号） |
+| | `SetResult` | 跳过执行，直接使用给定结果 |
+| ↓ | `Modify` | 以最后一个 Modify 的 `new_args` 为准 |
 | 最低 | `Allow` | 全部 Allow → 放行 |
+
+- 同优先级冲突 **MUST** 取首个决策并 `warn!` 日志（视为配置错误）。
 
 ### Hook 拦截行为
 
 - `Deny` 时 **MUST NOT** 执行工具，**MUST** 返回 `ToolResult::error("工具被拦截：{reason}")`，`denied_by_hook` 记录为 `"pre_tool_use"`。
+- `Suspend` 时 **MUST** 进入挂起流程（等同挂起信号，见 §3）。
+- `SetResult` 时 **MUST NOT** 执行工具本体，**MUST** 直接使用给定结果构造 `ToolResult`。
 - `Modify` 时 **MUST** 用 `new_args` 替换原始参数后正常执行。
 - `Allow` 时正常执行。
 
@@ -181,7 +202,13 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | 组件 | 持有者 | 职责 |
 |------|--------|------|
 | `Session` | 调用方（`&mut Session` 传入 `run()`） | 对话历史 + 预算追踪 + workspace 路径 |
-| `ConversationContext` | LoopEngine（`Option<ConversationContext>`） | DB 连接 + 缓存身份 + 全部持久化操作 |
+| `ConversationContext` | LoopEngine（`Option<ConversationContext>`） | DB 连接 + 缓存身份 + 全部持久化操作（唯一写入口 `checkpoint()`） |
+
+### Run 状态与挂起
+
+- `Session.run_status` **MUST** 取值 `Running` / `Waiting` / `Done`，由 LoopEngine 维护。
+- `Session.suspended_calls` 记录挂起中的工具调用（`tool_use_id` / `tool_name` / `args`），**MUST** 随 checkpoint 持久化到 `agent_run_snapshots.state`。
+- `run()` 开头（持久化模式）**MUST** 调用 `store.load_checkpoint()` 恢复 `Budget`（turns / cost_usd）、`run_status` 与消息窗口；`Waiting` 且存在未消费决策时，**MUST** 先消费决策并重放挂起调用，再进入 step loop（状态驱动恢复，无独立 ResumeInput 参数）。
 
 ### Budget 预算追踪
 
@@ -286,18 +313,26 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 ---
 
-## 7. 持久化策略
+## 7. 持久化策略（checkpoint 唯一写入口）
+
+### 写入口
+
+- 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
+- `CheckpointDelta` 包含：本轮新增消息、工具执行审计、run 状态投影（status / turn / cost_usd / state）。
+- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态；任一失败 **MUST** 整体回滚。
 
 ### 持久化时机（持久化模式）
 
 | 事件 | 持久化动作 | 失败行为 |
 |------|-----------|----------|
-| 用户输入 INIT | `save_msg(user_msg, turn=None)` | `?` 向上传播（中断） |
-| LLM 返回 assistant 消息 | `save_msg(assistant_msg, turn=Some(n))` | `?` 向上传播（中断） |
-| 工具执行结果 feedback | `save_msg(tool_result_msg, turn=Some(n))` | `?` 向上传播（中断） |
-| 每轮 CAP 状态同步 | `update_status("running", turns, cost)` | `?` 向上传播（中断） |
-| 工具执行审计 | `save_tool_execution(...)` | **仅 `warn!` 日志**（不中断 loop） |
-| 循环结束最终状态 | `update_status("completed"/"budget_exhausted", turns, cost)` | `?` 向上传播（中断） |
+| run 开始恢复 | `load_checkpoint()`（快照 + 消息窗口） | `?` 向上传播（中断） |
+| 每轮 StepEnd | `checkpoint(delta)`（单事务） | `?` 向上传播（中断，数据完整性优先） |
+| run 结束 | 最终状态并入最后一次 checkpoint | `?` 向上传播（中断） |
+
+### 挂起恢复持久化
+
+- 挂起调用列表随 checkpoint 写入 `agent_run_snapshots.state`（`{"suspended_calls": [...]}`）。
+- 恢复决策写入 `agent_resume_decisions`（`resume` / `cancel` + 模式 + 值）；恢复流程消费（软删）决策并重放挂起调用（见 §1）。
 
 ### 错误传播分层
 
@@ -370,13 +405,14 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | `memory_read` | memory | ✓ | | 按 `tenant_id` + `user_id` scope |
 | `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope |
 | `finish` | control | ✗ | ✓ | 终止循环 |
-| `ask_user` | control | ✗ | ✓ | 终止循环 |
+| `ask_user` | control | ✗ | ✗ | 挂起循环，等待用户决策（见"工具挂起信号"） |
 
 ### 终止工具行为
 
-- `finish` / `ask_user` 的 `is_terminal()` 返回 `true`。
-- LoopEngine 在 DISPATCH 后检测到终止工具调用 **MUST** 提取该工具的结果内容并退出循环，返回 `LoopOutcome::Completed`。
-- 终止检查 **MUST** 在 FEEDBACK（tool_result 注入上下文）之后执行。
+- `finish` 的 `is_terminal()` 返回 `true`；`ask_user` 不再是终止工具（`is_terminal() == false`，改为挂起语义）。
+- LoopEngine 在 DISPATCH 后检测到终止工具调用（`finish`）**MUST** 提取结果内容退出循环，返回 `LoopOutcome::Completed`。
+- 检测到挂起信号（`ToolResult.suspended == true` 或 Hook `Suspend` 决策）**MUST** 停止本轮并返回 `LoopOutcome::Suspended`，run 状态置为 `waiting`（见 §1）。
+- 终止 / 挂起检查 **MUST** 在 FEEDBACK（tool_result 注入上下文）之后执行。
 
 ### 注册保证
 
@@ -393,8 +429,9 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 mas agent <COMMAND>
 
 Commands:
-  run   启动 master loop 执行任务
-  demo  Provider 验证 demo（保留）
+  run     启动 master loop 执行任务
+  resume  恢复挂起的 run（提交决策）
+  demo    Provider 验证 demo（保留）
 ```
 
 ### run 子命令
@@ -407,9 +444,25 @@ Commands:
 
 ### 运行保证
 
-- `--conversation-id` 为 `Some` 时 **MUST** 走持久化模式：创建 DB 连接 → `ConversationContext::new` → `update_status("running")` → LoopEngine。
-- `--conversation-id` 为 `None` 时 **MUST** 走纯内存模式：不连 DB，`Session::new_in_memory` → LoopEngine。
-- `mas agent run` 的最终结果 **MUST** 输出到终端（`println!`，CLI 占位输出豁免）。
+- `--conversation-id` 为 `Some` 时 **MUST** 走持久化模式：创建 DB 连接 → `ConversationContext::new` → `load_checkpoint` 恢复 → LoopEngine。
+- `--conversation-id` 为 `None` 时 **MUST** 走纯内存模式：不连 DB，`Session::new_in_memory` → LoopEngine（挂起降级为直接返回文本）。
+- `mas agent run` 的最终结果 **MUST** 输出到终端（`println!`，CLI 占位输出豁免）；返回 `Suspended` 时 **MUST** 输出挂起清单并提示使用 `mas agent resume`。
+
+### resume 子命令
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `--conversation-id` | `i64` | 必填 | 挂起的 Conversation ID |
+| `--tool-use-id` | `String` | 必填 | 对应挂起的工具调用 |
+| `--action` | `resume` / `cancel` | `resume` | 恢复或取消 |
+| `--mode` | `replay` / `use_result` / `pass_to_tool` | `use_result` | 恢复模式 |
+| `--value` | `Option<String>` | `None` | `use_result` 时的决策结果内容 |
+
+### resume 运行保证
+
+- `mas agent resume` **MUST** 将决策写入 `agent_resume_decisions`，随后按持久化模式重新执行 run（checkpoint 恢复 → 消费决策 → replay 挂起调用 → 继续 step loop）。
+- 目标 conversation 非 `waiting` 状态（无挂起可恢复）时 **MUST** 报错退出。
+- 恢复模式 `pass_to_tool` 本期未实现时 **MUST** 明确报"未支持"，不得静默降级。
 
 ---
 

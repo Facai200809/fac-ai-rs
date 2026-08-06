@@ -94,3 +94,41 @@ grep -rn -E "use crate::shared::(config|schema|logger)::" src/shared/config/ src
 grep -rn "use crate::shared::db" src/shared/models/
 grep -rn "use crate::shared::models" src/shared/db/
 ```
+
+## 10. Agent 运行时边界（checkpoint / 挂起 / 拦截）
+
+> 依据 `docs/plans/04-agent-runtime-evolution/` 演进重构方案（移植 Tirea/Awaken 边界思想，参考但不依赖）。
+> 以下约束是 agent 运行时的架构红线，改动 `src/agent/` 时必须遵守。
+
+### 10.1 持久化写入口唯一（红线）
+
+- LoopEngine 对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint()` 唯一入口（一轮 turn 一个事务），**禁止**在循环体内散落 `save_msg` / `update_status` / `save_tool_execution` 直调。
+- `checkpoint()` 失败 **MUST** 整体回滚（消息 + 审计 + run 快照 + 会话状态同事务），**MUST NOT** 部分落盘。
+- 旧方法（`save_msg` 等）仅保留给网关工具 / 测试使用，不得出现在运行时主路径。
+- 新增表 Entity **MUST** 用 `entity_base_with_tenant!` 宏（见 §4）。
+
+### 10.2 挂起与恢复语义（红线）
+
+- 需要外部决策的工具（`ask_user`）**MUST** 返回 `ToolResult::suspend(...)` 进入挂起流程，**禁止**用"返回文本 + 直接结束"模拟。
+- 挂起的工具调用 **MUST** 记录到 `Session.suspended_calls` 并持久化到 `agent_run_snapshots.state`，run 状态置为 `waiting`。
+- 恢复决策 **MUST** 经 `agent_resume_decisions` 表提交，恢复流程 **MUST** 从持久化决策 + run 状态推导，**禁止**绕过决策表直接改写消息历史。
+- 纯内存模式（`conversation_id = None`）**MAY** 将挂起降级为直接返回文本，但持久化模式 **MUST NOT** 降级。
+
+### 10.3 Hook 决策优先级（红线）
+
+- `PreToolUse` 多 hook 决策 **MUST** 按以下优先级合并：`Deny(Block)` > `Suspend` > `SetResult` > `Modify` > `Allow`。
+- 同优先级冲突 **MUST** 取首个决策并 `warn!` 日志（视为配置错误）。
+- `Suspend` 决策 **MUST** 进入挂起流程（10.2），`SetResult` 决策 **MUST NOT** 执行工具本体。
+- Hook **MUST NOT** 直接修改 LoopEngine 状态，只能通过返回 `HookDecision` 间接影响（沿用 §原规则）。
+
+### 10.4 推理相位注入
+
+- LoopEngine 在 `provider.chat_stream` 前后 **MUST** 调用 `HookEngine` 的 `before_inference` / `after_inference` 注入点（新 Hook 方法带默认实现，向后兼容）。
+- `BeforeInference` 只允许通过返回 `HookDecision` / 修改 `InferenceRequest` 间接影响请求，**MUST NOT** 直接持有或改写 Session 历史。
+
+### 10.5 自检命令
+
+```bash
+# 运行时主路径不得散落写入口（应无输出，checkpoint 调用除外）
+grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/loop_engine.rs
+```

@@ -45,7 +45,7 @@
 
 | 模块 | 职责 | 允许依赖 |
 |------|------|----------|
-| `agent/` | Agent 核心运行时：master loop 状态机、Tool trait + Registry、LLM Provider 适配、Session 管理 | `shared` |
+| `agent/` | Agent 核心运行时：master loop 状态机、Tool trait + Registry、LLM Provider 适配、Session 管理、**事务性 checkpoint 持久化（唯一写入口）、run 挂起/恢复状态机（HITL）** | `shared` |
 | `gateway/` | HTTP 网关：axum 路由、JWT 中间件、Swagger、声明式路由框架、业务 handler 直连 DB | `shared` |
 | `worker/` | 后台任务（占位）：未来从队列消费任务、调用 agent 执行长任务、结果写 DB | `shared` |
 | `migration/` | 数据库迁移：基于 sea-orm-migration 的版本化建表/改表，由 cli 触发执行 | 无内部依赖（仅 sea-orm-migration 外部 crate） |
@@ -59,7 +59,7 @@
 | `logger/` | 日志初始化 | **叶子** |
 | `auth/` | 密码哈希工具（argon2），无 IO | **叶子** |
 | `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`agent`/`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
-| `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`） | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
+| `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`）+ **事务辅助（checkpoint 单事务提交）** | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
 | `redis/` | Redis 连接池管理（deadpool-redis） | 依赖 `config`（连接参数） |
 
 ---

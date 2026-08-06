@@ -60,6 +60,8 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260801_000002 | `m20260801_000002_add_user_email_phone.rs` | 增量：`sys_users` 添加 `email` / `phone` 字段 |
 | m20260801_000003 | `m20260801_000003_message_content_to_jsonb.rs` | 增量：`chat_messages.content` VARCHAR → JSONB |
 | m20260804_000001 | `m20260804_000001_agent_runtime_tables.rs` | 增量：agent 运行时表结构（conversation +5 字段、message +turn、agent_tool_executions 新建、memory 三层语义分层字段） |
+| m20260806_000001 | `m20260806_000001_run_snapshots.rs` | 增量：`agent_run_snapshots` 建表（事务性 checkpoint 落盘点）+ 索引 |
+| m20260806_000002 | `m20260806_000002_resume_decisions.rs` | 增量：`agent_resume_decisions` 建表（挂起恢复决策）+ 索引 |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -91,6 +93,23 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 - `mem_hot` +1 `conversation_id` 字段 + 1 条索引
 
 所有 `ALTER TABLE` 使用 `ADD COLUMN IF NOT EXISTS` 确保幂等。
+
+### 增量迁移（m20260806_000001 / 000002）
+
+演进重构方案（`docs/plans/04-agent-runtime-evolution/`）新增两张表，均为 `entity_base_with_tenant!` 范式（多租户 + 四固定字段）：
+
+- `agent_run_snapshots`：每 conversation 一份最新 run 快照（`status` / `turn` / `cost_usd` / `state` JSONB），是事务性 checkpoint 的落盘点。
+- `agent_resume_decisions`：挂起恢复决策（`tool_use_id` / `action` / `mode` / `value` JSONB），供 HITL 恢复流程消费。
+
+索引（命名 `idx_{table}_{col}`）：
+
+| 表 | 索引列 |
+|----|--------|
+| `agent_run_snapshots` | `conversation_id` |
+| `agent_resume_decisions` | `conversation_id` |
+| `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |
+
+> 与 `agent-contract.md` §7（checkpoint 唯一写入口）、`database-contract.md` §5（表清单）保持一致。
 
 ---
 

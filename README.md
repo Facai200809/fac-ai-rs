@@ -170,9 +170,9 @@ cargo test           # 运行全部测试（248 个单元测试）
 项目内置自动化自检脚本，覆盖依赖方向红线、错误处理规范、Entity 约定、测试归口、行为契约同步：
 
 ```bash
-bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh          # 增量检查
-bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh --all    # 全量检查
-bash .qoder/skills/mas-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
+bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh          # 增量检查
+bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh --all    # 全量检查
+bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
 ```
 
 ### 技术栈
