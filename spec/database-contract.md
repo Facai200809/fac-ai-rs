@@ -207,6 +207,18 @@
 
 非法字段名 **MUST** 返回错误（不静默忽略）。
 
+### 连接管理（全局单例池）
+
+- PostgreSQL 连接池 **MUST** 进程内按数据库 URL 全局缓存唯一实例（`connector::connect`），全部调用方共享——**MUST NOT** 每次调用新建独立池。
+- 池参数：`max_connections` 取配置；`min_connections = 2`（保持常驻连接）；`acquire_timeout = 10s`（池忙时快速失败）；`idle_timeout = 300s`。
+- 历史背景：旧实现每次调用新建池，多池并存 + 远程网络慢导致连接频繁失效重建，本地端口耗尽（`os error 49`）与超长等待（INSERT 阻塞 100s+）。
+
+### Redis 连接管理（全局单例池）
+
+- Redis 连接池 **MUST** 进程内按 URL 全局缓存唯一实例（`create_pool`），全部调用方共享。
+- 池参数：`max_size = 10`；`wait / create / recycle` 超时均 **MUST** 为 5s（避免远程 Redis 慢时无限挂起）。
+- `publisher::publish` 单次发布 **MUST** 有 5s 超时保护（`tokio::time::timeout`），超时返回 Err 由调用方 warn 不中断。
+
 ---
 
 ## 8. 分页保证

@@ -47,11 +47,17 @@ pub fn stream_channel(conversation_id: i64) -> String {
 /// publish(&pool, &channel, "{\"type\":\"text_delta\"}").await?;
 /// ```
 pub async fn publish(pool: &Pool, channel: &str, message: &str) -> anyhow::Result<()> {
-    let mut conn = pool.get().await?;
-    redis::cmd("PUBLISH")
-        .arg(channel)
-        .arg(message)
-        .query_async::<()>(&mut conn)
-        .await?;
-    Ok(())
+    let fut = async {
+        let mut conn = pool.get().await?;
+        redis::cmd("PUBLISH")
+            .arg(channel)
+            .arg(message)
+            .query_async::<()>(&mut conn)
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    // 超时保护：远程 Redis 网络慢/闪断时，等待上限 5s（默认 30s 会拖垮调用方）
+    tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+        .await
+        .map_err(|_| anyhow::anyhow!("Redis PUBLISH 超时（5s）"))?
 }
