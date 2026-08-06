@@ -132,3 +132,41 @@ grep -rn "use crate::shared::models" src/shared/db/
 # 运行时主路径不得散落写入口（应无输出，checkpoint 调用除外）
 grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/loop_engine.rs
 ```
+
+## 11. 决策存档（红线）
+
+> 决策存档机制见 `decisions/README.md`（ADR 编号模式）与 `.agents/skills/mas-decision/SKILL.md`（建档流程）。
+> 本约束适用于所有文档与代码改动前的决策阶段，改动项目前必须先确认决策已归档。
+
+### 11.1 触发条件（MUST）
+
+用户提出以下任一输入时，**MUST** 调用 `/mas-decision` 技能创建或更新 `decisions/` 下的 ADR 文档，并同步更新 `decisions/README.md` 总纲索引：
+
+- 新的架构方向 / 设计决策（如模块边界调整、分层变更）
+- 新机制引入（如新的引擎、新的上下文管理方式、新的运行时能力）
+- 既有约束 / 红线的变更（如编码规则、依赖方向、数据契约）
+- 契约级改动（新表、新接口、schema 变更、迁移策略调整）
+- 取代或废弃既有决策（新 ADR 标注 `Supersedes`，旧 ADR 状态改 `Superseded`）
+
+### 11.2 禁止项（MUST NOT）
+
+- **MUST NOT** 跳过存档直接进入实现：未建档的决策不得进入 `/mas-plan` 计划或编码阶段。
+- **MUST NOT** 只建/改 ADR 正文而不更新 `decisions/README.md` 索引。
+- **MUST NOT** 静默改写已 Accepted 的决策：任何变更必须在「修订记录」追加条目，方向性推翻按「取代」处理。
+- **MUST NOT** 在 ADR 中写实现细节（归 `docs/plans/`），或迁移 `docs/design/` 历史文档正文（保留原处，仅索引登记链接）。
+
+### 11.3 文档分工
+
+| 目录 | 记录内容 |
+|------|---------|
+| `decisions/` | 为什么这么做（决策、理由、后果，ADR 编号） |
+| `docs/design/` | 历史方案设计正文（只减不增，新决策一律进 decisions/） |
+| `docs/plans/` | 怎么实现（分步骤实现计划） |
+| `docs/research/` | 外部方案调研 |
+
+### 11.4 自检命令
+
+```bash
+# decisions/ 下所有 ADR 均应在索引中登记（应无输出）
+ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q "$(basename $f)" decisions/README.md || echo "未登记索引: $f"; done
+```
