@@ -465,9 +465,53 @@ else
   # ── 内容级判定（优先）：新增表名 / 迁移名必须已出现在对应 spec ──
   # 修复「spec 在更早提交已同步 → diff 基判定误报 WARN」问题：
   # 从变更源码提取契约标识符（表名 / 迁移名），逐个 grep spec 文件确认已收录。
+  # 确定性缺失（表名 / 迁移名未登记）自动修补进 spec 清单（ADR-003），修补失败才报 WARN。
+
+  # patch_spec_before <spec文件> <锚点正则> <待插入行>
+  # 在首个锚点匹配行之前插入一行（幂等：行已存在则跳过；锚点缺失返回失败）。
+  patch_spec_before() {
+    local spec_file="$1" anchor="$2" insert="$3"
+    [ -f "$spec_file" ] || return 1
+    grep -qF "$insert" "$spec_file" 2>/dev/null && return 0   # 幂等：已存在
+    grep -qE "$anchor" "$spec_file" 2>/dev/null || return 1   # 锚点缺失
+    awk -v ins="$insert" -v anc="$anchor" '
+      !done && $0 ~ anc { print ins; print ""; done=1 }
+      { print }
+    ' "$spec_file" > "$spec_file.tmp" && mv "$spec_file.tmp" "$spec_file"
+  }
+
+  # auto_patch_contract <spec文件> <来源rs文件> <标识符> <类型: root|tenant|migration>
+  # 返回 0=已自动修补  1=无法自动修补（保持 WARN）
+  auto_patch_contract() {
+    local spec_file="$1" src_file="$2" id="$3" kind="$4"
+    local mod anchor insert type_label version
+    case "$kind" in
+      root|tenant)
+        mod="$(basename "$src_file" .rs)"
+        type_label="根实体"; [ "$kind" = "tenant" ] && type_label="多租户"
+        case "$mod" in
+          system) anchor="^### chat 模块" ;;
+          chat)   anchor="^### agent 模块" ;;
+          agent)  anchor="^### memory 模块" ;;
+          memory) anchor="^## 6\\. 索引约定" ;;
+          *) return 1 ;;   # 未知模块小节，不自动修补
+        esac
+        insert="| \`${id}\` | ${type_label} | 业务字段待补充（自动修补） |"
+        ;;
+      migration)
+        version=$(printf '%s' "$id" | sed -E 's/^([a-z0-9]+_[0-9]+)_.*/\1/')
+        [ -z "$version" ] && return 1
+        anchor="^### 初始迁移"
+        insert="| ${version} | \`${id}.rs\` | 增量：待补充契约描述（自动修补） |"
+        ;;
+      *) return 1 ;;
+    esac
+    patch_spec_before "$spec_file" "$anchor" "$insert"
+  }
+
   check_contract_content() {
     local desc="$1" spec_file="$2" prefix="$3"
-    local files ids=""
+    local files pairs=""
     files=$(get_files_under "$prefix")
     [ -z "$files" ] && return
     _contract_touched=1
@@ -476,28 +520,44 @@ else
       grep -q 'selfcheck:ignore-contract' "$f" 2>/dev/null && continue
       case "$f" in
         "$SRC/shared/models/"*)
-          ids="${ids}$(grep -oE 'entity_base(_with_tenant)?!\s*\("[a-z0-9_]+"' "$f" 2>/dev/null | sed -E 's/.*"([a-z0-9_]+)"/\1/')
+          while IFS= read -r m; do
+            [ -z "$m" ] && continue
+            pairs="${pairs}${f}|${m}
 "
+          done <<< "$(grep -oE 'entity_base!\s*\(\"[a-z0-9_]+\"' "$f" 2>/dev/null | sed -E 's/.*\"([a-z0-9_]+)\"/\1|root/'; grep -oE 'entity_base_with_tenant!\s*\(\"[a-z0-9_]+\"' "$f" 2>/dev/null | sed -E 's/.*\"([a-z0-9_]+)\"/\1|tenant/')"
           ;;
         "$SRC/migration/"*)
           [ "$(basename "$f")" = "mod.rs" ] && continue
-          ids="${ids}$(basename "$f" .rs)
+          pairs="${pairs}${f}|$(basename "$f" .rs)|migration
 "
           ;;
       esac
     done <<< "$files"
-    ids=$(printf '%s' "$ids" | sort -u | grep -v '^$' || true)
-    [ -z "$ids" ] && return
-    local missing=""
-    while IFS= read -r id; do
-      [ -z "$id" ] && continue
-      grep -qF "$id" "$spec_file" 2>/dev/null || missing="${missing}${id} "
-    done <<< "$ids"
+    [ -z "$pairs" ] && return
+    local missing="" patched=0
+    while IFS= read -r pair; do
+      [ -z "$pair" ] && continue
+      local src_file="${pair%%|*}"
+      local rest="${pair#*|}"
+      local id="${rest%%|*}"
+      local kind="${rest##*|}"
+      grep -qF "$id" "$spec_file" 2>/dev/null && continue   # 已收录
+      if auto_patch_contract "$spec_file" "$src_file" "$id" "$kind"; then
+        patched=$((patched+1))
+      else
+        missing="${missing}${id} "
+      fi
+    done <<< "$pairs"
     if [ -z "$missing" ]; then
-      pass "$desc — 契约已同步"
+      if [ "$patched" -gt 0 ]; then
+        pass "$desc — 契约已同步（自动修补 ${patched} 项）"
+        detail "已登记新增标识符至 $(basename "$spec_file")，占位描述请人工补充（或调用 /mas-contract）"
+      else
+        pass "$desc — 契约已同步"
+      fi
     else
-      warn "$desc — spec 未包含新增标识符：${missing}"
-      detail "请检查 $spec_file 是否需要同步"
+      warn "$desc — spec 未包含新增标识符且无法自动修补：${missing}"
+      detail "请调用 /mas-contract 技能更新 $(basename "$spec_file")"
     fi
   }
 
@@ -527,7 +587,7 @@ else
       pass "$desc — 契约已同步"
     else
       warn "$desc — 源码有变更，spec 可能未同步"
-      detail "请检查 spec/$spec_name 是否需要更新"
+      detail "行为变化需语义判断，请调用 /mas-contract 技能更新 spec/$spec_name"
     fi
   }
 

@@ -1,6 +1,6 @@
 ---
 name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查（确定性缺失自动修补）、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
 ---
 
 # MAS 代码自检
@@ -80,7 +80,7 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 | §4 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
 | §测试代码 | `src/test/` 外的业务源码散落测试函数（`#[test]`/`#[tokio::test]`/`#[xxx::test]` 等） | 增量 | FAIL |
 | §测试覆盖度 | 含可测逻辑（`pub fn`）的业务模块缺少测试覆盖（无内联测试也无外部测试引用） | 增量 | WARN |
-| §行为契约同步 | 涉及行为契约的源码（models/db/schema/handler/middleware/auth/migration）有变更但对应 `spec/*.md` 未同步 | 增量 | WARN |
+| §行为契约同步 | 涉及行为契约的源码（models/db/schema/handler/middleware/auth/migration）有变更但对应 spec/*.md 未同步；确定性缺失（新增表名/迁移名未登记）自动修补进 spec 清单 | 增量 | WARN / 自动修补 |
 | §3 编译 | `cargo check`；可选 clippy | 全量 | FAIL |
 
 > 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。
@@ -111,14 +111,16 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 
 **§测试覆盖度 WARN（缺少测试覆盖）**：该文件含 `pub fn` 可测逻辑，但既无内联 `#[cfg(test)] mod tests`，也无 `src/test/` 下测试文件引用。建议按功能点在 `src/test/unit/` 新增测试文件。纯转发 / 占位 / 需活体资源的集成逻辑可通过注释标记忽略（见下方）。
 
-**§行为契约同步 WARN（spec 未同步）**：本次变更涉及行为契约相关的源码，但对应的 `spec/*.md` 未同步更新。处理方式：
+**§行为契约同步 WARN / 自动修补（spec 未同步）**：
+- **自动修补**：脚本对确定性缺失（新增表名 / 迁移名未登记到 spec 清单）自动补入对应 spec（幂等追加，修补行标注「（自动修补）」），输出 PASS 并提示人工补充占位描述。
+- **WARN 场景**：行为变化需语义判断（字段 / 端点 / 认证逻辑等描述性变更），脚本无法自动修补，处理方式：
 1. 查看本次 git diff，识别哪些行为发生了变化（新增字段、新增端点、修改认证逻辑等）
 2. 对照下表定位需要更新的 spec 文件：
    - `shared/models/`、`shared/db/` → `spec/database-contract.md`（表结构、查询层契约）
    - `shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs` → `spec/api-contract.md`（DTO、端点、错误码）
    - `gateway/middleware/`、`shared/auth/` → `spec/auth-contract.md`（认证流程、密码安全）
    - `src/migration/` → `spec/migration-contract.md`（迁移清单、新增迁移流程）
-3. 阅读对应 spec 文件，补充或更新受影响的行为描述
+3. 按 `/mas-contract` 方法论处理：最新决策（ADR 已 Accepted / 用户明确指示）→ 直接更新；临时想法 / 不确定 → 询问用户后更新
 4. 更新 spec 后重新运行自检，确认 WARN 消除（spec 文件变更后脚本自动识别为已同步）
 
 ## 文件级忽略标记

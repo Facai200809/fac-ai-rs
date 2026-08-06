@@ -170,3 +170,35 @@ grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/l
 # decisions/ 下所有 ADR 均应在索引中登记（应无输出）
 ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q "$(basename $f)" decisions/README.md || echo "未登记索引: $f"; done
 ```
+
+## 12. 行为契约同步（红线）
+
+> 行为契约见 `spec/`（agent / database / api / auth / migration），更新方法论见 `.agents/skills/mas-contract/SKILL.md`，决策依据见 `decisions/003-behavior-contract-governance.md`。
+
+### 12.1 检查义务（MUST）
+
+每次代码变更或决策变更完成后，**MUST** 检查是否涉及行为契约更新——「检查」是强制动作，「是否更新」按 §12.2 判定（不强制必须更新）。
+
+触发检查的场景：
+
+- 代码变更涉及 `shared/models/`、`shared/db/`、`shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs`、`gateway/middleware/`、`shared/auth/`、`src/migration/` 任一目录
+- 决策变更（`decisions/` ADR 建档 / 修订）涉及上述源码域的行为时
+
+### 12.2 更新判定
+
+- 检查结果 = 无行为变化 → 不需要更新，检查通过即可
+- 检查结果 = 有行为变化且有明确依据（最新 ADR 决策、用户明确指示）→ **直接更新**对应 spec
+- 检查结果 = 不确定（临时想法但违背既有契约 / 信息不足）→ **MUST** 询问用户，按用户要求更新
+- 更新动作经 `/mas-contract` 技能执行（含冲突检查与验证闭环）
+
+### 12.3 自动修补
+
+- 运行 `mas-selfcheck` 时，确定性缺失（新增表名 / 迁移名未登记到 spec 清单）由脚本自动修补进对应 spec（幂等追加，修补行显式标注）
+- 非确定性缺失（行为描述变化，需语义判断）保持 WARN，提示调用 `/mas-contract` 处理
+
+### 12.4 自检命令
+
+```bash
+# §行为契约同步 由 selfcheck.sh 自动检测（含自动修补），无需手工命令
+bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast
+```
