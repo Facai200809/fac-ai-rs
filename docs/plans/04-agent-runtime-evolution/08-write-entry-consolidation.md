@@ -55,7 +55,7 @@ grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/l
 cargo test -p mas
 
 # 3. 自检脚本（依赖红线 + 编译 + 测试 + 契约）
-bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh
+bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 
 # 4. 端到端闭环（持久化模式）
 cargo run -- mas agent run --conversation-id 1 "任务A"        # 正常完成

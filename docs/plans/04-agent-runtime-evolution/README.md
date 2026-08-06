@@ -2,7 +2,7 @@
 
 > 依据 [tirea-vs-mas-master-loop-对比与重构分析](../../research/tirea-vs-mas-master-loop-对比与重构分析.md) 的**方案 C：移植思想（参考但不依赖）**。
 > 约束来源（本计划的前置依据，实现前必须先读）：
-> - `.agent/rules/coding-rule.md` §10（Agent 运行时边界红线）
+> - `.agents/rules/coding-rule.md` §10（Agent 运行时边界红线）
 > - [ARCHITECTURE.md](../../ARCHITECTURE.md)（模块边界与依赖方向）
 > - `spec/agent-contract.md` / `spec/database-contract.md` / `spec/migration-contract.md`（行为契约，已随本方案同步更新）
 
