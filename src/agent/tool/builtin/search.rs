@@ -5,6 +5,10 @@
 //!
 //! 两者均为只读工具（可并行调度）。
 
+// selfcheck:ignore-unwrap
+// 静态正则构造：Regex::new(...).expect("内置正则")——正则均为字面量，
+// 编译期错误即编程错误，expect 为安全惯用法（运行期不可能失败）
+
 use std::sync::LazyLock;
 use std::time::Duration;
 

@@ -40,3 +40,6 @@ pub mod builtin_tools;
 pub mod stream_event;
 pub mod redis_publisher;
 pub mod user_role;
+pub mod db_reader;
+pub mod jwt_auth;
+pub mod role_auth;

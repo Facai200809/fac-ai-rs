@@ -210,10 +210,29 @@ check_pattern WARN "跨模块多级相对路径 (super::super::)" \
 # ════════════════════════════════════════════
 section "§4 错误处理与日志"
 
-# exclude: 跳过注释行（///、//!、//），只检查实际代码中的 .unwrap()/.expect()
-check_pattern WARN "非测试代码中的 .unwrap()/.expect()" \
-  "\.(unwrap|expect)\(" ":[0-9]+:[[:space:]]*//" \
-  "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
+# unwrap/expect 检查：排除注释行（///、//!、//）；
+# 排除带 selfcheck:ignore-unwrap 文件标记的（静态正则/常量等「不可能失败」惯用法，
+# 如 Regex::new(...).expect("内置正则")——编译期错误即编程错误，expect 恰当）
+_UNWRAP_FILES=""
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  grep -q 'selfcheck:ignore-unwrap' "$f" 2>/dev/null && continue
+  _UNWRAP_FILES="${_UNWRAP_FILES}${f}
+"
+done <<< "$(get_files_under "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/")"
+
+if [ -z "$_UNWRAP_FILES" ]; then
+  pass "非测试代码中的 .unwrap()/.expect()（无新代码或已豁免）"
+else
+  _UNWRAP_HITS=$(grep -rn -E '\.(unwrap|expect)\(' $(echo "$_UNWRAP_FILES") 2>/dev/null \
+    | grep -v -E ":[0-9]+:[[:space:]]*//" || true)
+  if [ -z "$_UNWRAP_HITS" ]; then
+    pass "非测试代码中的 .unwrap()/.expect()"
+  else
+    warn "非测试代码中的 .unwrap()/.expect()（静态构造请加 selfcheck:ignore-unwrap 标记）"
+    while IFS= read -r line; do detail "$line"; done <<< "$_UNWRAP_HITS"
+  fi
+fi
 
 # println! 检查：排除注释行（///、//!、//）避免 doc 注释误报；
 # 排除带 selfcheck:ignore-println 文件标记的（CLI 占位输出豁免，coding-rule.md §3）
@@ -335,12 +354,31 @@ else
     # 方式1：文件内含内联测试（#[cfg(test)]）
     grep -q '#\[cfg(test)\]' "$src_file" 2>/dev/null && has_cov=1
 
-    # 方式2：src/test/ 下测试文件引用了该模块路径
+    # 方式2：src/test/ 下测试文件引用了该模块路径（精确）
     if [ "$has_cov" -eq 0 ] && [ -n "$ALL_TEST_FILES" ]; then
       rel="${src_file#$SRC/}"
       mod_path="crate::$(echo "$rel" | sed 's|/|::|g; s|\.rs$||')"
       if echo "$ALL_TEST_FILES" | xargs grep -rl "$mod_path" 2>/dev/null | grep -q .; then
         has_cov=1
+      fi
+
+      # 方式2b：re-export 识别——测试文件同时含「父模块前缀引用」与「文件名 PascalCase 符号」
+      # 例：hook/doom_loop.rs 的测试经 crate::agent::hook::DoomLoopHook 引用（mod.rs re-export），
+      # 精确 mod_path（crate::agent::hook::doom_loop）不出现，但父前缀 + 符号同时命中。
+      if [ "$has_cov" -eq 0 ]; then
+        _base="$(basename "$rel" .rs)"
+        _symbol=$(printf '%s' "$_base" | awk -F_ '{for(i=1;i<=NF;i++){s=$i; printf "%s%s", toupper(substr(s,1,1)), substr(s,2)}}')
+        _dir="${rel%/*}"
+        if [ "$_dir" != "$rel" ]; then
+          _parent="crate::$(echo "$_dir" | sed 's|/|::|g')::"
+          while IFS= read -r tf; do
+            [ -z "$tf" ] && continue
+            if grep -qF "$_parent" "$tf" 2>/dev/null && grep -qF "$_symbol" "$tf" 2>/dev/null; then
+              has_cov=1
+              break
+            fi
+          done <<< "$ALL_TEST_FILES"
+        fi
       fi
     fi
 

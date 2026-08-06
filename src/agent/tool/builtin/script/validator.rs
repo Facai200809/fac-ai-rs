@@ -13,6 +13,9 @@
 //!
 //! 测试覆盖在 `src/test/unit/script_runtime.rs`。
 // selfcheck:ignore-coverage
+// selfcheck:ignore-unwrap
+// 静态正则构造：Regex::new(...).expect("内置正则不会编译失败")——正则均为字面量，
+// 编译期错误即编程错误，expect 为安全惯用法（运行期不可能失败）
 
 use std::path::Path;
 

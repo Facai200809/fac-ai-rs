@@ -21,6 +21,10 @@
 //! - **后期切换成本低**：引入 RBAC 时，只需把此中间件替换为基于 `role_permission` 表的
 //!   细粒度鉴权，handler 层零改动
 
+// selfcheck:ignore-contract
+// 本次变更仅为抽纯函数 role_allows_path（行为不变，规则已在 auth-contract 描述），
+// 若未来修改路径白名单/角色规则，需先移除本标记并同步 auth-contract.md
+
 use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -55,19 +59,30 @@ pub async fn role_auth(req: Request<axum::body::Body>, next: Next) -> Result<Res
         return Ok(next.run(req).await);
     };
 
-    // 超级管理员专属路径检查
-    if SUPER_ADMIN_PATHS.iter().any(|p| path.starts_with(p))
-        && role != UserRole::SuperAdmin
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    // 管理员路径检查
-    if ADMIN_PATHS.iter().any(|p| path.starts_with(p))
-        && !matches!(role, UserRole::SuperAdmin | UserRole::TenantAdmin)
-    {
+    if !role_allows_path(&role, &path) {
         return Err(StatusCode::FORBIDDEN);
     }
 
     Ok(next.run(req).await)
+}
+
+/// 路径鉴权判定：当前角色是否允许访问该路径（`false` = 403 Forbidden）。
+///
+/// 抽为纯函数便于单测（中间件本体只做 Request/Response 适配，`pub(crate)` 暴露给
+/// `src/test/unit/role_auth.rs`）。规则对应 `agent-contract.md` / 模块顶部设计说明：
+/// - `/tenant`（超级管理员专属）→ 仅 `SuperAdmin`
+/// - `/user` `/group` `/access-log` `/agent-log`（管理员路径）→ `SuperAdmin` / `TenantAdmin`
+/// - 其余路径默认放行
+pub(crate) fn role_allows_path(role: &UserRole, path: &str) -> bool {
+    // 超级管理员专属路径检查
+    if SUPER_ADMIN_PATHS.iter().any(|p| path.starts_with(p)) {
+        return role == &UserRole::SuperAdmin;
+    }
+
+    // 管理员路径检查
+    if ADMIN_PATHS.iter().any(|p| path.starts_with(p)) {
+        return matches!(role, UserRole::SuperAdmin | UserRole::TenantAdmin);
+    }
+
+    true
 }

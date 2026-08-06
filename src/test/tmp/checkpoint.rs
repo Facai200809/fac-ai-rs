@@ -8,7 +8,7 @@
 //!
 //! 对应契约：`agent-contract.md` §7（checkpoint 唯一写入口）、`database-contract.md` §5。
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::shared::config::loader::AppConfig;

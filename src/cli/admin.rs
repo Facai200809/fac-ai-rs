@@ -8,6 +8,9 @@
 //! 执行流程：交互式收集用户信息 → argon2 哈希密码 → 写入 `sys_users` 表。
 //! 超级管理员固定挂到 tenant_id = 1 的默认租户，status = "active"。
 
+// selfcheck:ignore-coverage
+// 交互式 CLI + 活体数据库写入，无可测纯逻辑（stdin / DB 依赖）
+
 use std::io::{self, Write};
 
 use clap::Subcommand;

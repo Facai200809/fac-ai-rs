@@ -16,6 +16,12 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+// selfcheck:ignore-coverage
+// 声明式 CRUD View 生成器：泛型 + axum/utoipa/sea-orm 框架胶水，依赖活体 DB 与
+// 请求构造（Endpoint 集成层），无可测纯逻辑（其行为由 handler 集成测试间接覆盖）
+// selfcheck:ignore-contract
+// 本次变更仅为豁免注释，View 生成器 API 结构未变（api-contract 已覆盖既有端点）
+
 use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter};
 use serde::de::DeserializeOwned;

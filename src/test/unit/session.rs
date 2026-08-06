@@ -652,7 +652,7 @@ fn restore_from_snapshot无system时仍保留快照消息() {
 
 #[test]
 fn restore_from_snapshot_waiting时恢复run_status与挂起清单() {
-    use crate::agent::session::{RunStatus, SuspendedCall};
+    use crate::agent::session::RunStatus;
 
     let mut session = Session::new_in_memory(test_config(), 1, 1);
     let restore = CheckpointRestore {

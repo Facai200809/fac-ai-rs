@@ -9,6 +9,9 @@
 //! 迁移历史记录在 `_seaql_migrations` 表，重复执行不会重复应用。
 //! 配置由入口加载后传入，不再自行读文件（coding-rule §6）。
 
+// selfcheck:ignore-coverage
+// CLI 迁移命令：依赖活体数据库执行迁移，无可测纯逻辑
+
 use sea_orm_migration::MigratorTrait;
 
 use crate::migration::Migrator;
