@@ -162,7 +162,7 @@ src/
 ```bash
 cargo build          # 编译
 cargo check --tests  # 含测试的编译检查
-cargo test           # 运行全部测试（248 个单元测试）
+cargo test           # 运行全部测试（261 个单元测试；集成冒烟用例默认 #[ignore]，需活体数据库）
 ```
 
 ### 代码自检

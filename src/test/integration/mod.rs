@@ -1,0 +1,9 @@
+//! 集成测试（真库冒烟）：依赖活体 PostgreSQL（已执行迁移），默认 `#[ignore]` 手动运行。
+//!
+//! 运行方式：
+//! ```bash
+//! cargo test --lib -- integration:: --ignored --nocapture
+//! ```
+
+#[cfg(test)]
+pub mod checkpoint_smoke;

@@ -12,7 +12,8 @@
 //! - 不同操作对身份的依赖不同：save_msg 只需 tenant_id，save_memory 还需 user_id
 
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter,
+    QueryOrder, Set,
 };
 
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
@@ -267,7 +268,7 @@ impl ConversationContext {
                 turn: Set(*turn),
                 ..Default::default()
             };
-            message::Entity::insert(active).exec(&tx).await?;
+            message::ActiveModel::insert(active, &tx).await?;
         }
 
         // 2. 工具审计落盘（同事务）
@@ -285,7 +286,7 @@ impl ConversationContext {
                 duration_ms: Set(Some(exec.duration_ms)),
                 ..Default::default()
             };
-            tool_execution::Entity::insert(active).exec(&tx).await?;
+            tool_execution::ActiveModel::insert(active, &tx).await?;
         }
 
         // 3. run 快照 upsert（先查后更/插；每 conversation 仅一行最新快照）
@@ -300,7 +301,7 @@ impl ConversationContext {
             active.turn = Set(delta.turn);
             active.cost_usd = Set(delta.cost_usd);
             active.state = Set(delta.state.clone());
-            run_snapshot::Entity::update(active).exec(&tx).await?;
+            run_snapshot::ActiveModel::update(active, &tx).await?;
         } else {
             let active = run_snapshot::ActiveModel {
                 tenant_id: Set(self.tenant_id),
@@ -311,7 +312,7 @@ impl ConversationContext {
                 state: Set(delta.state.clone()),
                 ..Default::default()
             };
-            run_snapshot::Entity::insert(active).exec(&tx).await?;
+            run_snapshot::ActiveModel::insert(active, &tx).await?;
         }
 
         // 4. 会话状态同步
@@ -430,7 +431,7 @@ impl ConversationContext {
                 active.action = Set(d.action.to_db_str().to_string());
                 active.mode = Set(d.mode.to_db_str().to_string());
                 active.value = Set(d.value.clone());
-                resume_decision::Entity::update(active).exec(&self.db).await?;
+                resume_decision::ActiveModel::update(active, &self.db).await?;
             } else {
                 let active = resume_decision::ActiveModel {
                     tenant_id: Set(self.tenant_id),
@@ -441,7 +442,7 @@ impl ConversationContext {
                     value: Set(d.value.clone()),
                     ..Default::default()
                 };
-                resume_decision::Entity::insert(active).exec(&self.db).await?;
+                resume_decision::ActiveModel::insert(active, &self.db).await?;
             }
         }
         Ok(())
