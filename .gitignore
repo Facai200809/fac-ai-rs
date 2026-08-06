@@ -4,3 +4,4 @@ src/shared/config/config.toml
 logs
 workspace
 .DS_Store
+.qoder
