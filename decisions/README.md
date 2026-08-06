@@ -19,6 +19,7 @@
 | 001 | [决策存档机制](./001-decision-archive.md) | Accepted | 2026-08-06 | 以 decisions/ ADR 目录统一归档项目关键决策，经 mas-decision 技能强制更新 |
 | 002 | [上下文管理挂点设计](./002-context-management-hooks.md) | Accepted | 2026-08-06 | 上下文三组件挂 Hook 相位，取代一次性组装与散落写入口 |
 | 003 | [行为契约治理机制](./003-behavior-contract-governance.md) | Accepted | 2026-08-06 | 契约变更必检查：mas-contract 方法论 + selfcheck 自动修补 |
+| 004 | [web-panel 前端自动化管线独立化](./004-web-panel-frontend-pipeline.md) | Accepted | 2026-08-06 | web-panel 延后接入验证门，开发启动时建独立 TS 管线 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
