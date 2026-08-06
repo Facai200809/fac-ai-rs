@@ -598,6 +598,7 @@ else
   check_contract_sync "$SRC/gateway/error.rs" "api-contract.md"      "错误码（error）"
   check_contract_sync "$SRC/gateway/middleware/" "auth-contract.md"  "认证中间件（middleware）"
   check_contract_sync "$SRC/shared/auth/"    "auth-contract.md"     "密码/认证逻辑（auth）"
+  check_contract_sync "$SRC/agent/"         "agent-contract.md"    "agent 运行时（agent）"
 
   [ "$_contract_touched" -eq 0 ] && pass "行为契约同步检查（无契约相关变更）"
 fi

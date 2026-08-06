@@ -181,7 +181,7 @@ ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q
 
 触发检查的场景：
 
-- 代码变更涉及 `shared/models/`、`shared/db/`、`shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs`、`gateway/middleware/`、`shared/auth/`、`src/migration/` 任一目录
+- 代码变更涉及 `shared/models/`、`shared/db/`、`shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs`、`gateway/middleware/`、`shared/auth/`、`src/agent/`、`src/migration/` 任一目录
 - 决策变更（`decisions/` ADR 建档 / 修订）涉及上述源码域的行为时
 
 ### 12.2 更新判定
