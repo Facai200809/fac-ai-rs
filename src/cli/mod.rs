@@ -6,6 +6,8 @@ mod admin;
 mod agent;
 mod gateway;
 mod migration;
+/// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
+pub(crate) mod repl;
 mod test;
 mod worker;
 

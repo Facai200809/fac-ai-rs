@@ -10,6 +10,8 @@
 
 use std::path::Path;
 
+use sea_orm::DatabaseConnection;
+
 use crate::agent::tool::ToolRegistry;
 
 use std::sync::Arc;
@@ -36,39 +38,66 @@ pub mod control;
 ///
 /// 在 agent 启动时调用一次，后续 MCP/A2A 工具在此之后追加注册。
 ///
+/// `db` 为记忆工具的数据库连接：
+/// - `Some`（持久化模式）→ memory_read / memory_write 读写 mem_hot 表
+/// - `None`（纯内存模式）→ 降级为空读/跳过（不连 DB）
+///
+/// `search_api_key` 为搜索服务 API key：
+/// - `Some` → 注册 web_search 工具
+/// - `None` → 不注册 web_search（避免模型调用未配置工具报错）
+///
 /// # 注册清单
-/// | 工具 | 模块 | read_only | terminal |
-/// |------|------|:-:|:-:|
-/// | `run_script` | script | ✗ | |
-/// | `read_data` | data | ✓ | |
-/// | `write_data` | data | ✗ | |
-/// | `http_request` | http | ✗ | |
-/// | `web_search` | search | ✓ | |
-/// | `web_fetch` | search | ✓ | |
-/// | `memory_read` | memory | ✓ | |
-/// | `memory_write` | memory | ✗ | |
-/// | `finish` | control | ✗ | ✓ |
-/// | `ask_user` | control | ✗ | ✓ |
-pub fn register_builtin_tools(registry: &mut ToolRegistry, deno_path: &Path) {
+/// | 工具 | 模块 | read_only | terminal | 条件 |
+/// |------|------|:-:|:-:|------|
+/// | `run_script` | script | ✗ | | |
+/// | `read_data` | data | ✓ | | |
+/// | `write_data` | data | ✗ | | |
+/// | `ls_dir` | data | ✓ | | |
+/// | `http_request` | http | ✗ | | |
+/// | `web_search` | search | ✓ | | 需配置 search-api-key |
+/// | `web_fetch` | search | ✓ | | |
+/// | `memory_read` | memory | ✓ | | |
+/// | `memory_write` | memory | ✗ | | |
+/// | `finish` | control | ✗ | ✓ | |
+/// | `ask_user` | control | ✗ | ✓ | |
+pub fn register_builtin_tools(
+    registry: &mut ToolRegistry,
+    deno_path: &Path,
+    db: Option<DatabaseConnection>,
+    search_api_key: Option<&str>,
+) {
     // 脚本运行时（步骤 7）
     registry.register(Arc::new(script::ScriptTool::new(
         deno_path.to_path_buf(),
     )));
 
-    // 数据读写
+    // 数据读写 + 目录树
     registry.register(Arc::new(data::ReadDataTool));
     registry.register(Arc::new(data::WriteDataTool));
+    registry.register(Arc::new(data::LsDirTool));
 
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
 
-    // 检索
-    registry.register(Arc::new(search::WebSearchTool::new()));
+    // 检索：web_search 仅在配置了搜索 API key 时加载
+    if let Some(key) = search_api_key {
+        registry.register(Arc::new(search::WebSearchTool::with_api_key(
+            key.to_string(),
+        )));
+    }
     registry.register(Arc::new(search::WebFetchTool::new()));
 
-    // 记忆（纯内存模式，步骤 9 集成时注入 DB 连接）
-    registry.register(Arc::new(memory::MemoryReadTool::new()));
-    registry.register(Arc::new(memory::MemoryWriteTool::new()));
+    // 记忆（有 DB 连接时读写 mem_hot 表；纯内存模式降级为空读/跳过）
+    match db {
+        Some(db) => {
+            registry.register(Arc::new(memory::MemoryReadTool::with_db(db.clone())));
+            registry.register(Arc::new(memory::MemoryWriteTool::with_db(db)));
+        }
+        None => {
+            registry.register(Arc::new(memory::MemoryReadTool::new()));
+            registry.register(Arc::new(memory::MemoryWriteTool::new()));
+        }
+    }
 
     // 控制
     registry.register(Arc::new(control::FinishTool));

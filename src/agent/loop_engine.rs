@@ -119,6 +119,24 @@ impl LoopEngine {
         }
     }
 
+    /// 工具注册表清单：(名称, 是否只读, 是否终止) 按名称排序
+    ///
+    /// 诊断 / 展示用（如 REPL 的 `tools` 命令），不参与执行调度。
+    pub fn tool_entries(&self) -> Vec<(String, bool, bool)> {
+        let mut entries: Vec<(String, bool, bool)> = self
+            .registry
+            .names()
+            .into_iter()
+            .filter_map(|n| {
+                self.registry
+                    .get(n)
+                    .map(|t| (n.to_string(), t.read_only(), t.is_terminal()))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
     /// 运行完整循环
     ///
     /// 从用户输入开始，reason → tool → feedback 循环，
@@ -419,6 +437,21 @@ impl LoopEngine {
                 .map_err(anyhow::Error::msg)?;
 
             let assistant_msg = response.to_message().with_turn(turn as i32);
+
+            // ── 空响应防御 ──
+            // 模型返回 ToolUse 但无工具调用（capture 异常 / 模型异常），或文本与工具
+            // 调用均为空时，不产生消息（避免空消息污染上下文与落盘），直接终止本轮。
+            // 否则模型会反复“空转”并无限循环（历史 BUG：数据库大量空 [] 消息）。
+            if response.tool_calls.is_empty()
+                && response.text.as_deref().unwrap_or("").is_empty()
+            {
+                tracing::warn!(
+                    stop_reason = ?response.stop_reason,
+                    "模型返回空响应（无文本无工具调用），提前终止本轮"
+                );
+                session.consume_turn(response.cost_usd);
+                return Ok(LoopOutcome::Completed { text: String::new() });
+            }
 
             // ── 本轮待持久化集合（StepEnd 统一 checkpoint，唯一写入口）──
             // seed_messages 只用于首轮（用户输入），take 后后续轮次为空

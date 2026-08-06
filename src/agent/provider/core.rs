@@ -147,9 +147,12 @@ impl GenaiProvider {
         let chat_req = convert_history_to_genai(history, tools);
 
         // 2. 构造 ChatOptions——开启 capture，用于流结束后聚合完整响应
+        //    capture_tool_calls 必开：否则流式工具调用不会被聚合，
+        //    captured_tool_calls() 返回空导致工具从未执行（历史 BUG 根因）
         let opts = ChatOptions::default()
             .with_capture_usage(true) // 捕获 token 用量（计算成本）
-            .with_capture_content(true); // 捕获完整文本内容
+            .with_capture_content(true) // 捕获完整文本内容
+            .with_capture_tool_calls(true); // 捕获完整工具调用（流式 ToolCallChunk 聚合）
 
         // 3. 发起流式请求
         let chat_stream_resp = self

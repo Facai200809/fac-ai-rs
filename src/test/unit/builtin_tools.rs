@@ -10,7 +10,7 @@
 //! - truncate_text：截断逻辑
 
 use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
-use crate::agent::tool::builtin::data::{ReadDataTool, WriteDataTool};
+use crate::agent::tool::builtin::data::{LsDirTool, ReadDataTool, WriteDataTool};
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
 use crate::agent::tool::builtin::search::{WebFetchTool, WebSearchTool};
@@ -117,6 +117,80 @@ async fn read_data缺少path参数() {
 
     assert!(result.is_error);
     assert!(result.content.contains("path"));
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_data工作区内绝对路径允许() {
+    // 路径自动拼接：workspace 前缀内的绝对路径可直接使用
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::write(ws.join("abs.txt"), "绝对路径内容").unwrap();
+
+    let tool = ReadDataTool;
+    let abs = ws.join("abs.txt");
+    let result = tool
+        .call(json!({ "path": abs.to_str().unwrap() }), &ctx)
+        .await;
+
+    assert!(!result.is_error, "workspace 内绝对路径应允许，实际：{}", result.content);
+    assert!(result.content.contains("绝对路径内容"));
+    cleanup_workspace(&ws);
+}
+
+// ════════════════════════════════════════════════════════════════
+// LsDirTool 测试
+// ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn ls_dir无参返回工作目录树() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("a.txt"), "a").unwrap();
+    std::fs::write(ws.join("sub/b.txt"), "b").unwrap();
+
+    let tool = LsDirTool;
+    let result = tool.call(json!({}), &ctx).await;
+
+    assert!(!result.is_error, "ls_dir 不应失败，实际：{}", result.content);
+    // 目录在前、文件在后，树形展示
+    assert!(result.content.contains("sub/"), "应包含目录：{} ", result.content);
+    assert!(result.content.contains("a.txt"), "应包含文件：{}", result.content);
+    assert!(result.content.contains("b.txt"), "应包含子目录文件：{}", result.content);
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn ls_dir指定路径与深度() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::create_dir_all(ws.join("deep/l1/l2")).unwrap();
+    std::fs::write(ws.join("deep/l1/l2/x.txt"), "x").unwrap();
+
+    let tool = LsDirTool;
+    // depth=1：只显示第一层
+    let result = tool
+        .call(json!({ "path": "deep", "depth": 1 }), &ctx)
+        .await;
+
+    assert!(!result.is_error);
+    assert!(result.content.starts_with("deep\n"), "应显示根路径：{}", result.content);
+    assert!(result.content.contains("l1/"), "应显示第一层目录：{}", result.content);
+    assert!(!result.content.contains("x.txt"), "depth=1 不应显示深层文件：{}", result.content);
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn ls_dir路径越界被拒绝() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+
+    let tool = LsDirTool;
+    let result = tool.call(json!({ "path": "../../etc" }), &ctx).await;
+
+    assert!(result.is_error, "路径越界应为 is_error");
+    assert!(result.content.contains("越界"));
     cleanup_workspace(&ws);
 }
 
@@ -462,20 +536,22 @@ async fn 普通工具is_terminal默认false() {
 // ════════════════════════════════════════════════════════════════
 
 #[test]
-fn register_builtin_tools注册全部十个工具() {
+fn register_builtin_tools未配置key注册九工具() {
+    // 未配置搜索 API key：不注册 web_search；新增 ls_dir
     let mut registry = ToolRegistry::new();
-    register_builtin_tools(&mut registry, std::path::Path::new("deno"));
+    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
 
-    assert_eq!(registry.len(), 10, "应注册 10 个内置工具");
+    assert_eq!(registry.len(), 10, "应注册 10 个内置工具（含 ls_dir，不含 web_search）");
 
-    // 验证所有工具名称存在
     let names: Vec<&str> = registry.names();
+    assert!(!names.contains(&"web_search"), "未配置 key 不应注册 web_search");
+    assert!(names.contains(&"ls_dir"), "应注册 ls_dir");
     for expected in [
         "run_script",
         "read_data",
         "write_data",
+        "ls_dir",
         "http_request",
-        "web_search",
         "web_fetch",
         "memory_read",
         "memory_write",
@@ -487,6 +563,22 @@ fn register_builtin_tools注册全部十个工具() {
             "缺少工具：{expected}"
         );
     }
+}
+
+#[test]
+fn register_builtin_tools配置key注册web_search() {
+    // 配置搜索 API key：web_search 正常注册
+    let mut registry = ToolRegistry::new();
+    register_builtin_tools(
+        &mut registry,
+        std::path::Path::new("deno"),
+        None,
+        Some("test-search-key"),
+    );
+
+    let names: Vec<&str> = registry.names();
+    assert!(names.contains(&"web_search"), "配置 key 后应注册 web_search");
+    assert_eq!(registry.len(), 11, "配置 key 后共 11 个工具");
 }
 
 // ════════════════════════════════════════════════════════════════

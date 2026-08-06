@@ -56,8 +56,13 @@ StepEnd checkpoint()（唯一写入口，单事务：
 | `Completed { text }` | `stop_reason` 非 `ToolUse` 非 `EndTurn`（如 `MaxTokens`） | `"completed"` |
 | `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限 | `"budget_exhausted"` |
 | `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
+| `Completed { text }` | 空响应防御：`ToolUse` 但无工具调用，或文本与工具调用均为空 | `"completed"` |
 
 > `ask_user` 从终止工具改为挂起工具后，不再触发 `Completed`（见 §3 挂起信号）。
+>
+> **空响应防御**：模型返回 `ToolUse` 但 `tool_calls` 为空（capture 异常 / 模型异常），或 `text` 与 `tool_calls` 均为空时，
+> **MUST** 直接返回 `Completed`（空文本）并终止本轮——**MUST NOT** 产生空消息（不 append、不落盘），
+> 避免空转无限循环与数据库脏数据（历史 BUG：数据库大量空 `[]` 消息）。
 
 ### 最终状态落盘
 
@@ -178,6 +183,11 @@ LoopEngine 的 `dispatch_tools` **MUST** 按 `read_only()` 分两组执行：
 - `SetResult` 时 **MUST NOT** 执行工具本体，**MUST** 直接使用给定结果构造 `ToolResult`。
 - `Modify` 时 **MUST** 用 `new_args` 替换原始参数后正常执行。
 - `Allow` 时正常执行。
+
+### 工具路径解析（read_data / write_data / ls_dir）
+
+- 相对路径 **MUST** 自动拼接会话工作目录前缀（如 `data.json` → `{workspace}/data.json`）。
+- workspace 前缀内的绝对路径 **MAY** 直接使用；其余绝对路径与 `../` 穿越 **MUST** 被拒绝。
 
 ### 内置 Hook
 
@@ -397,13 +407,14 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | 工具 | 模块 | `read_only` | `is_terminal` | 安全约束 |
 |------|------|:-----------:|:-------------:|----------|
 | `run_script` | script | ✗ | | Deno 沙箱 + 依赖白名单 + 静态校验 |
-| `read_data` | data | ✓ | | 路径限制在 workspace 内 |
-| `write_data` | data | ✗ | | 路径限制在 workspace 内 |
+| `read_data` | data | ✓ | | 路径限制在 workspace 内，相对路径自动拼接 |
+| `write_data` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接 |
+| `ls_dir` | data | ✓ | | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内 |
 | `http_request` | http | ✗ | | 域名白名单（支持子域名后缀匹配） |
-| `web_search` | search | ✓ | | — |
+| `web_search` | search | ✓ | | 仅配置 `search-api-key` 时注册（未配置不加载） |
 | `web_fetch` | search | ✓ | | — |
-| `memory_read` | memory | ✓ | | 按 `tenant_id` + `user_id` scope |
-| `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope |
+| `memory_read` | memory | ✓ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式降级为空读 |
+| `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式跳过写入 |
 | `finish` | control | ✗ | ✓ | 终止循环 |
 | `ask_user` | control | ✗ | ✗ | 挂起循环，等待用户决策（见"工具挂起信号"） |
 
@@ -416,7 +427,9 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 ### 注册保证
 
-- `register_builtin_tools(registry, deno_path)` **MUST** 在 agent 启动时调用一次，注册全部 10 个工具。
+- `register_builtin_tools(registry, deno_path, db, search_api_key)` **MUST** 在 agent 启动时调用一次。
+- 基础注册 10 个工具（含 `ls_dir`）；`web_search` 仅在配置 `search_api_key` 时注册（配置后共 11 个）。
+- `db` 为 `Some`（持久化模式）时记忆工具注入 DB 连接读写 `mem_hot`；`None`（纯内存模式）时降级为空读/跳过。
 - 后续 MCP / A2A 工具 **MUST** 在内置工具之后追加注册。
 
 ---
@@ -429,6 +442,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 mas agent <COMMAND>
 
 Commands:
+  repl    启动交互式验证 REPL（多轮对话 / 挂起恢复 / 状态诊断）
   run     启动 master loop 执行任务
   resume  恢复挂起的 run（提交决策）
   demo    Provider 验证 demo（保留）
@@ -477,6 +491,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `max-turns` | usize | 全局默认最大轮次 |
 | `max-cost-usd` | f64 | 全局默认成本上限（美元） |
 | `tool-timeout-secs` | u64 | 单次工具执行超时（秒） |
+| `search-api-key` | Option&lt;String&gt; | 搜索服务 API key（未配置则不注册 `web_search` 工具） |
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|

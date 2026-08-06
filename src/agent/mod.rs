@@ -25,9 +25,13 @@ pub mod provider;
 pub mod loop_engine;
 /// 上下文管理（plan 03，依据 ADR-002 重构）：ContextBuilder / MemoryInjector / OutputTruncator
 pub mod context;
+/// 可复用会话（交互式验证 REPL / 多轮对话）：AgentSession
+pub mod repl;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use sea_orm::DatabaseConnection;
 
 use crate::shared::config::loader::AppConfig;
 use crate::shared::redis::connector as redis_connector;
@@ -76,9 +80,8 @@ pub async fn run_loop(
     user_input: &str,
     max_turns: usize,
 ) -> anyhow::Result<()> {
-    // 1. 构造 Provider / 工具注册表 / Hook 引擎（两种模式共用）
+    // 1. 构造 Provider / Hook 引擎（registry 按模式在分支内装配，记忆工具需 DB 注入）
     let provider = provider::build_provider(&cfg.agent.llm)?;
-    let registry = build_registry(cfg);
     let hooks = build_hooks();
 
     // 2. 根据 conversation_id 是否存在分两条路径
@@ -86,13 +89,14 @@ pub async fn run_loop(
         Some(conv_id) => {
             // ── DB 持久化模式 ──
             let (engine, mut session) = build_persistent_engine(
-                cfg, provider, registry, hooks, conv_id, max_turns, true,
+                cfg, provider, hooks, conv_id, max_turns, true,
             )
             .await?;
             engine.run(&mut session, user_input).await?
         }
         None => {
             // ── 纯内存模式（不连 DB，不持久化） ──
+            let registry = build_registry(cfg, None);
             // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
             let ctx_cfg = context::ContextConfig {
                 base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
@@ -131,16 +135,18 @@ pub async fn run_loop(
 ///
 /// `mark_running` 为 true 时入口处同步 `chat_conversations.status = running`（run 入口使用）；
 /// resume 入口传 false，避免在状态校验前误标 running。
+///
+/// registry 在内部装配（记忆工具注入 DB 连接），调用方无需构造。
 async fn build_persistent_engine(
     cfg: &AppConfig,
     provider: Box<dyn provider::LlmProvider>,
-    registry: tool::ToolRegistry,
     hooks: hook::HookEngine,
     conversation_id: i64,
     max_turns: usize,
     mark_running: bool,
 ) -> anyhow::Result<(loop_engine::LoopEngine, session::Session)> {
     let db = crate::shared::db::connector::connect(&cfg.database).await?;
+    let registry = build_registry(cfg, Some(db.clone()));
     let ctx = crate::agent::store::ConversationContext::new(db, conversation_id).await?;
     if mark_running {
         ctx.update_status("running", 0, 0.0).await?;
@@ -192,13 +198,11 @@ pub async fn resume_loop(
     decisions: Vec<ResumeDecision>,
 ) -> anyhow::Result<()> {
     let provider = provider::build_provider(&cfg.agent.llm)?;
-    let registry = build_registry(cfg);
     let hooks = build_hooks();
 
     let (engine, mut session) = build_persistent_engine(
         cfg,
         provider,
-        registry,
         hooks,
         conversation_id,
         cfg.agent.max_turns,
@@ -211,10 +215,17 @@ pub async fn resume_loop(
 }
 
 /// 构造工具注册表（内置工具集）
-fn build_registry(cfg: &AppConfig) -> tool::ToolRegistry {
+///
+/// `db` 为记忆工具注入（持久化模式传入连接；纯内存模式传 None）。
+fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::ToolRegistry {
     let mut registry = tool::ToolRegistry::new();
     let deno_path = PathBuf::from(&cfg.agent.deno_path);
-    tool::builtin::register_builtin_tools(&mut registry, &deno_path);
+    tool::builtin::register_builtin_tools(
+        &mut registry,
+        &deno_path,
+        db,
+        cfg.agent.search_api_key.as_deref(),
+    );
     registry
 }
 

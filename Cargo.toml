@@ -65,3 +65,6 @@ jsonwebtoken = { version = "11.0.0", features = ["rust_crypto"] }
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
 rpassword = "7"
+
+# ── 交互式 REPL ──
+rustyline = "15"

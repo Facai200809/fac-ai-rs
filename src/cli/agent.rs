@@ -23,6 +23,8 @@ pub struct AgentArgs {
 /// Agent 子命令枚举
 #[derive(Subcommand, Debug)]
 pub enum AgentSubCommand {
+    /// 启动交互式验证 REPL（多轮对话 / 挂起恢复 / 状态诊断）
+    Repl,
     /// 启动 master loop 执行任务
     Run {
         /// 关联的 Conversation ID（可选，不传则纯内存模式）
@@ -71,6 +73,9 @@ pub enum AgentSubCommand {
 pub fn run(cfg: &AppConfig, args: AgentArgs) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let cmd = match args.command {
+        AgentSubCommand::Repl => {
+            return crate::cli::repl::run(cfg);
+        }
         AgentSubCommand::Run {
             conversation_id,
             input,
@@ -103,13 +108,13 @@ pub fn run(cfg: &AppConfig, args: AgentArgs) -> anyhow::Result<()> {
 }
 
 /// 解析 --action 参数为 ResumeAction（非法值报错退出）
-fn parse_action(s: &str) -> anyhow::Result<ResumeAction> {
+pub(crate) fn parse_action(s: &str) -> anyhow::Result<ResumeAction> {
     ResumeAction::from_db_str(s)
         .ok_or_else(|| anyhow::anyhow!("未知的 --action：{s}（支持 resume / cancel）"))
 }
 
 /// 解析 --mode 参数为 ResumeMode（非法值报错退出）
-fn parse_mode(s: &str) -> anyhow::Result<ResumeMode> {
+pub(crate) fn parse_mode(s: &str) -> anyhow::Result<ResumeMode> {
     ResumeMode::from_db_str(s)
         .ok_or_else(|| anyhow::anyhow!("未知的 --mode：{s}（支持 replay / use_result / pass_to_tool）"))
 }

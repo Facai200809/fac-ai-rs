@@ -457,8 +457,9 @@ async fn 多轮工具调用闭环() {
 }
 
 #[tokio::test]
-async fn 空工具调用列表正常处理() {
-    // stop_reason = ToolUse 但 tool_calls 为空（边缘情况）
+async fn 空工具调用列表_提前终止不产生脏消息() {
+    // ToolUse 但无工具调用（capture 异常 / 模型异常）：空响应防御应直接终止，
+    // 不产生空 assistant 消息、不进入下一轮循环（避免无限空转）
     let provider = MockProvider::new(vec![
         ProviderResponse {
             stop_reason: StopReason::ToolUse,
@@ -466,7 +467,7 @@ async fn 空工具调用列表正常处理() {
             tool_calls: vec![],
             cost_usd: 0.01,
         },
-        end_turn("恢复"),
+        end_turn("不应到达"),
     ]);
     let engine = LoopEngine::new(
         Box::new(provider),
@@ -480,10 +481,38 @@ async fn 空工具调用列表正常处理() {
 
     let outcome = engine.run(&mut session, "边缘测试").await.unwrap();
 
-    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text == "恢复"));
-    // system + user + assistant(tool_use空) + assistant(text) = 4
-    // （没有 tool_result 消息，因为 tool_calls 为空）
-    assert_eq!(session.history.messages.len(), 4);
+    // 空响应直接 Completed（空文本），不进入第二轮
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text.is_empty()));
+    // system + user = 2（空 assistant 消息不 append，不落盘）
+    assert_eq!(session.history.messages.len(), 2);
+}
+
+#[tokio::test]
+async fn 空文本响应_提前终止不产生空消息() {
+    // EndTurn 但文本为空（EMPTY CHOICE 场景）：不应产生 [{"text":""}] 脏消息
+    let provider = MockProvider::new(vec![ProviderResponse {
+        stop_reason: StopReason::EndTurn,
+        text: Some(String::new()),
+        tool_calls: vec![],
+        cost_usd: 0.01,
+    }]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "hi").await.unwrap();
+
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text.is_empty()));
+    // system + user = 2（无空 assistant 消息）
+    assert_eq!(session.history.messages.len(), 2);
+    // 预算仍计入
+    assert_eq!(session.budget.turns, 1);
 }
 
 #[tokio::test]
