@@ -714,3 +714,105 @@ fn plan_replay多个挂起调用各自匹配() {
         Some(ResumePlan::Cancel)
     );
 }
+
+// ════════════════════════════════════════════════════════════════
+// 演进重构步骤 7：ToolGate 拦截（Suspend / SetResult 决策联动）
+// ════════════════════════════════════════════════════════════════
+
+/// 总是挂起的 hook——PreToolUse 返回 Suspend
+struct SuspendAllHook;
+
+#[async_trait::async_trait]
+impl Hook for SuspendAllHook {
+    fn name(&self) -> &str {
+        "suspend_all"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::PreToolUse
+    }
+    async fn pre_tool_use(&self, _call: &ToolCall, _ctx: &HookContext) -> HookDecision {
+        HookDecision::Suspend {
+            reason: "审批拦截".into(),
+        }
+    }
+}
+
+/// 总是替换结果的 hook——PreToolUse 返回 SetResult（不执行工具）
+struct SetResultAllHook;
+
+#[async_trait::async_trait]
+impl Hook for SetResultAllHook {
+    fn name(&self) -> &str {
+        "set_result_all"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::PreToolUse
+    }
+    async fn pre_tool_use(&self, _call: &ToolCall, _ctx: &HookContext) -> HookDecision {
+        HookDecision::SetResult {
+            content: "hook 预置结果".into(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn hook_Suspend决策触发挂起_Suspended且不执行工具() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_1", "echo")]),
+        end_turn("不应到达"),
+    ]);
+    let mut hooks = HookEngine::new();
+    hooks.register(Arc::new(SuspendAllHook));
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        hooks,
+        None,
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "触发挂起").await.unwrap();
+
+    match outcome {
+        LoopOutcome::Suspended { suspended_calls, .. } => {
+            assert_eq!(suspended_calls.len(), 1);
+            assert_eq!(suspended_calls[0].tool_use_id, "call_1");
+        }
+        other => panic!("Suspend 决策应返回 Suspended，实际：{other:?}"),
+    }
+    // run 进入 Waiting，挂起结果不注入 tool_result 消息
+    assert_eq!(session.run_status, crate::agent::session::RunStatus::Waiting);
+    assert_eq!(session.history.messages.len(), 3); // system + user + assistant(tool_use)
+}
+
+#[tokio::test]
+async fn hook_SetResult决策不执行工具_直接注入结果() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_1", "echo")]),
+        end_turn("完成"),
+    ]);
+    let mut hooks = HookEngine::new();
+    hooks.register(Arc::new(SetResultAllHook));
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        hooks,
+        None,
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "触发 SetResult").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 工具未执行，但结果被注入 history
+    let tool_msg = &session.history.messages[3]; // system + user + assistant + tool_result
+    match &tool_msg.content[0] {
+        crate::shared::schema::chat::ContentBlock::ToolResult { content, is_error, .. } => {
+            assert!(!*is_error, "SetResult 应作为成功结果注入");
+            assert_eq!(content, "hook 预置结果");
+        }
+        other => panic!("期望 ToolResult block，实际 {other:?}"),
+    }
+}

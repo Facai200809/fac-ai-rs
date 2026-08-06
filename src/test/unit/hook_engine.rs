@@ -11,8 +11,10 @@
 
 use crate::agent::hook::{
     AuditHook, DoomLoopHook, Hook, HookContext, HookDecision, HookEngine, HookPoint,
+    InferenceRequest,
 };
-use crate::shared::schema::chat::{ToolCall, ToolResult};
+use crate::agent::provider::{ProviderResponse, StopReason};
+use crate::shared::schema::chat::{ConversationHistory, Message, ToolCall, ToolResult};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -439,4 +441,268 @@ fn DoomLoopHook_default参数合理() {
     let hook = DoomLoopHook::default();
     assert_eq!(hook.name(), "doom_loop");
     assert_eq!(hook.point(), HookPoint::PreToolUse);
+}
+
+// ════════════════════════════════════════════════════════════════
+// 演进重构步骤 7：ToolGate 决策优先级合并
+// ════════════════════════════════════════════════════════════════
+
+/// 总是挂起的 hook
+struct SuspendHook;
+
+#[async_trait::async_trait]
+impl Hook for SuspendHook {
+    fn name(&self) -> &str {
+        "suspend"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::PreToolUse
+    }
+    async fn pre_tool_use(&self, _call: &ToolCall, _ctx: &HookContext) -> HookDecision {
+        HookDecision::Suspend {
+            reason: "等待人工确认".into(),
+        }
+    }
+}
+
+/// 总是替换结果的 hook
+struct SetResultHook;
+
+#[async_trait::async_trait]
+impl Hook for SetResultHook {
+    fn name(&self) -> &str {
+        "set_result"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::PreToolUse
+    }
+    async fn pre_tool_use(&self, _call: &ToolCall, _ctx: &HookContext) -> HookDecision {
+        HookDecision::SetResult {
+            content: "前置结果".into(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn 优先级_Suspend高于Modify() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(ModifyHook { tag: "m1" }));
+    engine.register(Arc::new(SuspendHook));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::Suspend { ref reason } if reason == "等待人工确认"));
+}
+
+#[tokio::test]
+async fn 优先级_SetResult高于Modify() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(ModifyHook { tag: "m1" }));
+    engine.register(Arc::new(SetResultHook));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::SetResult { ref content } if content == "前置结果"));
+}
+
+#[tokio::test]
+async fn 优先级_Deny高于Suspend() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(SuspendHook));
+    engine.register(Arc::new(DenyHook { reason: "安全拒绝" }));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::Deny { ref reason } if reason == "安全拒绝"));
+}
+
+#[tokio::test]
+async fn 优先级_Suspend高于SetResult() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(SetResultHook));
+    engine.register(Arc::new(SuspendHook));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::Suspend { .. }));
+}
+
+#[tokio::test]
+async fn 同优先级冲突_多个Suspend取首个() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(SuspendHook));
+    engine.register(Arc::new(SuspendHook));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::Suspend { .. }));
+}
+
+#[tokio::test]
+async fn 同优先级冲突_多个SetResult取首个() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(SetResultHook));
+    engine.register(Arc::new(SetResultHook));
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::SetResult { .. }));
+}
+
+#[tokio::test]
+async fn 收集合并_多个Modify以最后一个为准() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(ModifyHook { tag: "m1" }));
+    engine.register(Arc::new(ModifyHook { tag: "m2" }));
+    let call = mock_call("echo", json!({"x": 1}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    match decision {
+        HookDecision::Modify { new_args } => {
+            assert_eq!(new_args["modified_by"], "m2", "收集合并下取最后一个 Modify");
+            assert_eq!(new_args["x"], 1, "基于原始参数，x 保留");
+        }
+        _ => panic!("应为 Modify"),
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// 演进重构步骤 6：推理相位注入（BeforeInference / AfterInference）
+// ════════════════════════════════════════════════════════════════
+
+/// 推理前 hook——修改请求视图（追加消息 + 移除工具）
+struct InjectBeforeHook;
+
+#[async_trait::async_trait]
+impl Hook for InjectBeforeHook {
+    fn name(&self) -> &str {
+        "inject_before"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::BeforeInference
+    }
+    async fn before_inference(&self, _ctx: &HookContext, req: &mut InferenceRequest) -> HookDecision {
+        // 追加一条用户消息（模拟动态上下文注入）
+        req.history.append(Message::user("注入的上下文"));
+        // 清空工具清单（模拟工具收敛）
+        req.tools.clear();
+        HookDecision::Allow
+    }
+}
+
+/// 推理后 hook——修改响应（强制转为 EndTurn 终止）
+struct ForceEndTurnHook;
+
+#[async_trait::async_trait]
+impl Hook for ForceEndTurnHook {
+    fn name(&self) -> &str {
+        "force_end_turn"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::AfterInference
+    }
+    async fn after_inference(
+        &self,
+        _ctx: &HookContext,
+        resp: &mut ProviderResponse,
+    ) -> Result<(), String> {
+        resp.stop_reason = StopReason::EndTurn;
+        resp.tool_calls.clear();
+        Ok(())
+    }
+}
+
+/// 推理后 hook——返回错误
+struct FailingAfterHook;
+
+#[async_trait::async_trait]
+impl Hook for FailingAfterHook {
+    fn name(&self) -> &str {
+        "failing_after"
+    }
+    fn point(&self) -> HookPoint {
+        HookPoint::AfterInference
+    }
+    async fn after_inference(
+        &self,
+        _ctx: &HookContext,
+        _resp: &mut ProviderResponse,
+    ) -> Result<(), String> {
+        Err("推理后处理异常".into())
+    }
+}
+
+#[tokio::test]
+async fn run_before_inference_调用hook并允许修改请求() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(InjectBeforeHook));
+
+    let mut req = InferenceRequest {
+        history: ConversationHistory::new("系统提示"),
+        tools: vec![],
+    };
+    let decision = engine
+        .run_before_inference(&mock_ctx(), &mut req)
+        .await;
+    assert!(matches!(decision, HookDecision::Allow));
+
+    // hook 修改生效：追加了注入消息
+    assert!(req.history.messages.iter().any(|m| matches!(
+        m,
+        Message {
+            role: crate::shared::schema::chat::MessageRole::User,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn run_after_inference_调用hook并修改响应() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(ForceEndTurnHook));
+
+    let mut resp = ProviderResponse {
+        stop_reason: StopReason::ToolUse,
+        text: None,
+        tool_calls: vec![ToolCall {
+            id: "c1".into(),
+            name: "echo".into(),
+            args: json!({}),
+        }],
+        cost_usd: 0.01,
+    };
+    engine
+        .run_after_inference(&mock_ctx(), &mut resp)
+        .await
+        .expect("推理后 hook 不应失败");
+
+    // hook 修改生效：ToolUse → EndTurn，工具调用被清空
+    assert_eq!(resp.stop_reason, StopReason::EndTurn);
+    assert!(resp.tool_calls.is_empty());
+}
+
+#[tokio::test]
+async fn run_after_inference_错误向上传播() {
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(FailingAfterHook));
+
+    let mut resp = ProviderResponse {
+        stop_reason: StopReason::EndTurn,
+        text: Some("hi".into()),
+        tool_calls: vec![],
+        cost_usd: 0.0,
+    };
+    let err = engine
+        .run_after_inference(&mock_ctx(), &mut resp)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("推理后处理异常"),
+        "错误应携带 hook 上下文，实际：{err}"
+    );
+}
+
+#[tokio::test]
+async fn 相位hook不参与pre_tool_use决策() {
+    // BeforeInference / AfterInference hook 不应影响 PreToolUse 的合并结果
+    let mut engine = HookEngine::new();
+    engine.register(Arc::new(InjectBeforeHook));
+    engine.register(Arc::new(ForceEndTurnHook));
+
+    let call = mock_call("echo", json!({}));
+    let decision = engine.pre_tool_use(&call, &mock_ctx()).await;
+    assert!(matches!(decision, HookDecision::Allow));
 }

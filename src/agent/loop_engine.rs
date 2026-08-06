@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use crate::agent::hook::{HookContext, HookDecision, HookEngine};
+use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
 use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
@@ -365,15 +365,29 @@ impl LoopEngine {
             // ── 更新 sink 的轮次 ──
             self.event_sink.set_turn(turn);
 
-            // ── REASON ── LLM 推理（流式）
-            let response = self
+            // ── REASON ── LLM 推理（流式，含相位注入，演进重构步骤 6）──
+            // 构造推理请求的可变视图：BeforeInference hooks 可修改 history / tools；
+            // AfterInference hooks 可修改响应（如改为 EndTurn 触发终止）。
+            let hook_ctx = HookContext {
+                session_id: session.id.clone(),
+                conversation_id: session.conversation_id,
+                turn,
+            };
+            let mut req = InferenceRequest {
+                history: session.history.clone(),
+                tools: self.registry.tool_specs(),
+            };
+            let _ = self.hooks.run_before_inference(&hook_ctx, &mut req).await;
+
+            let mut response = self
                 .provider
-                .chat_stream(
-                    &session.history,
-                    &self.registry.tool_specs(),
-                    self.event_sink.as_ref(),
-                )
+                .chat_stream(&req.history, &req.tools, self.event_sink.as_ref())
                 .await?;
+
+            self.hooks
+                .run_after_inference(&hook_ctx, &mut response)
+                .await
+                .map_err(anyhow::Error::msg)?;
 
             let assistant_msg = response.to_message();
 
@@ -570,7 +584,7 @@ impl LoopEngine {
 
         let start = std::time::Instant::now();
 
-        // ── HOOK_PRE ──
+        // ── HOOK_PRE（阶段 1：ToolGate 裁决）──
         let (mut result, denied_by_hook) = match hooks.pre_tool_use(call, &hook_ctx).await {
             HookDecision::Allow => {
                 let result = match registry.get(&call.name) {
@@ -582,6 +596,17 @@ impl LoopEngine {
             HookDecision::Deny { reason } => {
                 let result = ToolResult::error(&call.id, format!("工具被拦截：{reason}"));
                 (result, Some("pre_tool_use"))
+            }
+            // 挂起信号（suspended=true）——联动步骤 4/5 挂起流程，不执行工具，
+            // 由 run_inner 的挂起检测统一收集 suspended_calls 并持久化
+            HookDecision::Suspend { reason } => {
+                let result = ToolResult::suspend(&call.id, reason);
+                (result, None)
+            }
+            // 跳过执行，直接使用给定结果（前端工具 / 决策回填）
+            HookDecision::SetResult { content } => {
+                let result = ToolResult::ok(&call.id, content);
+                (result, None)
             }
             HookDecision::Modify { new_args } => {
                 let result = match registry.get(&call.name) {

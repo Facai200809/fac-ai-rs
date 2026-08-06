@@ -125,7 +125,8 @@ impl ConversationContext {
 
     /// 保存消息（使用缓存的 tenant_id + conversation_id）
     ///
-    /// 内部组装 message ActiveModel，role / content / turn 由调用方提供。
+    /// ⚠️ **网关工具 / 测试用**——运行时主路径必须走 [`checkpoint`](Self::checkpoint)
+    /// 唯一写入口（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
     pub async fn save_msg(&self, msg: &Message, turn: Option<i32>) -> anyhow::Result<()> {
         let active = message::ActiveModel {
             tenant_id: Set(self.tenant_id),
@@ -142,6 +143,8 @@ impl ConversationContext {
 
     /// 保存工具执行记录
     ///
+    /// ⚠️ **网关工具 / 测试用**——运行时主路径必须走 [`checkpoint`](Self::checkpoint)
+    /// 唯一写入口（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
     /// args / result_summary 会被截断到合理长度（4KB）。
     pub async fn save_tool_execution(
         &self,
@@ -189,6 +192,9 @@ impl ConversationContext {
     }
 
     /// 更新对话状态（status / total_turns / total_cost_usd）
+    ///
+    /// ⚠️ **网关工具 / 测试用**——运行时主路径由 [`checkpoint`](Self::checkpoint)
+    /// 统一更新会话状态（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
     pub async fn update_status(&self, status: &str, turns: i32, cost: f64) -> anyhow::Result<()> {
         let now = base::now_millis();
         conversation::Entity::update_many()
