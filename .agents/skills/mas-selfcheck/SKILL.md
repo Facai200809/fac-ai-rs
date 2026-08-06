@@ -5,7 +5,7 @@ description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.m
 
 # MAS 代码自检
 
-依据 `ARCHITECTURE.md`（架构边界）、`.agent/rules/coding-rule.md`（编码规则）、`.agent/rules/test-rule.md`（测试规范）和 `spec/`（行为契约），对**新代码**执行自动化 + 人工 review。
+依据 `ARCHITECTURE.md`（架构边界）、`.agents/rules/coding-rule.md`（编码规则）、`.agents/rules/test-rule.md`（测试规范）和 `spec/`（行为契约），对**新代码**执行自动化 + 人工 review。
 
 ## 检查范围
 
@@ -47,7 +47,7 @@ description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.m
 **第一步：运行自检脚本**
 
 ```bash
-bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh
+bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 ```
 
 可选参数：

@@ -22,7 +22,7 @@ description: 依据方案决策文档或设计文档，生成详细的分步骤�
 务必完整阅读以下两份核心文档，建立约束意识后再开始任何规划工作：
 
 1. **`ARCHITECTURE.md`**：项目架构全景——模块边界、依赖方向、分层架构，计划的文件布局和调用链必须落在合法依赖方向内
-2. **`.agent/rules/coding-rule.md`**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，计划中的伪代码必须遵守这些约束
+2. **`.agents/rules/coding-rule.md`**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，计划中的伪代码必须遵守这些约束
 
 > 💡 **可按需**检索 `spec/` 下的行为契约文档（`api-contract.md` / `auth-contract.md` / `database-contract.md` / `migration-contract.md`），确保计划与现有行为契约一致，或在计划中标注需要新增/更新的契约。
 

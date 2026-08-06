@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```
-.agent/
+.agents/
 ├── AGENTS.md                          ← 本索引
 ├── rules/                             ← 始终生效的规则
 │   ├── coding-rule.md                 ← 编码红线（依赖方向/import/错误处理/Entity/DTO/配置/注释/复用）
@@ -25,7 +25,7 @@
 
 - `/mas-plan`：依据 `docs/design/` 下的设计文档，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
 - `/mas-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 mas-selfcheck 自检
-- `/mas-selfcheck`：运行 `.agent/skills/mas-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检并订正
+- `/mas-selfcheck`：运行 `.agents/skills/mas-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检并订正
 
 ## 关键约定
 

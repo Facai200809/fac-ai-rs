@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # mas-selfcheck
-# 依据 .agent/rules/coding-rule.md 对「新代码」进行自动化自检
+# 依据 .agents/rules/coding-rule.md 对「新代码」进行自动化自检
 #
 # 新代码定义：当前工作区中所有未合并到 origin/main 的代码
 # （含已提交未推送 + 已暂存 + 未暂存 + 未追踪的新文件）
@@ -272,7 +272,7 @@ check_pattern WARN "业务代码直接用 chrono（应走 base::now_millis）" \
 
 # ════════════════════════════════════════════
 # §测试代码规范（禁止业务源码散落测试代码）
-# 依据 .agent/rules/test-rule.md §1：测试代码必须归口到 src/test/ 模块树
+# 依据 .agents/rules/test-rule.md §1：测试代码必须归口到 src/test/ 模块树
 # ════════════════════════════════════════════
 section "§测试代码规范"
 

@@ -32,7 +32,7 @@ mas-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
 务必完整阅读以下两份核心文档，建立约束意识后再开始任何编码工作：
 
 1. **`ARCHITECTURE.md`**：项目架构全景——模块边界、依赖方向、分层架构，新增代码的 import 必须落在合法依赖方向内
-2. **`.agent/rules/coding-rule.md`**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，每一条都是 mas-selfcheck 的检查项
+2. **`.agents/rules/coding-rule.md`**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，每一条都是 mas-selfcheck 的检查项
 
 > 💡 **可按需**检索 `spec/` 下的行为契约文档（`api-contract.md` / `auth-contract.md` / `database-contract.md` / `migration-contract.md`），确保实现与现有行为契约一致。
 
@@ -52,7 +52,7 @@ mas-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
 
 1. **模块入口**：读目标模块的 `mod.rs`，了解已有子模块登记和对外可见面
 2. **依赖配置**：确认 `Cargo.toml` 已声明所需的 crate（如 `async-trait`、`serde`、`tokio`）
-3. **测试规范**：阅读 `.agent/rules/test-rule.md`（测试归口、按功能点拆分）。`coding-rule.md` 已在第零步强制阅读，此处不重复
+3. **测试规范**：阅读 `.agents/rules/test-rule.md`（测试归口、按功能点拆分）。`coding-rule.md` 已在第零步强制阅读，此处不重复
 4. **风格参照**：读 1~2 个同模块的现有文件，对齐注释密度、命名惯例、代码组织方式
 
 ### 第三步：建立任务清单
@@ -116,7 +116,7 @@ cargo test --lib
 编码完成且 `cargo check` + `cargo test` 通过后，**必须调用 mas-selfcheck 技能**执行代码自检：
 
 ```
-bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh
+bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 ```
 
 - **有 FAIL**：立即订正，订正后重新运行，循环直到 FAIL = 0
