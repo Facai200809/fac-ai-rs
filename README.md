@@ -175,6 +175,18 @@ bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh --all    # 全量检查
 bash .agent/skills/mas-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
 ```
 
+### 质量门禁（本地强制）
+
+仓库内置 pre-commit hook（`.githooks/pre-commit`），涉及 `src/**/*.rs` 或 `.agents/` 变更时自动运行 `selfcheck.sh --fast`，红线 FAIL 会拦截提交。启用方式（仓库内共享，只需配置一次）：
+
+```bash
+git config core.hooksPath .githooks
+```
+
+说明：
+- WARN 不阻塞提交（与自检语义一致，需人工确认）；`git commit --no-verify` 可绕过 hook，但 gitee CI 流水线（需在 gitee 平台开通后配置，监听 main 分支 push）是最终防线，建议补齐。
+- 完整自检（含 `cargo check`）请在提交前另行运行：`bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh`
+
 ### 技术栈
 
 | 领域 | 技术 |

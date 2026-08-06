@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#
+# pre-commit：MAS 质量红线本地强制门
+#
+# 触发条件：暂存区涉及 src/**/*.rs 或 .agents/（规则/技能）变更
+# 动作：运行 selfcheck.sh --fast（静态红线，秒级）；FAIL 则拒绝提交
+#
+# 启用（仓库内共享，无需逐机器复制）：
+#   git config core.hooksPath .githooks
+#
+# 说明：
+# - WARN 不阻塞（与自检语义一致，人工确认即可）
+# - git commit --no-verify 可绕过本 hook，但 gitee CI 流水线仍是最终防线
+# - 完整自检（含 cargo check）请在提交前另行运行：selfcheck.sh
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+# 仅 .rs 或 .agents 变更触发（docs / web-panel / 其他提交不阻塞）
+if ! git diff --cached --name-only | grep -qE '(^src/.*\.rs$|^\.agents/)'; then
+  exit 0
+fi
+
+echo "═══ pre-commit: mas-selfcheck --fast ═══"
+bash "$ROOT/.agents/skills/mas-selfcheck/scripts/selfcheck.sh" --fast
+status=$?
+
+if [ "$status" -ne 0 ]; then
+  echo "✗ 质量红线未通过，提交被拦截"
+  echo "  修复后重新提交；如需紧急跳过（不推荐）：git commit --no-verify"
+  exit 1
+fi
+
+echo "✓ 质量红线通过"
+exit 0
