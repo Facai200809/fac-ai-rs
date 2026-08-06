@@ -4,6 +4,8 @@
 //! 支持按 conversation 回放完整执行轨迹、按工具统计成功率、按耗时分析瓶颈。
 //! `agent_run_snapshots` 表存储每 conversation 的最新 run 快照，
 //! 是事务性 checkpoint（演进重构步骤 1）的落盘点。
+//! `agent_resume_decisions` 表存储挂起恢复决策（演进重构步骤 5），
+//! 供 HITL 恢复流程（resume）按 tool_use_id 消费。
 
 /// 工具执行审计表
 pub mod tool_execution {
@@ -19,6 +21,39 @@ pub mod tool_execution {
         is_error: bool,
         denied_by_hook: Option<String>,
         duration_ms: Option<i64>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::chat::conversation::Entity",
+            from = "Column::ConversationId",
+            to = "crate::shared::models::chat::conversation::Column::Id"
+        )]
+        Conversation,
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
+/// 挂起恢复决策表——HITL 恢复流程（演进重构步骤 5）消费
+///
+/// 每条决策对应一个挂起的工具调用（`tool_use_id`），
+/// `action` 为 resume / cancel，`mode` 为 replay / use_result / pass_to_tool，
+/// `value` 为 use_result 时的决策结果内容。
+pub mod resume_decision {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_resume_decisions", {
+        conversation_id: i64,
+        tool_use_id: String,
+        action: String,
+        mode: String,
+        value: Option<Json>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

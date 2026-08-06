@@ -322,14 +322,30 @@ impl Session {
         })
     }
 
-    /// 从 checkpoint 恢复执行现场（演进重构步骤 3）
+    /// 从 checkpoint 恢复执行现场（演进重构步骤 3 + 5）
     ///
     /// - `Budget` 恢复 turns / cost_usd（崩溃后不归零）
+    /// - `run_status` 按快照 status 恢复：waiting → `Waiting`，终态 → `Done`，其余 → `Running`
+    /// - `suspended_calls` 从快照 `state.suspended_calls` 恢复（步骤 5 挂起恢复用）
     /// - history 替换为「首条 system + 恢复的消息窗口」（load_checkpoint 已跳过旧 system）
     pub fn restore_from_snapshot(&mut self, restore: CheckpointRestore) {
         self.budget.turns = restore.turn as usize;
         self.budget.cost_usd = restore.cost_usd;
         self.restored = Some(restore.clone());
+
+        // 恢复 run 状态与挂起清单（快照状态驱动，对齐 agent-contract.md §5）
+        self.run_status = match restore.status.as_str() {
+            "waiting" => RunStatus::Waiting,
+            "completed" | "budget_exhausted" => RunStatus::Done,
+            _ => RunStatus::Running,
+        };
+        self.suspended_calls = match restore.state.as_ref() {
+            Some(state) => state
+                .get("suspended_calls")
+                .and_then(|v| serde_json::from_value::<Vec<SuspendedCall>>(v.clone()).ok())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
 
         let mut history = ConversationHistory::default();
         if let Some(sys) = self.history.messages.first().cloned() {

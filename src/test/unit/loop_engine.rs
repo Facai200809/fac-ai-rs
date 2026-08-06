@@ -10,11 +10,12 @@
 //! - 只读工具并行 + 结果排序
 
 use crate::agent::hook::{Hook, HookContext, HookDecision, HookEngine, HookPoint};
-use crate::agent::loop_engine::{LoopEngine, LoopOutcome};
+use crate::agent::loop_engine::{plan_replay, LoopEngine, LoopOutcome, ResumePlan};
 use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
-use crate::agent::session::{Session, SessionConfig};
+use crate::agent::session::{Session, SessionConfig, SuspendedCall};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
+use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{ConversationHistory, ToolCall, ToolResult};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -573,4 +574,143 @@ async fn 普通工具结果suspended默认为false() {
     // run 状态保持 Running
     assert_eq!(session.run_status, crate::agent::session::RunStatus::Running);
     assert!(session.suspended_calls.is_empty());
+}
+
+// ════════════════════════════════════════════════════════════════
+// 演进重构步骤 5：挂起恢复决策规划（plan_replay）
+// ════════════════════════════════════════════════════════════════
+
+/// 构造挂起调用 fixture
+fn suspended_call(id: &str) -> SuspendedCall {
+    SuspendedCall {
+        tool_use_id: id.into(),
+        tool_name: "ask_user".into(),
+        args: json!({"question": "请提供信息"}),
+    }
+}
+
+/// 构造决策 fixture
+fn decision(
+    id: &str,
+    action: ResumeAction,
+    mode: ResumeMode,
+    value: Option<serde_json::Value>,
+) -> ResumeDecision {
+    ResumeDecision {
+        tool_use_id: id.into(),
+        action,
+        mode,
+        value,
+    }
+}
+
+#[test]
+fn plan_replay无匹配决策时保持挂起() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_other",
+        ResumeAction::Resume,
+        ResumeMode::UseResult,
+        Some(json!("x")),
+    )];
+
+    let plan = plan_replay(&call, &decisions).unwrap();
+    assert!(plan.is_none(), "无匹配决策应返回 None（部分恢复语义）");
+}
+
+#[test]
+fn plan_replay_resume_use_result生成UseResult计划() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_ask",
+        ResumeAction::Resume,
+        ResumeMode::UseResult,
+        Some(json!("用户名是 Alice")),
+    )];
+
+    let plan = plan_replay(&call, &decisions).unwrap().expect("应有决策");
+    assert_eq!(plan, ResumePlan::UseResult(json!("用户名是 Alice")));
+}
+
+#[test]
+fn plan_replay_use_result无value时注入Null() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_ask",
+        ResumeAction::Resume,
+        ResumeMode::UseResult,
+        None,
+    )];
+
+    let plan = plan_replay(&call, &decisions).unwrap().expect("应有决策");
+    assert_eq!(plan, ResumePlan::UseResult(serde_json::Value::Null));
+}
+
+#[test]
+fn plan_replay_resume_replay生成Replay计划() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_ask",
+        ResumeAction::Resume,
+        ResumeMode::Replay,
+        None,
+    )];
+
+    let plan = plan_replay(&call, &decisions).unwrap().expect("应有决策");
+    assert_eq!(plan, ResumePlan::Replay);
+}
+
+#[test]
+fn plan_replay_cancel生成Cancel计划() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_ask",
+        ResumeAction::Cancel,
+        ResumeMode::UseResult,
+        None,
+    )];
+
+    let plan = plan_replay(&call, &decisions).unwrap().expect("应有决策");
+    assert_eq!(plan, ResumePlan::Cancel);
+}
+
+#[test]
+fn plan_replay_pass_to_tool未实现时明确报错() {
+    let call = suspended_call("call_ask");
+    let decisions = vec![decision(
+        "call_ask",
+        ResumeAction::Resume,
+        ResumeMode::PassToTool,
+        None,
+    )];
+
+    let err = plan_replay(&call, &decisions).unwrap_err();
+    assert!(
+        err.to_string().contains("未支持"),
+        "pass_to_tool 应明确报未支持，实际：{err}"
+    );
+}
+
+#[test]
+fn plan_replay多个挂起调用各自匹配() {
+    let call_a = suspended_call("call_a");
+    let call_b = suspended_call("call_b");
+    let decisions = vec![
+        decision(
+            "call_a",
+            ResumeAction::Resume,
+            ResumeMode::UseResult,
+            Some(json!("A 的回答")),
+        ),
+        decision("call_b", ResumeAction::Cancel, ResumeMode::UseResult, None),
+    ];
+
+    assert_eq!(
+        plan_replay(&call_a, &decisions).unwrap(),
+        Some(ResumePlan::UseResult(json!("A 的回答")))
+    );
+    assert_eq!(
+        plan_replay(&call_b, &decisions).unwrap(),
+        Some(ResumePlan::Cancel)
+    );
 }

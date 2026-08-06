@@ -645,3 +645,91 @@ fn restore_from_snapshot无system时仍保留快照消息() {
     assert_eq!(session.history.messages.len(), 1);
     assert!(matches!(session.history.messages[0].role, MessageRole::User));
 }
+
+// ════════════════════════════════════════════════════════════════
+// Session::restore_from_snapshot（演进重构步骤 5：挂起状态恢复）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn restore_from_snapshot_waiting时恢复run_status与挂起清单() {
+    use crate::agent::session::{RunStatus, SuspendedCall};
+
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "waiting".into(),
+        turn: 2,
+        cost_usd: 0.02,
+        state: Some(serde_json::json!({
+            "suspended_calls": [
+                {
+                    "tool_use_id": "call_ask",
+                    "tool_name": "ask_user",
+                    "args": {"question": "请提供用户名"}
+                }
+            ]
+        })),
+        messages: vec![Message::assistant_text("等待决策")],
+    };
+    session.restore_from_snapshot(restore);
+
+    // run 状态进入 Waiting，挂起清单从快照 state 恢复
+    assert_eq!(session.run_status, RunStatus::Waiting);
+    assert_eq!(session.suspended_calls.len(), 1);
+    let call = &session.suspended_calls[0];
+    assert_eq!(call.tool_use_id, "call_ask");
+    assert_eq!(call.tool_name, "ask_user");
+    assert!(matches!(call.args, serde_json::Value::Object(_)));
+}
+
+#[test]
+fn restore_from_snapshot_waiting但state无挂起时清单为空() {
+    use crate::agent::session::RunStatus;
+
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "waiting".into(),
+        turn: 1,
+        cost_usd: 0.01,
+        state: Some(serde_json::json!({"other": 1})),
+        messages: vec![],
+    };
+    session.restore_from_snapshot(restore);
+
+    assert_eq!(session.run_status, RunStatus::Waiting);
+    assert!(session.suspended_calls.is_empty());
+}
+
+#[test]
+fn restore_from_snapshot终态映射为Done() {
+    use crate::agent::session::RunStatus;
+
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "completed".into(),
+        turn: 3,
+        cost_usd: 0.05,
+        state: None,
+        messages: vec![],
+    };
+    session.restore_from_snapshot(restore);
+
+    assert_eq!(session.run_status, RunStatus::Done);
+}
+
+#[test]
+fn restore_from_snapshot运行中状态映射为Running() {
+    use crate::agent::session::RunStatus;
+
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "running".into(),
+        turn: 1,
+        cost_usd: 0.01,
+        state: None,
+        messages: vec![],
+    };
+    session.restore_from_snapshot(restore);
+
+    assert_eq!(session.run_status, RunStatus::Running);
+    assert!(session.suspended_calls.is_empty());
+}

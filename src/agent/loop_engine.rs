@@ -12,11 +12,14 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
+
 use crate::agent::hook::{HookContext, HookDecision, HookEngine};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
 use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
+use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{Message, ToolCall, ToolResult};
 
 // ════════════════════════════════════════════════════════════════
@@ -122,13 +125,30 @@ impl LoopEngine {
         if let Some(ref store) = self.store {
             let restore = store.load_checkpoint(session.config.max_context_window).await?;
             session.restore_from_snapshot(restore);
+
+            // ── 挂起恢复（演进重构步骤 5）──
+            // Waiting + 决策表存在未消费决策 → 消费决策并重放挂起调用；
+            // 仍有未解决挂起（部分恢复 / 尚无决策）→ 直接返回 Suspended，不追加新输入。
+            if session.run_status == RunStatus::Waiting
+                && self.consume_and_replay(session).await?
+            {
+                return Ok(LoopOutcome::Suspended {
+                    text: String::new(),
+                    suspended_calls: session.suspended_calls.clone(),
+                });
+            }
         }
 
-        let user_msg = Message::user(user_input);
-        session.append(user_msg.clone());
+        // 追加用户输入（resume 等恢复入口传空串 → 跳过，避免写入空用户消息）
+        let mut seed_messages: Vec<(Message, Option<i32>)> = Vec::new();
+        if !user_input.is_empty() {
+            let user_msg = Message::user(user_input);
+            session.append(user_msg.clone());
+            seed_messages.push((user_msg, None));
+        }
 
         // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）
-        let outcome = self.run_inner(session, vec![(user_msg, None)]).await?;
+        let outcome = self.run_inner(session, seed_messages).await?;
 
         // ── 最终状态落盘（checkpoint 唯一写入口）──
         // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过
@@ -161,6 +181,42 @@ impl LoopEngine {
         Ok(outcome)
     }
 
+    /// 恢复挂起的 run（演进重构步骤 5）
+    ///
+    /// 状态驱动恢复（`agent-contract.md` §5）：无独立 ResumeInput——
+    /// 恢复 = 写入决策 + 重跑 `run()` 主流程（checkpoint 恢复 → 消费决策 → replay → 继续 step loop）。
+    ///
+    /// 保证（`agent-contract.md` §10）：
+    /// - 目标 conversation 非 `waiting` 状态 → 报错退出（无挂起可恢复）
+    /// - 模式 `pass_to_tool` 本期未实现 → 明确报错，不静默降级
+    pub async fn resume(
+        &self,
+        session: &mut Session,
+        decisions: &[ResumeDecision],
+    ) -> anyhow::Result<LoopOutcome> {
+        let store = self
+            .store
+            .as_ref()
+            .context("resume 仅支持持久化模式（--conversation-id 必填）")?;
+
+        // 1. 状态校验：目标 conversation 必须处于 waiting
+        let restore = store
+            .load_checkpoint(session.config.max_context_window)
+            .await?;
+        if restore.status != "waiting" {
+            anyhow::bail!(
+                "conversation 无挂起可恢复（当前状态：{}，仅 waiting 可恢复）",
+                restore.status
+            );
+        }
+
+        // 2. 写入决策（按 tool_use_id 幂等：最后一次为准）
+        store.save_resume_decisions(decisions).await?;
+
+        // 3. 重跑 run 主流程（内部再次 checkpoint 恢复 + 消费决策 + replay），不追加用户消息
+        self.run(session, "").await
+    }
+
     /// StepEnd 持久化（演进重构步骤 3）——唯一写入口 `checkpoint()` 的薄封装
     ///
     /// 纯内存模式（`store = None`）下为空操作。
@@ -184,6 +240,115 @@ impl LoopEngine {
             store.checkpoint(&delta).await?;
         }
         Ok(())
+    }
+
+    /// 消费恢复决策并重放挂起调用（演进重构步骤 5）
+    ///
+    /// 在 `run()` 恢复阶段调用：`Waiting` 状态 + 决策表有未消费决策时，
+    /// 按决策重放 / 注入挂起调用结果，再进入 step loop 继续。
+    ///
+    /// 部分恢复语义（plan 04 设计要点 2）：只有已提交决策的调用被解决，
+    /// 其余保持挂起；返回 `true` 表示仍有挂起（调用方应直接返回 `Suspended`）。
+    async fn consume_and_replay(&self, session: &mut Session) -> anyhow::Result<bool> {
+        let store = self
+            .store
+            .as_ref()
+            .context("consume_and_replay 仅在持久化模式调用")?;
+        let decisions = store.load_pending_decisions().await?;
+        if decisions.is_empty() {
+            // 无决策 → 保持挂起（等待更多决策）
+            return Ok(true);
+        }
+
+        let turn = session.budget.turns as i32;
+        let ctx = session.tool_context();
+
+        let mut messages: Vec<(Message, Option<i32>)> = Vec::new();
+        let mut execs: Vec<ToolExecRecord> = Vec::new();
+        let mut remaining: Vec<SuspendedCall> = Vec::new();
+
+        // 先克隆挂起清单，避免与 session.append 的可变借用冲突
+        let suspended = session.suspended_calls.clone();
+        for call in &suspended {
+            match plan_replay(call, &decisions)? {
+                Some(ResumePlan::Replay) => {
+                    // 以原参数重新执行挂起工具（经 Hook 拦截 + 审计记录）
+                    let tool_call = ToolCall {
+                        id: call.tool_use_id.clone(),
+                        name: call.tool_name.clone(),
+                        args: call.args.clone(),
+                    };
+                    let (results, mut exec_recs) =
+                        self.dispatch_tools(&[tool_call], &ctx, turn as usize).await?;
+                    if let Some(result) = results.into_iter().next() {
+                        let msg = Message::tool_result(&result);
+                        messages.push((msg.clone(), Some(turn)));
+                        session.append(msg);
+                        execs.append(&mut exec_recs);
+                    }
+                }
+                Some(ResumePlan::UseResult(value)) => {
+                    let result = ToolResult::ok(&call.tool_use_id, value_to_text(value));
+                    let msg = Message::tool_result(&result);
+                    messages.push((msg.clone(), Some(turn)));
+                    session.append(msg);
+                    execs.push(ToolExecRecord {
+                        turn,
+                        tool_name: call.tool_name.clone(),
+                        tool_use_id: Some(call.tool_use_id.clone()),
+                        args: call.args.clone(),
+                        result_summary: result.content.clone(),
+                        is_error: false,
+                        denied_by_hook: Some("use_result".into()),
+                        duration_ms: 0,
+                    });
+                }
+                Some(ResumePlan::Cancel) => {
+                    let result = ToolResult::error(&call.tool_use_id, "已取消");
+                    let msg = Message::tool_result(&result);
+                    messages.push((msg.clone(), Some(turn)));
+                    session.append(msg);
+                    execs.push(ToolExecRecord {
+                        turn,
+                        tool_name: call.tool_name.clone(),
+                        tool_use_id: Some(call.tool_use_id.clone()),
+                        args: call.args.clone(),
+                        result_summary: result.content.clone(),
+                        is_error: true,
+                        denied_by_hook: Some("cancel".into()),
+                        duration_ms: 0,
+                    });
+                }
+                None => {
+                    // 未提交决策 → 保持挂起（部分恢复）
+                    remaining.push(call.clone());
+                }
+            }
+        }
+
+        // 更新会话状态：全部解决 → Running；仍有挂起 → Waiting（部分恢复）
+        let still_suspended = !remaining.is_empty();
+        session.suspended_calls = remaining.clone();
+        session.run_status = if still_suspended {
+            RunStatus::Waiting
+        } else {
+            RunStatus::Running
+        };
+
+        // 落盘：replay 结果 + 新状态（唯一写入口 checkpoint）
+        let state = if still_suspended {
+            Some(serde_json::json!({ "suspended_calls": remaining }))
+        } else {
+            None
+        };
+        let status = if still_suspended { "waiting" } else { "running" };
+        self.persist_step(session, messages, execs, status, state)
+            .await?;
+
+        // 消费决策（软删）
+        store.consume_decisions().await?;
+
+        Ok(still_suspended)
     }
 
     /// 内层循环（不含最终状态更新，由 run() 统一处理）
@@ -449,5 +614,55 @@ impl LoopEngine {
         };
 
         (result, exec)
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// 挂起恢复计划（演进重构步骤 5：纯逻辑，供 consume_and_replay 使用）
+// ════════════════════════════════════════════════════════════════
+
+/// 单个挂起调用的恢复计划
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ResumePlan {
+    /// 以原参数重新执行挂起工具
+    Replay,
+    /// 用决策值作为工具结果注入
+    UseResult(serde_json::Value),
+    /// 注入取消错误结果
+    Cancel,
+}
+
+/// 为挂起调用匹配决策并生成恢复计划（纯逻辑）
+///
+/// - 无匹配决策 → `Ok(None)`（保持挂起，部分恢复）
+/// - `pass_to_tool` 本期未实现 → 明确报错（`agent-contract.md` §10，不静默降级）
+pub(crate) fn plan_replay(
+    call: &SuspendedCall,
+    decisions: &[ResumeDecision],
+) -> anyhow::Result<Option<ResumePlan>> {
+    let decision = match decisions.iter().find(|d| d.tool_use_id == call.tool_use_id) {
+        Some(d) => d,
+        None => return Ok(None),
+    };
+    match decision.action {
+        ResumeAction::Cancel => Ok(Some(ResumePlan::Cancel)),
+        ResumeAction::Resume => match decision.mode {
+            ResumeMode::Replay => Ok(Some(ResumePlan::Replay)),
+            ResumeMode::UseResult => Ok(Some(ResumePlan::UseResult(
+                decision.value.clone().unwrap_or(serde_json::Value::Null),
+            ))),
+            ResumeMode::PassToTool => anyhow::bail!(
+                "resume 模式 pass_to_tool 未支持（tool_use_id={}）",
+                call.tool_use_id
+            ),
+        },
+    }
+}
+
+/// 决策值转文本：字符串原样返回，其他类型 JSON 序列化
+fn value_to_text(v: serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s,
+        other => other.to_string(),
     }
 }

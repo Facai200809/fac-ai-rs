@@ -56,6 +56,10 @@ pub async fn run(cfg: &AppConfig, cmd: AgentCommand) -> anyhow::Result<()> {
             input,
             max_turns,
         } => run_loop(cfg, conversation_id, &input, max_turns).await,
+        AgentCommand::Resume {
+            conversation_id,
+            decisions,
+        } => resume_loop(cfg, conversation_id, decisions).await,
         AgentCommand::Demo { kind } => provider::run_demo(&cfg.agent.llm, &kind).await,
     }
 }
@@ -74,55 +78,19 @@ pub async fn run_loop(
     user_input: &str,
     max_turns: usize,
 ) -> anyhow::Result<()> {
-    // 1. 构造 Provider
+    // 1. 构造 Provider / 工具注册表 / Hook 引擎（两种模式共用）
     let provider = provider::build_provider(&cfg.agent.llm)?;
+    let registry = build_registry(cfg);
+    let hooks = build_hooks();
 
-    // 2. 构造工具注册表
-    //    workspace 不再在构造时传入，运行时从 ToolContext 动态获取
-    let mut registry = tool::ToolRegistry::new();
-    let deno_path = PathBuf::from(&cfg.agent.deno_path);
-    tool::builtin::register_builtin_tools(&mut registry, &deno_path);
-
-    // 3. 构造 Hook 引擎
-    let mut hooks = hook::HookEngine::new();
-    hooks.register(Arc::new(hook::AuditHook));
-    hooks.register(Arc::new(hook::DoomLoopHook::new(10, 5)));
-
-    // 4. 根据 conversation_id 是否存在分两条路径
+    // 2. 根据 conversation_id 是否存在分两条路径
     let outcome = match conversation_id {
         Some(conv_id) => {
             // ── DB 持久化模式 ──
-            let db = crate::shared::db::connector::connect(&cfg.database).await?;
-            let ctx = crate::agent::store::ConversationContext::new(db, conv_id).await?;
-            ctx.update_status("running", 0, 0.0).await?;
-
-            let session_config = session::SessionConfig {
-                system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-                workspace_root: PathBuf::from(&cfg.agent.workspace),
-                max_turns,
-                max_cost_usd: cfg.agent.max_cost_usd,
-                tool_timeout_secs: cfg.agent.tool_timeout_secs,
-                ..Default::default()
-            };
-            let mut session = session::Session::new(
-                session_config,
-                conv_id,
-                ctx.tenant_id(),
-                ctx.user_id(),
-            );
-            session.ensure_workspace().await?;
-
-            // 构造 RedisStreamSink——流式事件发布到 redis pub/sub
-            let redis_pool = redis_connector::create_pool(&cfg.redis)?;
-            let sink = Arc::new(provider::RedisStreamSink::new(
-                redis_pool,
-                conv_id,
-                session.id.clone(),
-            ));
-
-            let engine = loop_engine::LoopEngine::new(
-                provider, registry, hooks, Some(ctx), sink,
-            );
+            let (engine, mut session) = build_persistent_engine(
+                cfg, provider, registry, hooks, conv_id, max_turns, true,
+            )
+            .await?;
             engine.run(&mut session, user_input).await?
         }
         None => {
@@ -148,7 +116,104 @@ pub async fn run_loop(
         }
     };
 
-    // 5. 输出结果
+    // 3. 输出结果
+    print_outcome(outcome);
+    Ok(())
+}
+
+/// 装配持久化模式的运行组件（provider/registry/hooks/ctx/session/sink/engine）
+///
+/// `mark_running` 为 true 时入口处同步 `chat_conversations.status = running`（run 入口使用）；
+/// resume 入口传 false，避免在状态校验前误标 running。
+async fn build_persistent_engine(
+    cfg: &AppConfig,
+    provider: Box<dyn provider::LlmProvider>,
+    registry: tool::ToolRegistry,
+    hooks: hook::HookEngine,
+    conversation_id: i64,
+    max_turns: usize,
+    mark_running: bool,
+) -> anyhow::Result<(loop_engine::LoopEngine, session::Session)> {
+    let db = crate::shared::db::connector::connect(&cfg.database).await?;
+    let ctx = crate::agent::store::ConversationContext::new(db, conversation_id).await?;
+    if mark_running {
+        ctx.update_status("running", 0, 0.0).await?;
+    }
+
+    let session_config = session::SessionConfig {
+        system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+        workspace_root: PathBuf::from(&cfg.agent.workspace),
+        max_turns,
+        max_cost_usd: cfg.agent.max_cost_usd,
+        tool_timeout_secs: cfg.agent.tool_timeout_secs,
+        ..Default::default()
+    };
+    let session = session::Session::new(
+        session_config,
+        conversation_id,
+        ctx.tenant_id(),
+        ctx.user_id(),
+    );
+    session.ensure_workspace().await?;
+
+    // 构造 RedisStreamSink——流式事件发布到 redis pub/sub
+    let redis_pool = redis_connector::create_pool(&cfg.redis)?;
+    let sink = Arc::new(provider::RedisStreamSink::new(
+        redis_pool,
+        conversation_id,
+        session.id.clone(),
+    ));
+
+    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink);
+    Ok((engine, session))
+}
+
+/// 恢复挂起的 run（演进重构步骤 5）
+///
+/// 决策经 `agent_resume_decisions` 表提交后，按持久化模式重跑 run 主流程
+/// （checkpoint 恢复 → 消费决策 → replay 挂起调用 → 继续 step loop）。
+pub async fn resume_loop(
+    cfg: &AppConfig,
+    conversation_id: i64,
+    decisions: Vec<ResumeDecision>,
+) -> anyhow::Result<()> {
+    let provider = provider::build_provider(&cfg.agent.llm)?;
+    let registry = build_registry(cfg);
+    let hooks = build_hooks();
+
+    let (engine, mut session) = build_persistent_engine(
+        cfg,
+        provider,
+        registry,
+        hooks,
+        conversation_id,
+        cfg.agent.max_turns,
+        false,
+    )
+    .await?;
+    let outcome = engine.resume(&mut session, &decisions).await?;
+    print_outcome(outcome);
+    Ok(())
+}
+
+/// 构造工具注册表（内置工具集）
+fn build_registry(cfg: &AppConfig) -> tool::ToolRegistry {
+    let mut registry = tool::ToolRegistry::new();
+    let deno_path = PathBuf::from(&cfg.agent.deno_path);
+    tool::builtin::register_builtin_tools(&mut registry, &deno_path);
+    registry
+}
+
+/// 构造 Hook 引擎（审计 + 死循环检测）
+fn build_hooks() -> hook::HookEngine {
+    let mut hooks = hook::HookEngine::new();
+    hooks.register(Arc::new(hook::AuditHook));
+    hooks.register(Arc::new(hook::DoomLoopHook::new(10, 5)));
+    hooks
+}
+
+/// 输出 loop 结果到终端（CLI 占位输出，`coding-rule.md` §3 豁免 println!）
+fn print_outcome(outcome: loop_engine::LoopOutcome) {
     match outcome {
         loop_engine::LoopOutcome::Completed { text } => {
             println!("{text}");
@@ -171,8 +236,83 @@ pub async fn run_loop(
             println!("使用 `mas agent resume` 提交决策后继续");
         }
     }
+}
 
-    Ok(())
+// ════════════════════════════════════════════════════════════════
+// 挂起恢复决策类型（演进重构步骤 5）
+// ════════════════════════════════════════════════════════════════
+
+/// 恢复决策动作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeAction {
+    /// 恢复执行
+    Resume,
+    /// 取消挂起调用
+    Cancel,
+}
+
+impl ResumeAction {
+    /// DB 存储字符串
+    pub fn to_db_str(&self) -> &'static str {
+        match self {
+            ResumeAction::Resume => "resume",
+            ResumeAction::Cancel => "cancel",
+        }
+    }
+
+    /// 从 DB 字符串解析（未知值返回 None）
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "resume" => Some(ResumeAction::Resume),
+            "cancel" => Some(ResumeAction::Cancel),
+            _ => None,
+        }
+    }
+}
+
+/// 恢复模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeMode {
+    /// 以原参数重新执行挂起工具
+    Replay,
+    /// 用决策 value 作为工具结果注入
+    UseResult,
+    /// 将决策转交工具处理（预留，本期未实现）
+    PassToTool,
+}
+
+impl ResumeMode {
+    /// DB 存储字符串
+    pub fn to_db_str(&self) -> &'static str {
+        match self {
+            ResumeMode::Replay => "replay",
+            ResumeMode::UseResult => "use_result",
+            ResumeMode::PassToTool => "pass_to_tool",
+        }
+    }
+
+    /// 从 DB 字符串解析（未知值返回 None）
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "replay" => Some(ResumeMode::Replay),
+            "use_result" => Some(ResumeMode::UseResult),
+            "pass_to_tool" => Some(ResumeMode::PassToTool),
+            _ => None,
+        }
+    }
+}
+
+/// 一条挂起恢复决策（对应一个 tool_use_id）
+#[derive(Debug, Clone)]
+pub struct ResumeDecision {
+    /// 对应挂起的工具调用 ID
+    pub tool_use_id: String,
+    /// 动作：恢复 / 取消
+    pub action: ResumeAction,
+    /// 恢复模式
+    pub mode: ResumeMode,
+    /// use_result 时的决策结果内容（pass_to_tool 预留）
+    pub value: Option<serde_json::Value>,
 }
 
 /// Agent 子命令（由 cli/agent.rs 通过 clap 派生后传入）
@@ -189,6 +329,13 @@ pub enum AgentCommand {
         input: String,
         /// 最大轮次
         max_turns: usize,
+    },
+    /// 恢复挂起的 run（提交决策后按持久化模式重跑，演进重构步骤 5）
+    Resume {
+        /// 挂起的 Conversation ID
+        conversation_id: i64,
+        /// 提交的恢复决策（可多个，按 tool_use_id 幂等）
+        decisions: Vec<ResumeDecision>,
     },
     /// Provider 验证 demo（保留）
     Demo {

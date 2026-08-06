@@ -15,8 +15,9 @@ use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
 
+use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::db::operator;
-use crate::shared::models::agent::{run_snapshot, tool_execution};
+use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution};
 use crate::shared::models::base;
 use crate::shared::models::chat::{conversation, message};
 use crate::shared::models::memory::hot;
@@ -349,6 +350,89 @@ impl ConversationContext {
             messages,
         })
     }
+
+    // ════════════════════════════════════════════════════════════════
+    // 演进重构步骤 5：挂起恢复决策（agent_resume_decisions 表）
+    // ════════════════════════════════════════════════════════════════
+
+    /// 写入恢复决策（按 tool_use_id 幂等：已存在则更新，最后一次为准）
+    ///
+    /// 对应 `database-contract.md` §5 决策表 + 复合索引 `(conversation_id, tool_use_id)`，
+    /// 防止重复提交覆盖决策。
+    pub async fn save_resume_decisions(&self, decisions: &[ResumeDecision]) -> anyhow::Result<()> {
+        for d in decisions {
+            let existing = resume_decision::Entity::find()
+                .filter(resume_decision::Column::ConversationId.eq(self.conversation_id))
+                .filter(resume_decision::Column::ToolUseId.eq(&d.tool_use_id))
+                .filter(resume_decision::Column::DeletedAt.is_null())
+                .one(&self.db)
+                .await?;
+
+            if let Some(model) = existing {
+                let mut active: resume_decision::ActiveModel = model.into();
+                active.action = Set(d.action.to_db_str().to_string());
+                active.mode = Set(d.mode.to_db_str().to_string());
+                active.value = Set(d.value.clone());
+                resume_decision::Entity::update(active).exec(&self.db).await?;
+            } else {
+                let active = resume_decision::ActiveModel {
+                    tenant_id: Set(self.tenant_id),
+                    conversation_id: Set(self.conversation_id),
+                    tool_use_id: Set(d.tool_use_id.clone()),
+                    action: Set(d.action.to_db_str().to_string()),
+                    mode: Set(d.mode.to_db_str().to_string()),
+                    value: Set(d.value.clone()),
+                    ..Default::default()
+                };
+                resume_decision::Entity::insert(active).exec(&self.db).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 读取该 conversation 全部未消费决策（时间正序）
+    pub async fn load_pending_decisions(&self) -> anyhow::Result<Vec<ResumeDecision>> {
+        let rows = resume_decision::Entity::find()
+            .filter(resume_decision::Column::ConversationId.eq(self.conversation_id))
+            .filter(resume_decision::Column::DeletedAt.is_null())
+            .order_by_asc(resume_decision::Column::CreatedAt)
+            .all(&self.db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(model_to_resume_decision)
+            .collect())
+    }
+
+    /// 消费决策（软删该 conversation 全部未消费决策）
+    ///
+    /// `run_snapshots.state` 中的 `suspended_calls` 由随后的恢复 checkpoint
+    /// 统一重写（部分恢复时保留未解决调用，全部解决时清空），不在本方法内二次修改，
+    /// 避免与 checkpoint 的 upsert 产生写序冲突。
+    pub async fn consume_decisions(&self) -> anyhow::Result<()> {
+        let rows = resume_decision::Entity::find()
+            .filter(resume_decision::Column::ConversationId.eq(self.conversation_id))
+            .filter(resume_decision::Column::DeletedAt.is_null())
+            .all(&self.db)
+            .await?;
+        for row in rows {
+            let active: resume_decision::ActiveModel = row.into();
+            operator::soft_delete(&self.db, active).await?;
+        }
+        Ok(())
+    }
+}
+
+/// DB 决策 Model → 核心 ResumeDecision（action/mode 解析失败时返回 None）
+fn model_to_resume_decision(m: resume_decision::Model) -> Option<ResumeDecision> {
+    let action = ResumeAction::from_db_str(&m.action)?;
+    let mode = ResumeMode::from_db_str(&m.mode)?;
+    Some(ResumeDecision {
+        tool_use_id: m.tool_use_id,
+        action,
+        mode,
+        value: m.value,
+    })
 }
 
 // ── 内部工具函数 ──

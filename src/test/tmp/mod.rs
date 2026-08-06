@@ -12,3 +12,4 @@ pub mod checkpoint;
 pub mod db_conn;
 pub mod migrate;
 pub mod redis_conn;
+pub mod resume_decisions;
