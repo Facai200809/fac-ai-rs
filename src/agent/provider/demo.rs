@@ -10,6 +10,8 @@
 //!
 //! 所有函数需活体 LLM 连接，无法单元测试。
 // selfcheck:ignore-coverage
+// selfcheck:ignore-println
+// demo 的 println! 为 CLI 验证输出（coding-rule.md §3 豁免），非日志用途。
 
 use super::extra::{chat_with_format, chat_with_tool};
 

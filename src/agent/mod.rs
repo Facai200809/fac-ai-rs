@@ -7,6 +7,10 @@
 //! - HookEngine：工具调用拦截/审计
 //! - Session：会话状态与预算
 
+// selfcheck:ignore-println
+// 本文件 print_outcome 中的 println! 为 CLI 占位输出（coding-rule.md §3 豁免），
+// 非日志用途；其余日志一律使用 tracing。标记豁免避免每次变更误报 WARN。
+
 /// 工具子系统（步骤 1+2+7+8）：Tool trait + ToolRegistry + 内置工具
 pub mod tool;
 /// Hook 引擎（步骤 3）：PreToolUse / PostToolUse 拦截点

@@ -5,6 +5,9 @@
 //! - 调用 agent 执行长任务
 //! - 结果写回 DB
 
+// selfcheck:ignore-println
+// 本文件 println! 为 CLI 占位输出（coding-rule.md §3 豁免），日志使用 tracing。
+
 use crate::shared::config::loader::AppConfig;
 
 pub fn run(_cfg: &AppConfig) -> anyhow::Result<()> {

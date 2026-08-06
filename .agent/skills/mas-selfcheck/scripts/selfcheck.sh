@@ -215,9 +215,28 @@ check_pattern WARN "非测试代码中的 .unwrap()/.expect()" \
   "\.(unwrap|expect)\(" ":[0-9]+:[[:space:]]*//" \
   "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
 
-check_pattern WARN "业务模块中的 println!（应改用 tracing）" \
-  "(^|[^e])println!" "" \
-  "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/"
+# println! 检查：排除注释行（///、//!、//）避免 doc 注释误报；
+# 排除带 selfcheck:ignore-println 文件标记的（CLI 占位输出豁免，coding-rule.md §3）
+_PRINTLN_FILES=""
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  grep -q 'selfcheck:ignore-println' "$f" 2>/dev/null && continue
+  _PRINTLN_FILES="${_PRINTLN_FILES}${f}
+"
+done <<< "$(get_files_under "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/" "$SRC/shared/")"
+
+if [ -z "$_PRINTLN_FILES" ]; then
+  pass "业务模块中的 println!（应改用 tracing）（无新代码或已豁免）"
+else
+  _PRINTLN_HITS=$(grep -rn -E "(^|[^e])println!" $(echo "$_PRINTLN_FILES") 2>/dev/null \
+    | grep -v -E ":[0-9]+:[[:space:]]*//" || true)
+  if [ -z "$_PRINTLN_HITS" ]; then
+    pass "业务模块中的 println!（应改用 tracing）"
+  else
+    warn "业务模块中的 println!（应改用 tracing，CLI 占位输出请加 selfcheck:ignore-println 标记）"
+    while IFS= read -r line; do detail "$line"; done <<< "$_PRINTLN_HITS"
+  fi
+fi
 
 # ════════════════════════════════════════════
 # §5 Entity 约定
@@ -340,6 +359,54 @@ else
 fi
 
 # ════════════════════════════════════════════
+# §10 Agent 运行时边界（coding-rule.md §10，plan 04 引入）
+# 红线承载点为固定文件，全量检查（不受增量限制，防止回归）
+# ════════════════════════════════════════════
+section "§10 Agent 运行时边界"
+
+_LOOP_FILE="$SRC/agent/loop_engine.rs"
+_HOOK_TRAIT="$SRC/agent/hook/trait.rs"
+
+if [ -f "$_LOOP_FILE" ]; then
+  # §10.1 / §10.5：运行时主路径写入口唯一（应无散落 save_msg/update_status/save_tool_execution）
+  _LOOP_WRITE_HITS=$(grep -nE '\.save_msg\(|\.update_status\(|\.save_tool_execution\(' "$_LOOP_FILE" 2>/dev/null || true)
+  if [ -z "$_LOOP_WRITE_HITS" ]; then
+    pass "运行时主路径无散落写入口（§10.1，仅 checkpoint 可写）"
+  else
+    fail "运行时主路径发现散落写入口（§10.1 红线，必须经 checkpoint() 唯一入口）"
+    while IFS= read -r line; do detail "$line"; done <<< "$_LOOP_WRITE_HITS"
+  fi
+
+  # §10.1 正向：唯一写入口 checkpoint() 必须存在
+  if grep -q '\.checkpoint(' "$_LOOP_FILE" 2>/dev/null; then
+    pass "运行时主路径存在 checkpoint() 唯一写入口（§10.1）"
+  else
+    fail "运行时主路径缺少 checkpoint() 唯一写入口（§10.1）"
+  fi
+
+  # §10.4：推理相位注入必须接线（before/after_inference）
+  if grep -q 'run_before_inference' "$_LOOP_FILE" && grep -q 'run_after_inference' "$_LOOP_FILE"; then
+    pass "推理相位注入已接线（§10.4：run_before/after_inference）"
+  else
+    fail "推理相位注入未接线（§10.4：缺少 run_before/after_inference 调用）"
+  fi
+fi
+
+# §10.3 / §10.4 契约符号完整性：HookDecision 变体与相位点不得被误删（防回归）
+if [ -f "$_HOOK_TRAIT" ]; then
+  _MISSING_SYMBOLS=""
+  for _sym in Suspend SetResult BeforeInference AfterInference; do
+    grep -q "$_sym" "$_HOOK_TRAIT" 2>/dev/null || _MISSING_SYMBOLS="${_MISSING_SYMBOLS}${_sym} "
+  done
+  if [ -z "$_MISSING_SYMBOLS" ]; then
+    pass "Hook 契约符号完整（Suspend/SetResult/Before/AfterInference）"
+  else
+    fail "Hook 契约符号缺失：${_MISSING_SYMBOLS}（§10.3/§10.4 契约回归）"
+    detail "检查 src/agent/hook/trait.rs 是否误删了 HookDecision 变体或 HookPoint 相位"
+  fi
+fi
+
+# ════════════════════════════════════════════
 # §行为契约同步
 # 检测涉及行为契约的源码变更是否已同步到 spec/
 # 契约映射：models/db → database, schema/handler → api, middleware/auth → auth, migration → migration
@@ -355,9 +422,52 @@ elif [ "$ALL" -eq 1 ]; then
 elif [ -z "$CHANGED_FILES" ]; then
   pass "行为契约同步检查（无新代码）"
 else
-  # 契约同步检测函数
-  # 用法: check_contract_sync <源码路径前缀> <spec文件名> <描述>
   _contract_touched=0
+
+  # ── 内容级判定（优先）：新增表名 / 迁移名必须已出现在对应 spec ──
+  # 修复「spec 在更早提交已同步 → diff 基判定误报 WARN」问题：
+  # 从变更源码提取契约标识符（表名 / 迁移名），逐个 grep spec 文件确认已收录。
+  check_contract_content() {
+    local desc="$1" spec_file="$2" prefix="$3"
+    local files ids=""
+    files=$(get_files_under "$prefix")
+    [ -z "$files" ] && return
+    _contract_touched=1
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      grep -q 'selfcheck:ignore-contract' "$f" 2>/dev/null && continue
+      case "$f" in
+        "$SRC/shared/models/"*)
+          ids="${ids}$(grep -oE 'entity_base(_with_tenant)?!\s*\("[a-z0-9_]+"' "$f" 2>/dev/null | sed -E 's/.*"([a-z0-9_]+)"/\1/')
+"
+          ;;
+        "$SRC/migration/"*)
+          [ "$(basename "$f")" = "mod.rs" ] && continue
+          ids="${ids}$(basename "$f" .rs)
+"
+          ;;
+      esac
+    done <<< "$files"
+    ids=$(printf '%s' "$ids" | sort -u | grep -v '^$' || true)
+    [ -z "$ids" ] && return
+    local missing=""
+    while IFS= read -r id; do
+      [ -z "$id" ] && continue
+      grep -qF "$id" "$spec_file" 2>/dev/null || missing="${missing}${id} "
+    done <<< "$ids"
+    if [ -z "$missing" ]; then
+      pass "$desc — 契约已同步"
+    else
+      warn "$desc — spec 未包含新增标识符：${missing}"
+      detail "请检查 $spec_file 是否需要同步"
+    fi
+  }
+
+  check_contract_content "数据库表结构（models）" "$ROOT/spec/database-contract.md" "$SRC/shared/models/"
+  check_contract_content "迁移脚本（migration）" "$ROOT/spec/migration-contract.md" "$SRC/migration/"
+
+  # ── diff 基判定（兜底）：其余契约类型（db/schema/handler/router/error/middleware/auth）──
+  # 用法: check_contract_sync <源码路径前缀> <spec文件名> <描述>
   check_contract_sync() {
     local src_prefix="$1" spec_name="$2" desc="$3"
     local src_changed=0 has_unignored=0
@@ -383,7 +493,6 @@ else
     fi
   }
 
-  check_contract_sync "$SRC/shared/models/"   "database-contract.md" "数据库表结构（models）"
   check_contract_sync "$SRC/shared/db/"       "database-contract.md" "查询层/操作层（db）"
   check_contract_sync "$SRC/shared/schema/"   "api-contract.md"      "DTO/请求响应（schema）"
   check_contract_sync "$SRC/gateway/handler/" "api-contract.md"      "API 端点（handler）"
@@ -391,7 +500,6 @@ else
   check_contract_sync "$SRC/gateway/error.rs" "api-contract.md"      "错误码（error）"
   check_contract_sync "$SRC/gateway/middleware/" "auth-contract.md"  "认证中间件（middleware）"
   check_contract_sync "$SRC/shared/auth/"    "auth-contract.md"     "密码/认证逻辑（auth）"
-  check_contract_sync "$SRC/migration/"      "migration-contract.md" "迁移脚本（migration）"
 
   [ "$_contract_touched" -eq 0 ] && pass "行为契约同步检查（无契约相关变更）"
 fi
