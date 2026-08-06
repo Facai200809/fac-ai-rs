@@ -402,9 +402,10 @@ async fn finish_tool无summary返回空字符串() {
 // ════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn ask_user_tool标记为终止工具() {
+async fn ask_user_tool标记为挂起工具() {
     let tool = AskUserTool;
-    assert!(tool.is_terminal(), "AskUserTool 应为终止工具");
+    // 演进重构步骤 4：ask_user 从终止工具改为挂起工具（HITL）
+    assert!(!tool.is_terminal(), "AskUserTool 应为挂起工具（非终止）");
 }
 
 #[tokio::test]
@@ -418,6 +419,8 @@ async fn ask_user_tool返回question() {
 
     assert!(!result.is_error);
     assert_eq!(result.content, "请提供用户名");
+    // 挂起信号：suspended == true（不注入 tool_result，run 进入 Waiting）
+    assert!(result.suspended, "AskUserTool 应返回挂起信号");
 }
 
 #[tokio::test]

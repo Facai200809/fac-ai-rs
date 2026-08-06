@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use crate::agent::hook::{HookContext, HookDecision, HookEngine};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
-use crate::agent::session::Session;
-use crate::agent::store::{truncate_str, ConversationContext};
+use crate::agent::session::{RunStatus, Session, SuspendedCall};
+use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::shared::schema::chat::{Message, ToolCall, ToolResult};
 
@@ -39,6 +39,13 @@ pub enum LoopOutcome {
         cost_usd: f64,
         /// 预算耗尽时的部分文本（如有）
         partial: Option<String>,
+    },
+    /// 挂起——等待外部决策（HITL，演进重构步骤 4）
+    Suspended {
+        /// 已产出的部分文本（如 ask_user 的提问）
+        text: String,
+        /// 等待决策的挂起调用清单
+        suspended_calls: Vec<SuspendedCall>,
     },
 }
 
@@ -111,35 +118,81 @@ impl LoopEngine {
         user_input: &str,
     ) -> anyhow::Result<LoopOutcome> {
         // ── INIT ──
-        let user_msg = Message::user(user_input);
+        // 持久化模式：从最新 checkpoint 恢复执行现场（Budget / 状态 / 消息窗口）
         if let Some(ref store) = self.store {
-            store.save_msg(&user_msg, None).await?;
+            let restore = store.load_checkpoint(session.config.max_context_window).await?;
+            session.restore_from_snapshot(restore);
         }
-        session.append(user_msg);
 
-        let outcome = self.run_inner(session).await?;
+        let user_msg = Message::user(user_input);
+        session.append(user_msg.clone());
 
-        // ── 最终状态落盘 ──
-        // LoopEngine 持有 store 所有权，循环结束后在此统一更新最终状态
+        // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）
+        let outcome = self.run_inner(session, vec![(user_msg, None)]).await?;
+
+        // ── 最终状态落盘（checkpoint 唯一写入口）──
+        // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过
         if let Some(ref store) = self.store {
-            let (status, turns, cost) = match &outcome {
-                LoopOutcome::Completed { .. } => {
-                    ("completed", session.budget.turns as i32, session.budget.cost_usd)
-                }
-                LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
-                    ("budget_exhausted", *turns as i32, *cost_usd)
-                }
-            };
-            store.update_status(status, turns, cost).await?;
+            if !matches!(outcome, LoopOutcome::Suspended { .. }) {
+                let (status, turns, cost) = match &outcome {
+                    LoopOutcome::Completed { .. } => (
+                        "completed",
+                        session.budget.turns as i32,
+                        session.budget.cost_usd,
+                    ),
+                    LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
+                        ("budget_exhausted", *turns as i32, *cost_usd)
+                    }
+                    LoopOutcome::Suspended { .. } => unreachable!("已在上方跳过"),
+                };
+                store
+                    .checkpoint(&CheckpointDelta {
+                        messages: Vec::new(),
+                        tool_executions: Vec::new(),
+                        status,
+                        turn: turns,
+                        cost_usd: cost,
+                        state: None,
+                    })
+                    .await?;
+            }
         }
 
         Ok(outcome)
     }
 
+    /// StepEnd 持久化（演进重构步骤 3）——唯一写入口 `checkpoint()` 的薄封装
+    ///
+    /// 纯内存模式（`store = None`）下为空操作。
+    async fn persist_step(
+        &self,
+        session: &Session,
+        messages: Vec<(Message, Option<i32>)>,
+        execs: Vec<ToolExecRecord>,
+        status: &'static str,
+        state: Option<serde_json::Value>,
+    ) -> anyhow::Result<()> {
+        if let Some(ref store) = self.store {
+            let delta = CheckpointDelta {
+                messages,
+                tool_executions: execs,
+                status,
+                turn: session.budget.turns as i32,
+                cost_usd: session.budget.cost_usd,
+                state,
+            };
+            store.checkpoint(&delta).await?;
+        }
+        Ok(())
+    }
+
     /// 内层循环（不含最终状态更新，由 run() 统一处理）
+    ///
+    /// `seed_messages`：首轮 StepEnd checkpoint 预置消息（run() 注入的用户输入）。
     async fn run_inner(
         &self,
         session: &mut Session,
+        mut seed_messages: Vec<(Message, Option<i32>)>,
     ) -> anyhow::Result<LoopOutcome> {
         loop {
             let turn = session.budget.turns;
@@ -159,31 +212,20 @@ impl LoopEngine {
 
             let assistant_msg = response.to_message();
 
-            // ── 持久化：assistant 消息落盘 ──
-            if let Some(ref store) = self.store {
-                store.save_msg(&assistant_msg, Some(turn as i32)).await?;
-            }
+            // ── 本轮待持久化集合（StepEnd 统一 checkpoint，唯一写入口）──
+            // seed_messages 只用于首轮（用户输入），take 后后续轮次为空
+            let mut delta_messages: Vec<(Message, Option<i32>)> = std::mem::take(&mut seed_messages);
+            let mut delta_execs: Vec<ToolExecRecord> = Vec::new();
+            delta_messages.push((assistant_msg.clone(), Some(turn as i32)));
 
             session.append(assistant_msg);
-
-            // 消费预算
             session.consume_turn(response.cost_usd);
-
-            // ── CAP：预算/状态同步 ──
-            if let Some(ref store) = self.store {
-                store
-                    .update_status(
-                        "running",
-                        session.budget.turns as i32,
-                        session.budget.cost_usd,
-                    )
-                    .await?;
-            }
 
             // ── 终止判断 ──
 
             // EndTurn：正常完成
             if response.stop_reason == StopReason::EndTurn {
+                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
                 return Ok(LoopOutcome::Completed {
                     text: response.text.unwrap_or_default(),
                 });
@@ -191,6 +233,7 @@ impl LoopEngine {
 
             // 预算耗尽
             if session.is_budget_exhausted() {
+                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
                 return Ok(LoopOutcome::BudgetExhausted {
                     turns: session.budget.turns,
                     cost_usd: session.budget.cost_usd,
@@ -200,6 +243,7 @@ impl LoopEngine {
 
             // 非 ToolUse 非 EndTurn（如 MaxTokens）→ 视为完成
             if response.stop_reason != StopReason::ToolUse {
+                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
                 return Ok(LoopOutcome::Completed {
                     text: response.text.unwrap_or_default(),
                 });
@@ -207,19 +251,56 @@ impl LoopEngine {
 
             // ── PLAN + DISPATCH + FEEDBACK ──
             let ctx = session.tool_context();
-            let tool_results = self.dispatch_tools(&response.tool_calls, &ctx, turn).await?;
+            let (tool_results, execs) = self.dispatch_tools(&response.tool_calls, &ctx, turn).await?;
+            delta_execs.extend(execs);
 
-            // ── FEEDBACK ── 工具结果注入上下文
+            // ── 挂起检测（HITL，演进重构步骤 4）──
+            // 挂起结果不注入 tool_result 消息；run 进入 Waiting，等待外部决策
+            let suspended_calls: Vec<SuspendedCall> = response
+                .tool_calls
+                .iter()
+                .filter_map(|call| {
+                    tool_results
+                        .iter()
+                        .any(|r| r.tool_use_id == call.id && r.suspended)
+                        .then(|| SuspendedCall {
+                            tool_use_id: call.id.clone(),
+                            tool_name: call.name.clone(),
+                            args: call.args.clone(),
+                        })
+                })
+                .collect();
+
+            if !suspended_calls.is_empty() {
+                session.run_status = RunStatus::Waiting;
+                session.suspended_calls = suspended_calls.clone();
+                let text = tool_results
+                    .iter()
+                    .find(|r| r.suspended)
+                    .map(|r| r.content.clone())
+                    .unwrap_or_default();
+                tracing::info!(n = suspended_calls.len(), "工具挂起，run 进入 Waiting");
+
+                self.persist_step(
+                    session,
+                    delta_messages,
+                    delta_execs,
+                    "waiting",
+                    Some(serde_json::json!({ "suspended_calls": suspended_calls })),
+                )
+                .await?;
+                return Ok(LoopOutcome::Suspended { text, suspended_calls });
+            }
+
+            // ── FEEDBACK ── 工具结果注入上下文（非挂起结果）
             for result in &tool_results {
                 let msg = Message::tool_result(result);
-                if let Some(ref store) = self.store {
-                    store.save_msg(&msg, Some(turn as i32)).await?;
-                }
+                delta_messages.push((msg.clone(), Some(turn as i32)));
                 session.append(msg);
             }
 
             // ── 终止工具检查 ──
-            // finish / ask_user 等终止工具调用后直接结束循环
+            // finish 等终止工具调用后直接结束循环（最终状态由 run() 末尾 checkpoint）
             for call in &response.tool_calls {
                 if let Some(tool) = self.registry.get(&call.name) {
                     if tool.is_terminal() {
@@ -228,14 +309,14 @@ impl LoopEngine {
                             .find(|r| r.tool_use_id == call.id)
                             .map(|r| r.content.clone())
                             .unwrap_or_default();
-                        tracing::info!(
-                            tool = %call.name,
-                            "终止工具触发，循环结束"
-                        );
+                        tracing::info!(tool = %call.name, "终止工具触发，循环结束");
                         return Ok(LoopOutcome::Completed { text });
                     }
                 }
             }
+
+            // ── StepEnd checkpoint（唯一写入口）──
+            self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
         }
     }
 
@@ -248,14 +329,18 @@ impl LoopEngine {
     /// 3. 有状态组串行逐个执行
     /// 4. 结果按原始调用顺序排序（保证 `tool_use_id` 对应正确）
     ///
+    /// 返回 `(工具结果, 工具执行审计记录)`——审计不再散落写库，
+    /// 由 StepEnd `checkpoint()` 统一提交（唯一写入口，演进重构步骤 3）。
+    ///
     /// `turn` 参数用于工具执行审计记录。
     async fn dispatch_tools(
         &self,
         calls: &[ToolCall],
         ctx: &ToolContext,
         turn: usize,
-    ) -> anyhow::Result<Vec<ToolResult>> {
-        let mut results = Vec::with_capacity(calls.len());
+    ) -> anyhow::Result<(Vec<ToolResult>, Vec<ToolExecRecord>)> {
+        // (result, exec) 绑定排序，保证审计与结果顺序一致
+        let mut pairs: Vec<(ToolResult, ToolExecRecord)> = Vec::with_capacity(calls.len());
 
         // 按 read_only 分两组
         let (read_only, stateful): (Vec<&ToolCall>, Vec<&ToolCall>) = calls
@@ -270,40 +355,28 @@ impl LoopEngine {
         // ── 只读工具：并行 batch 执行 ──
         let ro_futures: Vec<_> = read_only
             .iter()
-            .map(|&call| {
-                Self::execute_single_tool(
-                    &self.hooks,
-                    &self.registry,
-                    self.store.as_ref(),
-                    call,
-                    ctx,
-                    turn,
-                )
-            })
+            .map(|&call| Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, turn))
             .collect();
-
-        let ro_results = futures::future::join_all(ro_futures).await;
-        results.extend(ro_results);
+        pairs.extend(futures::future::join_all(ro_futures).await);
 
         // ── 有状态工具：串行执行 ──
         for &call in &stateful {
-            let result =
-                Self::execute_single_tool(&self.hooks, &self.registry, self.store.as_ref(), call, ctx, turn)
-                    .await;
-            results.push(result);
+            let pair = Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, turn).await;
+            pairs.push(pair);
         }
 
-        // 按原始顺序排序结果（保证 tool_use_id 对应正确）
-        results.sort_by_key(|r| {
+        // 按原始顺序排序（保证 tool_use_id 对应正确）
+        pairs.sort_by_key(|(r, _)| {
             calls.iter().position(|c| c.id == r.tool_use_id).unwrap_or(usize::MAX)
         });
 
-        Ok(results)
+        let (results, execs): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        Ok((results, execs))
     }
 
-    // ── 单个工具执行（含 Hook 拦截 + 审计写入）──────────────
+    // ── 单个工具执行（含 Hook 拦截 + 审计记录构造）──────────────
 
-    /// 执行单个工具，含 PreToolUse / PostToolUse hook + 工具执行审计
+    /// 执行单个工具，含 PreToolUse / PostToolUse hook + 工具执行审计记录
     ///
     /// 设计为关联函数（非 `&self` 方法），以便在并行调度中作为独立 future 创建。
     ///
@@ -312,17 +385,18 @@ impl LoopEngine {
     /// - `Deny`：拦截——不执行工具，`denied_by_hook` 记录为 `"pre_tool_use"`
     /// - `Modify`：用修改后的参数继续执行
     ///
+    /// # 返回
+    /// `(ToolResult, ToolExecRecord)`——审计记录由 StepEnd checkpoint 统一落盘（不在此写库）。
+    ///
     /// # 错误传播分层
     /// - 工具执行失败 → 返回 `ToolResult::error`（agent 自我修正）
-    /// - 审计写入失败 → 仅 `warn!` 日志（不阻塞 loop）
     async fn execute_single_tool(
         hooks: &HookEngine,
         registry: &ToolRegistry,
-        store: Option<&ConversationContext>,
         call: &ToolCall,
         ctx: &ToolContext,
         turn: usize,
-    ) -> ToolResult {
+    ) -> (ToolResult, ToolExecRecord) {
         let hook_ctx = HookContext {
             session_id: ctx.session_id.clone(),
             conversation_id: ctx.conversation_id,
@@ -362,26 +436,18 @@ impl LoopEngine {
         // ── HOOK_POST ──
         hooks.post_tool_use(call, &result, &hook_ctx).await;
 
-        // ── 工具执行审计写入（失败不阻塞 loop） ──
-        if let Some(store) = store {
-            let result_summary = truncate_str(&result.content, 4096);
-            if let Err(e) = store
-                .save_tool_execution(
-                    turn as i32,
-                    &call.name,
-                    Some(&call.id),
-                    &call.args,
-                    &result_summary,
-                    result.is_error,
-                    denied_by_hook,
-                    duration_ms,
-                )
-                .await
-            {
-                tracing::warn!(error = %e, tool = %call.name, "工具执行审计写入失败");
-            }
-        }
+        // ── 工具执行审计记录（截断由 checkpoint 内统一处理，不在此落盘）──
+        let exec = ToolExecRecord {
+            turn: turn as i32,
+            tool_name: call.name.clone(),
+            tool_use_id: Some(call.id.clone()),
+            args: call.args.clone(),
+            result_summary: result.content.clone(),
+            is_error: result.is_error,
+            denied_by_hook: denied_by_hook.map(String::from),
+            duration_ms,
+        };
 
-        result
+        (result, exec)
     }
 }

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 use crate::agent::session::{Budget, Session, SessionConfig};
+use crate::agent::store::CheckpointRestore;
 use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
 
 // ── fixture ──────────────────────────────────────────────
@@ -593,4 +594,54 @@ async fn load_from_db基本流程验证() {
     let session = Session::load_from_db(config, 1, 1, 1, &db).await;
     // 没有数据时不应 panic，返回 Ok
     assert!(session.is_ok());
+}
+
+// ════════════════════════════════════════════════════════════════
+// Session::restore_from_snapshot（演进重构步骤 3：checkpoint 恢复）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn restore_from_snapshot恢复预算与消息窗口() {
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    // 预置一条旧消息（恢复时应被替换为快照消息）
+    session.append(Message::user("旧消息").with_turn(1));
+
+    let restore = CheckpointRestore {
+        status: "completed".into(),
+        turn: 3,
+        cost_usd: 0.05,
+        state: None,
+        messages: vec![Message::assistant_text("恢复的消息")],
+    };
+    session.restore_from_snapshot(restore);
+
+    // Budget 恢复执行现场
+    assert_eq!(session.budget.turns, 3);
+    assert_eq!(session.budget.cost_usd, 0.05);
+    // 快照记录
+    assert!(session.restored.is_some());
+    // history = 原 system + 快照消息（旧 user 消息被替换）
+    assert_eq!(session.history.messages.len(), 2);
+    assert!(matches!(session.history.messages[0].role, MessageRole::System));
+    assert!(matches!(session.history.messages[1].role, MessageRole::Assistant));
+}
+
+#[test]
+fn restore_from_snapshot无system时仍保留快照消息() {
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    // 手动清空历史（无 system 消息的极端场景）
+    session.history.messages.clear();
+
+    let restore = CheckpointRestore {
+        status: "running".into(),
+        turn: 1,
+        cost_usd: 0.01,
+        state: None,
+        messages: vec![Message::user("恢复的消息")],
+    };
+    session.restore_from_snapshot(restore);
+
+    // 无 system 可保留 → 仅快照消息
+    assert_eq!(session.history.messages.len(), 1);
+    assert!(matches!(session.history.messages[0].role, MessageRole::User));
 }

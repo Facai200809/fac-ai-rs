@@ -163,6 +163,13 @@ pub async fn run_loop(
                 println!("（部分结果）{partial}");
             }
         }
+        loop_engine::LoopOutcome::Suspended { text, suspended_calls } => {
+            println!("（挂起）{text}");
+            for sc in &suspended_calls {
+                println!("  - 等待决策: {} ({})", sc.tool_name, sc.tool_use_id);
+            }
+            println!("使用 `mas agent resume` 提交决策后继续");
+        }
     }
 
     Ok(())

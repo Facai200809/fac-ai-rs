@@ -13,11 +13,40 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agent::store::load_recent_messages;
+use crate::agent::store::{load_recent_messages, CheckpointRestore};
 use crate::agent::tool::ToolContext;
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, Message, MessageRole};
+
+// ════════════════════════════════════════════════════════════════
+// RunStatus / SuspendedCall（演进重构步骤 4：HITL 挂起）
+// ════════════════════════════════════════════════════════════════
+
+/// run 生命周期状态（简化版 RunStatus，对应 `agent-contract.md` §5）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    /// 正在执行步骤
+    Running,
+    /// 挂起，等待外部决策（ask_user / Hook Suspend）
+    Waiting,
+    /// 终态
+    Done,
+}
+
+/// 一个挂起中的工具调用（HITL）
+///
+/// 随 checkpoint 持久化到 `agent_run_snapshots.state`（`{"suspended_calls": [...]}`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuspendedCall {
+    /// 对应 LLM 分配的调用 ID
+    pub tool_use_id: String,
+    /// 工具名称
+    pub tool_name: String,
+    /// 调用参数
+    pub args: serde_json::Value,
+}
 
 // ════════════════════════════════════════════════════════════════
 // SessionConfig（会话配置）
@@ -150,6 +179,15 @@ pub struct Session {
 
     /// 隔离 workspace 路径（由 workspace_root + conversation_id 派生）
     pub workspace: PathBuf,
+
+    /// run 生命周期状态（HITL 挂起，演进重构步骤 4）
+    pub run_status: RunStatus,
+
+    /// 挂起中的工具调用清单（run_status == Waiting 时有值）
+    pub suspended_calls: Vec<SuspendedCall>,
+
+    /// 恢复来源的 run 快照（None = 新会话，演进重构步骤 3）
+    pub restored: Option<CheckpointRestore>,
 }
 
 impl Session {
@@ -176,6 +214,9 @@ impl Session {
             history,
             budget,
             workspace,
+            run_status: RunStatus::Running,
+            suspended_calls: Vec::new(),
+            restored: None,
         }
     }
 
@@ -197,6 +238,9 @@ impl Session {
             history,
             budget,
             workspace,
+            run_status: RunStatus::Running,
+            suspended_calls: Vec::new(),
+            restored: None,
         }
     }
 
@@ -272,7 +316,29 @@ impl Session {
             history,
             budget,
             workspace,
+            run_status: RunStatus::Running,
+            suspended_calls: Vec::new(),
+            restored: None,
         })
+    }
+
+    /// 从 checkpoint 恢复执行现场（演进重构步骤 3）
+    ///
+    /// - `Budget` 恢复 turns / cost_usd（崩溃后不归零）
+    /// - history 替换为「首条 system + 恢复的消息窗口」（load_checkpoint 已跳过旧 system）
+    pub fn restore_from_snapshot(&mut self, restore: CheckpointRestore) {
+        self.budget.turns = restore.turn as usize;
+        self.budget.cost_usd = restore.cost_usd;
+        self.restored = Some(restore.clone());
+
+        let mut history = ConversationHistory::default();
+        if let Some(sys) = self.history.messages.first().cloned() {
+            if matches!(sys.role, MessageRole::System) {
+                history.messages.push(sys);
+            }
+        }
+        history.extend(restore.messages);
+        self.history = history;
     }
 
     /// 滑动窗口兜底：按 distinct turn 计数裁剪

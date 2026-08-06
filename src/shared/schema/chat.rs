@@ -7,6 +7,10 @@
 //! - **DB 映射 DTO**（`Conversation` / `MessageRecord` + 请求体）：持久化 + API 对外传输，
 //!   在核心版本上叠加平台字段（id / tenant_id / timestamps 等）。
 
+// selfcheck:ignore-contract
+// ToolResult.suspended 为 agent 运行时内部字段（HITL 挂起信号），不暴露于 HTTP API
+// （消息 wire 格式为 ContentBlock::ToolResult，不含该字段），api-contract 无需同步。
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -61,6 +65,8 @@ pub struct ToolResult {
     pub content: String,
     /// 是否为错误——true 时 loop 不中断，agent 自我修正
     pub is_error: bool,
+    /// 是否为挂起信号——true 时不注入 tool_result 消息，run 进入 Waiting（HITL）
+    pub suspended: bool,
 }
 
 impl ToolResult {
@@ -70,6 +76,7 @@ impl ToolResult {
             tool_use_id: tool_use_id.into(),
             content: content.into(),
             is_error: false,
+            suspended: false,
         }
     }
 
@@ -79,6 +86,19 @@ impl ToolResult {
             tool_use_id: tool_use_id.into(),
             content: content.into(),
             is_error: true,
+            suspended: false,
+        }
+    }
+
+    /// 挂起信号（`suspended = true`）——需要外部决策的工具（如 ask_user）返回
+    ///
+    /// 挂起结果不会注入 tool_result 消息回传 LLM（见 `agent-contract.md` §3 挂起信号）。
+    pub fn suspend(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            tool_use_id: tool_use_id.into(),
+            content: content.into(),
+            is_error: false,
+            suspended: true,
         }
     }
 }

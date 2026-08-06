@@ -507,3 +507,70 @@ async fn 终止工具finish触发循环结束() {
     // system + user + assistant(tool_use) + tool_result = 4
     assert_eq!(session.history.messages.len(), 4);
 }
+
+// ════════════════════════════════════════════════════════════════
+// 演进重构步骤 4：HITL 挂起（ask_user → Suspended）
+// ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn ask_user触发挂起_返回Suspended且run_status为Waiting() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![ToolCall {
+            id: "call_ask".into(),
+            name: "ask_user".into(),
+            args: json!({"question": "请提供用户名"}),
+        }]),
+        end_turn("不应到达"),
+    ]);
+
+    let mut registry = make_registry();
+    registry.register(Arc::new(crate::agent::tool::builtin::control::AskUserTool));
+
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "需要确认").await.unwrap();
+
+    match outcome {
+        LoopOutcome::Suspended { text, suspended_calls } => {
+            assert_eq!(suspended_calls.len(), 1);
+            assert_eq!(suspended_calls[0].tool_name, "ask_user");
+            assert_eq!(suspended_calls[0].tool_use_id, "call_ask");
+            assert_eq!(text, "请提供用户名");
+        }
+        other => panic!("应返回 Suspended，实际：{other:?}"),
+    }
+    // run 状态进入 Waiting，挂起清单已记录
+    assert_eq!(session.run_status, crate::agent::session::RunStatus::Waiting);
+    assert_eq!(session.suspended_calls.len(), 1);
+    // 挂起结果不注入 history：system + user + assistant(tool_use) = 3（无 tool_result）
+    assert_eq!(session.history.messages.len(), 3);
+}
+
+#[tokio::test]
+async fn 普通工具结果suspended默认为false() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_1", "echo")]),
+        end_turn("完成"),
+    ]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "正常工具").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+    // run 状态保持 Running
+    assert_eq!(session.run_status, crate::agent::session::RunStatus::Running);
+    assert!(session.suspended_calls.is_empty());
+}

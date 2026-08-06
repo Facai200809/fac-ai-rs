@@ -55,8 +55,9 @@ impl Tool for FinishTool {
 
 /// 请求用户输入工具——需要人工补充信息时调用
 ///
-/// 调用后 LoopEngine 检测到 `is_terminal() == true`，提取 `question` 作为输出并退出循环。
-/// 上层（CLI/API）负责将问题展示给用户并等待回答。
+/// 演进重构步骤 4：`ask_user` 从终止工具改为**挂起工具**（`is_terminal() == false`），
+/// 调用后返回 [`ToolResult::suspend`]——run 进入 `Waiting`，等待用户决策
+/// （`mas agent resume` 恢复）。对应 `agent-contract.md` §3 挂起信号。
 pub struct AskUserTool;
 
 #[async_trait::async_trait]
@@ -66,7 +67,7 @@ impl Tool for AskUserTool {
     }
 
     fn description(&self) -> &str {
-        "当缺少必要信息时，向用户提问。调用后 loop 暂停等待用户回答。"
+        "当缺少必要信息时，向用户提问。调用后 loop 挂起等待用户回答。"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -87,7 +88,7 @@ impl Tool for AskUserTool {
     }
 
     fn is_terminal(&self) -> bool {
-        true // 终止工具：调用后 LoopEngine 退出循环
+        false // 挂起工具（非终止）：调用后 run 进入 Waiting，而非 Completed
     }
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -95,6 +96,6 @@ impl Tool for AskUserTool {
             Some(q) => q,
             None => return ToolResult::error(&ctx.session_id, "缺少 question 参数"),
         };
-        ToolResult::ok(&ctx.session_id, question)
+        ToolResult::suspend(&ctx.session_id, question)
     }
 }
