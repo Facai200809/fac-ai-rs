@@ -164,7 +164,7 @@ HTTP Request
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
-> `max_turns` / `max_cost_usd`（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
+> `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
 >
 > **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）。

@@ -18,7 +18,8 @@ a2a-enable = true
 # 运行时配置
 workspace = "./workspace"
 deno-path = "deno"
-max-turns = 50
+# 最大轮次上限（0 = 无限制，ADR-005 默认无限制）
+max-turns = 0
 max-cost-usd = 5.0
 tool-timeout-secs = 30
 

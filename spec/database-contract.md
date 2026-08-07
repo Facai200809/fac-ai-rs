@@ -96,7 +96,7 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`, `max_cost_usd`, `total_turns`, `total_cost_usd` |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd` |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `turn` |
 
 #### `chat_conversations.status` 值域

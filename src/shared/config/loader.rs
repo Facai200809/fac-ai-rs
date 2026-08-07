@@ -57,7 +57,7 @@ pub struct AgentConfig {
     #[serde(rename = "deno-path")]
     pub deno_path: String,
 
-    /// 默认最大轮次
+    /// 最大轮次（0 = 无限制，默认无限制）
     #[serde(rename = "max-turns")]
     pub max_turns: usize,
 

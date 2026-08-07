@@ -122,7 +122,7 @@ fn SessionConfig_default值合理() {
     let cfg = SessionConfig::default();
     assert!(!cfg.system_prompt.is_empty());
     assert_eq!(cfg.workspace_root, PathBuf::from("./workspace"));
-    assert_eq!(cfg.max_turns, 50);
+    assert_eq!(cfg.max_turns, 0);
     assert_eq!(cfg.max_cost_usd, 5.0);
     assert_eq!(cfg.tool_timeout_secs, 30);
     assert_eq!(cfg.max_context_window, 20);

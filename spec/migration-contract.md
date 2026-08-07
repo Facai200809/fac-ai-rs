@@ -62,6 +62,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260804_000001 | `m20260804_000001_agent_runtime_tables.rs` | 增量：agent 运行时表结构（conversation +5 字段、message +turn、agent_tool_executions 新建、memory 三层语义分层字段） |
 | m20260806_000001 | `m20260806_000001_run_snapshots.rs` | 增量：`agent_run_snapshots` 建表（事务性 checkpoint 落盘点）+ 索引 |
 | m20260806_000002 | `m20260806_000002_resume_decisions.rs` | 增量：`agent_resume_decisions` 建表（挂起恢复决策）+ 索引 |
+| m20260807_000001 | `m20260807_000001_unlimited_turns_default.rs` | 增量：`chat_conversations.max_turns` 列默认值 50 → 0（ADR-005 默认无限制） |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -110,6 +111,11 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |
 
 > 与 `agent-contract.md` §7（checkpoint 唯一写入口）、`database-contract.md` §5（表清单）保持一致。
+
+### 增量迁移（m20260807_000001）
+
+- `ALTER TABLE chat_conversations ALTER COLUMN max_turns SET DEFAULT 0`
+- 依据 ADR-005：轮次预算默认无限制；仅改列默认值，存量行数据不变。
 
 ---
 

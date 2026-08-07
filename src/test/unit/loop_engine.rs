@@ -278,6 +278,31 @@ async fn 预算耗尽返回_budget_exhausted() {
 }
 
 #[tokio::test]
+async fn 默认无限制时轮次不终止直到_end_turn() {
+    // 55 轮 ToolUse（超过旧默认 50）+ 最后 EndTurn；max_turns = 0 无限制
+    let mut responses: Vec<ProviderResponse> = (0..55)
+        .map(|i| tool_use(vec![tc(&format!("call_{i}"), "echo")]))
+        .collect();
+    responses.push(end_turn("完成"));
+    let provider = MockProvider::new(responses);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(0);
+
+    let outcome = engine.run(&mut session, "长任务").await.unwrap();
+
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text == "完成"));
+    // 55 轮 ToolUse + 末轮 EndTurn = 56 轮，均未被轮次预算截断（超过旧默认 50）
+    assert_eq!(session.budget.turns, 56);
+}
+
+#[tokio::test]
 async fn 未知工具返回_is_error不中断() {
     let provider = MockProvider::new(vec![
         tool_use(vec![tc("call_1", "nonexistent_tool")]),

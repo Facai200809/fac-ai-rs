@@ -454,7 +454,7 @@ Commands:
 |------|------|--------|------|
 | `<INPUT>` | `String`（位置参数，必填） | — | 用户输入的任务描述 |
 | `--conversation-id` | `Option<i64>` | `None` | 关联的 Conversation ID（不传 = 内存模式） |
-| `--max-turns` | `usize` | `50` | 最大轮次（覆盖配置） |
+| `--max-turns` | `usize` | `0` | 最大轮次（0 = 无限制，覆盖配置） |
 
 ### 运行保证
 
@@ -488,7 +488,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 |--------|------|------|
 | `workspace` | String | agent 工作目录根路径 |
 | `deno-path` | String | Deno 可执行文件路径 |
-| `max-turns` | usize | 全局默认最大轮次 |
+| `max-turns` | usize | 全局默认最大轮次（默认 0 = 无限制） |
 | `max-cost-usd` | f64 | 全局默认成本上限（美元） |
 | `tool-timeout-secs` | u64 | 单次工具执行超时（秒） |
 | `search-api-key` | Option&lt;String&gt; | 搜索服务 API key（未配置则不注册 `web_search` 工具） |

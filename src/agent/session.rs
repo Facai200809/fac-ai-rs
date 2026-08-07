@@ -80,7 +80,7 @@ impl Default for SessionConfig {
         Self {
             system_prompt: "你是一个通用任务助手。".into(),
             workspace_root: PathBuf::from("./workspace"),
-            max_turns: 50,
+            max_turns: 0, // 0 = 无限制（ADR-005 默认无限制）
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
             max_context_window: 20,

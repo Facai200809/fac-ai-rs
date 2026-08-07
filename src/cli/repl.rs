@@ -469,7 +469,7 @@ fn cmd_status(state: &ReplState) -> anyhow::Result<()> {
             println!("conversation: {}", s.conversation_id().map_or("-".into(), |v| v.to_string()));
             println!("session:     {}", s.session_id());
             println!("状态:        {}", run_status_str(s.run_status()));
-            println!("轮次:        {} / {}", s.budget().turns, s.budget().max_turns);
+            println!("轮次:        {} / {}", s.budget().turns, format_turn_limit(s.budget().max_turns));
             println!("成本:        ${:.4} / ${}", s.budget().cost_usd, s.budget().max_cost_usd);
             println!("挂起调用:    {}", s.suspended_calls().len());
             println!("workspace:   {}", s.workspace().display());
@@ -500,10 +500,19 @@ fn cmd_budget(state: &ReplState) -> anyhow::Result<()> {
         return Ok(());
     };
     let b = s.budget();
-    println!("已用轮次: {} / {}", b.turns, b.max_turns);
+    println!("已用轮次: {} / {}", b.turns, format_turn_limit(b.max_turns));
     println!("已用成本: ${:.4} / ${}", b.cost_usd, b.max_cost_usd);
     println!("预算内:   {}", b.is_within());
     Ok(())
+}
+
+/// 轮次上限展示：0 显示「无限制」，否则显示数值
+fn format_turn_limit(max: usize) -> String {
+    if max == 0 {
+        "无限制".to_string()
+    } else {
+        max.to_string()
+    }
 }
 
 /// `suspended`：挂起调用清单

@@ -34,8 +34,8 @@ pub enum AgentSubCommand {
         /// 用户输入的任务描述
         input: String,
 
-        /// 最大轮次（覆盖配置）
-        #[arg(long, default_value = "50")]
+        /// 最大轮次（0 = 无限制，覆盖配置）
+        #[arg(long, default_value = "0")]
         max_turns: usize,
     },
     /// 恢复挂起的 run（提交决策，演进重构步骤 5）
