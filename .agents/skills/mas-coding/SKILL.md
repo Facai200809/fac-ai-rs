@@ -123,17 +123,11 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 - **有 WARN**：判断是误报/占位还是需修复——需修复的立即订正，确认为误报的在汇报中说明理由
 - **全部通过**（FAIL = 0 且无待处理 WARN）后进入第八步
 
-### 第八步：提交推送
+### 第八步：交付汇报（不提交）
 
-mas-selfcheck 全部通过后，自行执行提交推送（此授权来自用户偏好，无需再询问确认）：
+mas-selfcheck 全部通过后，向用户汇报实现结果与验证情况（改动文件、测试/自检结论、与计划的偏差等）。
 
-```bash
-git add <本次改动的文件>
-git commit -m "feat(scope): 简述"
-git push origin <当前分支>
-```
-
-**commit message 格式**：`feat(模块): 概要`，正文列出关键改动要点。遵循 Conventional Commits 风格。
+**不执行 `git add` / `git commit` / `git push`**——代码提交由用户自行决定或另行指示，本技能不自动提交。
 
 ---
 
