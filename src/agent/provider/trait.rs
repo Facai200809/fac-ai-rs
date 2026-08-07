@@ -64,7 +64,8 @@ impl ProviderResponse {
 ///
 /// 实现方负责：
 /// 1. 维护传输元信息（conversation_id / session_id / batch / turn / sequence）
-/// 2. 将 [`AgentStreamEvent`] 包装为 `StreamEventEnvelope` 并发布到目标通道
+/// 2. 将 [`AgentStreamEvent`] 编码为 AG-UI wire 事件
+///    （[`AguiEnvelope`](crate::shared::schema::agui::AguiEnvelope)，ADR-007）并发布到目标通道
 ///
 /// # 两种实现
 /// - `RedisStreamSink`：发布到 redis pub/sub（生产环境，步骤 4 实现）
@@ -75,7 +76,8 @@ impl ProviderResponse {
 pub trait StreamEventSink: Send + Sync {
     /// 发布一个流式事件
     ///
-    /// 实现方应将 event 包装为 `StreamEventEnvelope`（补充元信息）后发布。
+    /// 实现方应将 event 编码为 AG-UI wire 事件
+    /// （[`AguiEnvelope`](crate::shared::schema::agui::AguiEnvelope)）后发布。
     /// 发布失败不应 panic——返回 Err 让 Provider 决定是否中断（通常仅 warn）。
     async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()>;
 

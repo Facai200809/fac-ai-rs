@@ -4,6 +4,7 @@
 //! 提供 [`model_dto!`] 宏生成 Entity Model → DTO 的 `From` 实现。
 
 pub mod agent;
+pub mod agui;
 pub mod common;
 pub mod chat;
 pub mod memory;

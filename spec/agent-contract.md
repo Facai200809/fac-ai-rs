@@ -311,8 +311,35 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 ### Redis pub/sub channel 命名
 
 - Channel 规则：`agent:stream:{conversation_id}`
-- 事件经 `StreamEventEnvelope` 包装（附加 conversation_id / session_id / **batch** / turn / sequence / timestamp）后序列化为扁平 JSON 发布；`batch` 为当前批次（1 起，0 = 尚无输入），`turn` 为 batch 内相对轮次。
+- 事件经 `RedisStreamSink` 翻译为 **AG-UI wire 事件**（`AguiEnvelope`：AG-UI 事件 + 扩展字段 sequence / sessionId / turn）后序列化为扁平 JSON 发布，一条 PUBLISH = 一个 AG-UI 事件 JSON（ADR-007）。
+- `sequence` 为全局递增序号（redis 乱序兜底排序）；`sessionId` 为运行时 session ID；`turn` 为 batch 内相对轮次（ADR-006 坐标）。`batch` 不再出现在 wire 载荷中（内部坐标，消费端不依赖）。
 - emit 失败 **MUST** 仅 warn 日志，不中断 loop。
+
+### AG-UI wire 事件映射（ADR-007）
+
+内部语义事件（`AgentStreamEvent`）经 sink 翻译为 AG-UI 事件，映射表：
+
+| 内部事件 | AG-UI 事件 | 处理说明 |
+|----------|------------|----------|
+| `StreamStart` | `RUN_STARTED { threadId, runId, parentRunId? }` | threadId = conversation_id 十进制串；runId = `run_{uuid}`，每轮一个 run；parentRunId = 上一轮 runId |
+| `TextStart { message_id, meta }` | `TEXT_MESSAGE_START { messageId, role: "assistant" }` | meta 丢弃（当前恒 None） |
+| `TextDelta { message_id, delta }` | `TEXT_MESSAGE_CONTENT { messageId, delta }` | delta 原样 |
+| `TextEnd { message_id, whole }` | `TEXT_MESSAGE_END { messageId }` | whole 不发布（客户端自聚合） |
+| `ReasonStart { message_id }` | `REASONING_MESSAGE_START { messageId, role: "reasoning" }` | role 固定 |
+| `ReasonDelta { message_id, delta }` | `REASONING_MESSAGE_CONTENT { messageId, delta }` | delta 原样 |
+| `ReasonEnd { message_id }` | `REASONING_MESSAGE_END { messageId }` | — |
+| `ToolStart { message_id, tool_name }` | `TOOL_CALL_START { toolCallId, toolCallName }` | toolCallId = message_id |
+| `ToolDelta { message_id, delta }` | `TOOL_CALL_ARGS { toolCallId, delta }` | JSON 片段原样，不聚合 |
+| `ToolEnd { message_id }` | `TOOL_CALL_END { toolCallId }` | — |
+| `StreamEnd { stop_reason }` | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | stopReason 为扩展字段 |
+| `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
+
+契约规则：
+
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每轮必发边界；`RUN_ERROR` 后本轮不再有更多事件。
+- run 状态仅存在于 sink 内存（`Mutex<Option<RunState>>`）：`StreamStart` 重建、`StreamError` 清空、`StreamEnd` 保留供下轮血缘；进程崩溃后下轮自然重建（redis 无状态）。
+- wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
+- 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
 
 ### StopReason 枚举
 

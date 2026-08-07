@@ -35,8 +35,8 @@ use crate::shared::models::agent::run_snapshot;
 use crate::shared::models::chat::conversation;
 use crate::shared::models::system::user;
 use crate::shared::redis::publisher;
+use crate::shared::schema::agui::{AguiEnvelope, AguiEvent};
 use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
-use crate::shared::schema::stream::{AgentStreamEvent, StreamEventEnvelope};
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 
@@ -647,28 +647,30 @@ const ANSI_GRAY: &str = "\x1b[90m";
 const ANSI_CYAN: &str = "\x1b[36m";
 const ANSI_RED: &str = "\x1b[31m";
 
-/// 流式事件 → 终端渲染文本（思考灰、工具青、错误红）
+/// 流式事件 → 终端渲染文本（按 AG-UI 事件渲染；思考灰、工具青、错误红）
 ///
 /// 纯函数（可单测）：每类事件返回一段可打印文本，空串表示静默。
-pub(crate) fn render_stream_event(event: &AgentStreamEvent) -> String {
+pub(crate) fn render_stream_event(event: &AguiEvent) -> String {
     match event {
-        AgentStreamEvent::StreamStart => String::new(),
-        // StreamEnd 不额外输出——最终结果由 chat 返回后统一展示，避免重复换行
-        AgentStreamEvent::StreamEnd { .. } => String::new(),
-        AgentStreamEvent::StreamError { error } => {
-            format!("{ANSI_RED}[流错误] {error}{ANSI_RESET}\n")
+        AguiEvent::RunStarted { .. } => String::new(),
+        // RunFinished 不额外输出——最终结果由 chat 返回后统一展示，避免重复换行
+        AguiEvent::RunFinished { .. } => String::new(),
+        AguiEvent::RunError { message, .. } => {
+            format!("{ANSI_RED}[流错误] {message}{ANSI_RESET}\n")
         }
-        AgentStreamEvent::TextStart { .. } => String::new(),
-        AgentStreamEvent::TextDelta { delta, .. } => delta.clone(),
-        AgentStreamEvent::TextEnd { .. } => "\n".into(),
-        AgentStreamEvent::ReasonStart { .. } => format!("\n{ANSI_GRAY}[思考] "),
-        AgentStreamEvent::ReasonDelta { delta, .. } => format!("{ANSI_GRAY}{delta}{ANSI_RESET}"),
-        AgentStreamEvent::ReasonEnd { .. } => format!("{ANSI_RESET}\n"),
-        AgentStreamEvent::ToolStart { tool_name, .. } => {
-            format!("\n{ANSI_CYAN}[工具] {tool_name}{ANSI_RESET} ")
+        AguiEvent::TextMessageStart { .. } => String::new(),
+        AguiEvent::TextMessageContent { delta, .. } => delta.clone(),
+        AguiEvent::TextMessageEnd { .. } => "\n".into(),
+        AguiEvent::ReasoningMessageStart { .. } => format!("\n{ANSI_GRAY}[思考] "),
+        AguiEvent::ReasoningMessageContent { delta, .. } => {
+            format!("{ANSI_GRAY}{delta}{ANSI_RESET}")
         }
-        AgentStreamEvent::ToolDelta { delta, .. } => format!("{ANSI_CYAN}{delta}{ANSI_RESET}"),
-        AgentStreamEvent::ToolEnd { .. } => "\n".into(),
+        AguiEvent::ReasoningMessageEnd { .. } => format!("{ANSI_RESET}\n"),
+        AguiEvent::ToolCallStart {
+            tool_call_name, ..
+        } => format!("\n{ANSI_CYAN}[工具] {tool_call_name}{ANSI_RESET} "),
+        AguiEvent::ToolCallArgs { delta, .. } => format!("{ANSI_CYAN}{delta}{ANSI_RESET}"),
+        AguiEvent::ToolCallEnd { .. } => "\n".into(),
     }
 }
 
@@ -716,7 +718,7 @@ impl StreamRenderer {
                         continue;
                     }
                 };
-                let envelope: StreamEventEnvelope = match serde_json::from_str(&payload) {
+                let envelope: AguiEnvelope = match serde_json::from_str(&payload) {
                     Ok(e) => e,
                     Err(e) => {
                         tracing::warn!(error = %e, "流式事件解析失败");

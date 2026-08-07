@@ -8,6 +8,7 @@
 //! cargo test --lib -- tmp --ignored --nocapture
 //! ```
 
+pub mod agui_wire;
 pub mod checkpoint;
 pub mod db_conn;
 pub mod migrate;

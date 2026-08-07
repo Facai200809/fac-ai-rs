@@ -4,7 +4,7 @@
 //! 供 agent 层的 `RedisStreamSink` 调用，将流式事件发布到 redis pub/sub 通道。
 //!
 //! 设计原则：`publish` 是通用的字符串发布函数，不关心消息内容；
-//! 事件包装（`StreamEventEnvelope`）和 channel 命名由上层负责。
+//! 事件编码（AG-UI wire 载荷，ADR-007）和 channel 命名由上层负责。
 
 use deadpool_redis::Pool;
 

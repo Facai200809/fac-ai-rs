@@ -22,6 +22,7 @@
 | 004 | [web-panel 前端自动化管线独立化](./004-web-panel-frontend-pipeline.md) | Accepted | 2026-08-06 | web-panel 延后接入验证门，开发启动时建独立 TS 管线 |
 | 005 | [取消轮次预算限制](./005-cancel-turn-budget-limit.md) | Accepted | 2026-08-07 | 轮次上限默认无限制，机制保留，成本上限仍作终止条件 |
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
+| 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷从自研格式切换为 AG-UI 事件 JSON，sink 边界编码 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

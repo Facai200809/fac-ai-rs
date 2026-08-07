@@ -157,9 +157,9 @@ HTTP Request
 > `None` = 未关联批次，如 system 消息 / 旧数据）与 `turn: Option<i32>`（**batch 内相对轮次**）。
 > 老前端忽略未知字段即可兼容（serde 默认忽略未知字段）。
 >
-> **事件流坐标**：agent 流式事件（redis pub/sub，gateway 消费）的 `StreamEventEnvelope` JSON
-> 新增 `batch` 字段（当前批次，1 起；0 = 尚无输入），`turn` 为 batch 内相对轮次（详见
-> [agent-contract.md](./agent-contract.md) §6）。
+> **事件流坐标**：agent 流式事件（redis pub/sub，gateway 消费）载荷为 **AG-UI 事件 JSON**
+> （ADR-007），扩展字段含 `sequence`（全局递增排序键）、`sessionId`、`turn`（batch 内相对轮次；
+> 详见 [agent-contract.md](./agent-contract.md) §6）。`batch` 为内部坐标，不出现在 wire 载荷中。
 
 ### 对话管理（`/conversation`）
 

@@ -1,0 +1,157 @@
+//! AG-UI 协议 wire 事件类型定义。
+//!
+//! 定义 redis 通道上的 AG-UI 事件载荷（官方协议格式，字段 camelCase）：
+//! - [`AguiEvent`]：事件枚举（tagged `type`，SCREAMING_SNAKE_CASE）
+//! - [`AguiOutcome`]：RUN_FINISHED 的结果枚举（本期仅 success）
+//! - [`AguiEnvelope`]：事件信封（flatten 事件 + AG-UI passthrough 扩展字段）
+//!
+//! 本模块是纯 DTO（叶子），不引用 `stream.rs` 等任何同层模块；
+//! 内部事件 → AG-UI 的翻译逻辑在 `src/agent/provider/stream_sink.rs`。
+
+use serde::{Deserialize, Serialize};
+
+/// AG-UI 事件类型——redis 通道载荷（一条 PUBLISH = 一个事件 JSON）
+///
+/// 字段命名遵循官方 schema（camelCase），Rust 侧 snake_case 经 serde 映射。
+/// 事件 type 为官方 SCREAMING_SNAKE_CASE 值。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
+pub enum AguiEvent {
+    /// 一轮推理开始（StreamStart → RUN_STARTED）
+    RunStarted {
+        /// 会话线程 ID（= conversation_id 十进制字符串）
+        thread_id: String,
+        /// 本轮 run ID（sink 分配，每轮一个）
+        run_id: String,
+        /// 上一轮 run ID（血缘链，首轮为 None）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_run_id: Option<String>,
+    },
+
+    /// 文本输出开始（TextStart → TEXT_MESSAGE_START；role 恒为 "assistant"）
+    TextMessageStart {
+        /// 本组生命周期的唯一标识（内部 message_id）
+        message_id: String,
+        /// 消息角色（"assistant"）
+        role: String,
+    },
+
+    /// 文本增量块（TextDelta → TEXT_MESSAGE_CONTENT；delta 非空）
+    TextMessageContent {
+        /// 关联的 message_id
+        message_id: String,
+        /// 本次增量文本
+        delta: String,
+    },
+
+    /// 文本输出结束（TextEnd → TEXT_MESSAGE_END；whole 协议无此字段，丢弃）
+    TextMessageEnd {
+        /// 关联的 message_id
+        message_id: String,
+    },
+
+    /// 推理输出开始（ReasonStart → REASONING_MESSAGE_START；role 恒为 "reasoning"）
+    ReasoningMessageStart {
+        /// 本组生命周期的唯一标识
+        message_id: String,
+        /// 消息角色（"reasoning"）
+        role: String,
+    },
+
+    /// 推理增量块（ReasonDelta → REASONING_MESSAGE_CONTENT）
+    ReasoningMessageContent {
+        /// 关联的 message_id
+        message_id: String,
+        /// 本次增量推理文本
+        delta: String,
+    },
+
+    /// 推理输出结束（ReasonEnd → REASONING_MESSAGE_END）
+    ReasoningMessageEnd {
+        /// 关联的 message_id
+        message_id: String,
+    },
+
+    /// 工具调用开始（ToolStart → TOOL_CALL_START；toolCallId = 内部 message_id）
+    ToolCallStart {
+        /// 工具调用唯一 ID（= 内部 message_id）
+        tool_call_id: String,
+        /// 工具名称
+        tool_call_name: String,
+    },
+
+    /// 工具参数增量块（ToolDelta → TOOL_CALL_ARGS；JSON 片段原样转发）
+    ToolCallArgs {
+        /// 关联的 tool_call_id
+        tool_call_id: String,
+        /// 本次增量的参数片段（JSON 字符串片段）
+        delta: String,
+    },
+
+    /// 工具调用结束（ToolEnd → TOOL_CALL_END）
+    ToolCallEnd {
+        /// 关联的 tool_call_id
+        tool_call_id: String,
+    },
+
+    /// 一轮推理正常结束（StreamEnd → RUN_FINISHED；stopReason 为扩展字段）
+    RunFinished {
+        /// 会话线程 ID
+        thread_id: String,
+        /// 本轮 run ID
+        run_id: String,
+        /// 运行结果（本期仅 success；interrupt 为 Phase 2 预留）
+        outcome: AguiOutcome,
+        /// 停止原因（MAS 内部语义，扩展字段保留原名）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
+    },
+
+    /// 一轮推理失败（StreamError → RUN_ERROR）
+    ///
+    /// 官方 schema 仅 { message, code? }，无 threadId/runId；
+    /// 如需可在 AguiEnvelope 扩展字段补充。
+    RunError {
+        /// 错误描述
+        message: String,
+        /// 错误码（可选）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
+}
+
+/// RUN_FINISHED 的结果类型（官方 outcome 判别）
+///
+/// 本期仅 success；interrupt 为 Phase 2（Interrupt 审批）预留。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AguiOutcome {
+    /// 正常完成
+    Success,
+}
+
+/// AG-UI 事件信封——事件 + 扩展字段（AG-UI `passthrough` 宽松兼容）
+///
+/// 序列化后为扁平 JSON（`#[serde(flatten)]`），type 字段在顶层：
+/// ```json
+/// { "type": "TEXT_MESSAGE_CONTENT", "messageId": "3fa8...", "delta": "你好",
+///   "sequence": 2, "sessionId": "uuid-xxx", "turn": 0 }
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AguiEnvelope {
+    /// AG-UI 事件（flatten 到顶层）
+    #[serde(flatten)]
+    pub event: AguiEvent,
+
+    /// 事件序号（原 envelope 的全局递增序号，redis 乱序时兜底排序键）
+    pub sequence: u64,
+
+    /// 运行时 session ID（原 envelope 保留，排障用）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+
+    /// 当前推理轮次（batch 内相对，ADR-006 坐标保留）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
+}

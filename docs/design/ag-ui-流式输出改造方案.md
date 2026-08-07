@@ -79,7 +79,7 @@ web-panel / gateway 可直接对接官方 SDK 与 CopilotKit 生态）。
 | `TOOL_CALL_ARGS` | `ToolDelta` | toolCallId + delta（JSON 片段，原样转发） |
 | `TOOL_CALL_END` | `ToolEnd` | toolCallId |
 | `RUN_FINISHED` | `StreamEnd` | threadId + runId + outcome: {type:"success"}；stop_reason 挂扩展字段 |
-| `RUN_ERROR` | `StreamError` | threadId + runId + message（=error 文本） |
+| `RUN_ERROR` | `StreamError` | message（=error 文本）；threadId/runId 官方 schema 无此字段，如需可作扩展字段 |
 
 ### 3.2 事件 JSON 示例
 
@@ -105,8 +105,8 @@ web-panel / gateway 可直接对接官方 SDK 与 CopilotKit 生态）。
 // StreamEnd → RUN_FINISHED
 { "type": "RUN_FINISHED", "threadId": "123", "runId": "run_9f2c...", "outcome": { "type": "success" }, "stopReason": "tool_use", "sequence": 42 }
 
-// StreamError → RUN_ERROR
-{ "type": "RUN_ERROR", "threadId": "123", "runId": "run_9f2c...", "message": "provider timeout", "sequence": 43 }
+// StreamError → RUN_ERROR（threadId/runId 官方 schema 无，如需可作扩展字段）
+{ "type": "RUN_ERROR", "message": "provider timeout", "sequence": 43 }
 ```
 
 **扩展字段说明**（AG-UI `BaseEventSchema` 为 `passthrough`，宽松兼容）：
@@ -158,7 +158,7 @@ runId 状态存放在 sink 内（`Mutex<RunState>`，单 agent 进程内串行�
 | `ToolDelta { message_id, delta }` | 发 `TOOL_CALL_ARGS { toolCallId, delta }`（JSON 片段原样转发，不聚合） |
 | `ToolEnd { message_id }` | 发 `TOOL_CALL_END { toolCallId }` |
 | `StreamEnd { stop_reason }` | 发 `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason }` |
-| `StreamError { error }` | 发 `RUN_ERROR { threadId, runId, message: error }`；清除本轮 runId |
+| `StreamError { error }` | 发 `RUN_ERROR { message: error }`（threadId/runId 可作扩展字段）；清除本轮 runId |
 
 **统一附加**：所有事件带 `sequence` 扩展字段（sink 原子递增）；`sessionId`、`turn` 作为扩展字段随事件发布。
 
@@ -178,7 +178,7 @@ runId 状态存放在 sink 内（`Mutex<RunState>`，单 agent 进程内串行�
 | `src/agent/provider/mod.rs` | 修改 | re-export `agui` 类型（如需要） |
 | `src/cli/repl.rs` | 修改 | `StreamRenderer` 消费循环改为解析 AG-UI 事件；`render_stream_event` 改为按 AG-UI 事件渲染（映射见 5.1，输出与现状一致） |
 | `spec/agent-contract.md` | 修改 | 流式事件章节替换为 AG-UI wire 契约 |
-| `decisions/ADR-007-ag-ui-wire-format.md` | 新增 | 记录"流式输出切换 AG-UI wire 格式"决策（注意：006 已被批次轮次计数占用） |
+| `decisions/007-ag-ui-wire-format.md` | 新增 | 记录"流式输出切换 AG-UI wire 格式"决策（注意：006 已被批次轮次计数占用） |
 | `src/test/unit/*` | 修改/新增 | agui 序列化单测、sink 翻译单测（stream_event.rs）、repl 渲染适配（repl_stream.rs）、redis_publisher 载荷断言更新 |
 
 ### 5.1 关键实现要点

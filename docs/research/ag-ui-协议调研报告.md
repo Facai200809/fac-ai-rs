@@ -122,7 +122,7 @@ interface ToolCall {
 // 生命周期
 RUN_STARTED  { threadId, runId, parentRunId?, input? }
 RUN_FINISHED { threadId, runId, result?, outcome?: { type: "success" } | { type: "interrupt", interrupts: Interrupt[] } }
-RUN_ERROR    { threadId, runId, message, code? }
+RUN_ERROR    { message, code? }   // 官方 schema 无 threadId/runId（如需可作扩展字段）
 
 // 文本三段式
 TEXT_MESSAGE_START   { messageId, role: "developer"|"system"|"assistant"|"user", name? }
@@ -230,9 +230,9 @@ agent 可反向调用前端能力——"代理与界面的边界被打通"。
 | WebSocket / webhook | 官方支持 |
 | protobuf | 官方 `@ag-ui/proto` 提供高性能二进制编码（长度前缀 4 字节），生产环境吞吐敏感场景 |
 
-- 官方参考 HTTP 实现：POST `/`（或 `/awp`）接收 `RunAgentInput`，响应为事件流。
+- 官方参考 HTTP 实现：POST `/` 接收 `RunAgentInput`，响应为事件流（无 `/awp` 路径）。
 - 官方中间件包：`@ag-ui/mcp-middleware`（MCP 握手）、`@ag-ui/a2a-middleware`（A2A 握手）、
-  `@ag-ui/mcp-apps-middleware`、`@ag-ui/event-throttle-middleware`（事件节流）。
+  `@ag-ui/mcp-apps-middleware`；`event-throttle-middleware`（事件节流）仅仓库 middlewares/ 源码，npm 未发布。
 - 中间件机制：`agent.use(logging, auth, filter, ...)` 链式变换/过滤事件流，横切关注点不入 agent 内核。
 
 ---
@@ -252,7 +252,7 @@ agent 可反向调用前端能力——"代理与界面的边界被打通"。
 
 LangGraph、CrewAI、Mastra、AG2、Agno、LlamaIndex、LangChain、Langroid、Pydantic AI、
 Microsoft Agent Framework、Google ADK（adk-middleware）、AWS Strands、Claude Agent SDK /
-Claude Managed Agents、WatsonX、Vercel AI SDK（`@ag-ui/vercel-ai-sdk` 0.0.2）等。
+Claude Managed Agents、WatsonX、Vercel AI SDK（integrations/vercel-ai-sdk，npm 包未发布）等。
 
 - **Pydantic AI** 原生支持：`agent.to_ag_ui()` 一行导出 ASGI 应用。
 - **AWS Bedrock AgentCore Runtime** 于 2026-03 加入 AG-UI 支持（与 MCP、A2A 同等待遇），
@@ -278,7 +278,7 @@ Claude Managed Agents、WatsonX、Vercel AI SDK（`@ag-ui/vercel-ai-sdk` 0.0.2�
 | 2025-08-12 | 官方 Rust SDK（ag-ui-core/ag-ui-client 0.1.0）发布 |
 | 2025 下半年 | THINKING_* → REASONING_* 演进；TOOL_CALL_RESULT、CHUNK 便捷事件、ACTIVITY_* 加入 |
 | 2026-02 ~ 03 | 多模态输入（image/audio/video/document）加入；AWS Bedrock AgentCore 支持 |
-| 2026-06 | stable 0.0.57；日期化 release tag（release/2026-08-04 最新） |
+| 2026-06 | stable 0.0.57；日期化 release tag（release/2026-08-07 最新） |
 | 2026-07 | interrupt-aware run 生命周期（outcome/resume）成型；0.1.x canary 开始 |
 
 版本语义：协议仍处 0.x 快速演进期（无 1.0），事件类型持续增补、存在版本间迁移成本。
@@ -310,7 +310,7 @@ Claude Managed Agents、WatsonX、Vercel AI SDK（`@ag-ui/vercel-ai-sdk` 0.0.2�
 | `ToolDelta { message_id, delta }` | `TOOL_CALL_ARGS { toolCallId, delta }` | **对齐**（同为 JSON 片段流） |
 | `ToolEnd { message_id }` | `TOOL_CALL_END { toolCallId }` | **对齐** |
 | `StreamEnd { stop_reason }` | `RUN_FINISHED { threadId, runId, outcome: success }` | stop_reason 需另挂（CUSTOM 或 result） |
-| `StreamError { error }` | `RUN_ERROR { threadId, runId, message }` | **对齐** |
+| `StreamError { error }` | `RUN_ERROR { message }`（threadId/runId 可作扩展字段） | **对齐** |
 | envelope: conversation_id | `threadId`（字符串化） | 重命名 |
 | envelope: session_id | 无对应 | 可进扩展字段 |
 | envelope: turn | `runId` 链 + `parentRunId` | 协议原生血缘取代 turn 序号 |
@@ -369,7 +369,7 @@ Interrupt 审批、TOOL_CALL_RESULT、MESSAGES_SNAPSHOT 作为第二阶段（需
 |---|----------|----------|
 | 1 | 官方仓库 `agent-ai/agent-ui` | 已迁移为 `ag-ui-protocol/ag-ui`，旧路径 404 |
 | 2 | "agent.ai 发起" | 未获证实；官方口径为 **CopilotKit** 发起并主导治理 |
-| 3 | 三种消息 UserMessage/AgentMessage/ActionMessage | 不存在该命名；为 role 判别消息（user/assistant/system/tool/developer/activity/reasoning） |
+| 3 | 三种消息 UserMessage/AgentMessage/ActionMessage | 不存在该三分类模型；为 role 判别消息（user/assistant/system/tool/developer/activity/reasoning），其中 UserMessage/AssistantMessage 等 7 个类型名官方存在 |
 | 4 | 消息含 parts（text/reasoning/toolCall/toolInvocation/image/code/table/data/file/custom） | 无 parts 概念；能力由**事件**表达（TEXT_MESSAGE_* / TOOL_CALL_* / REASONING_* / ACTIVITY_*） |
 | 5 | 顶层 messageId/parentMessageId/sessionId 通用字段 | 无；线程/运行标识为 `threadId`/`runId`/`parentRunId`（事件字段），消息用 `id` |
 | 6 | streamId + streamState("streaming"/"completed") + `*-delta` 事件 | 不存在；流式即三段式事件（START/CONTENT/END），`CONTENT` 事件带 `delta` |

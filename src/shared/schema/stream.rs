@@ -1,11 +1,11 @@
 //! Agent 流式输出事件类型定义。
 //!
-//! 定义 agent 流式输出的事件类型体系：
-//! - [`AgentStreamEvent`]：语义事件枚举（描述 LLM 输出的语义片段）
-//! - [`StreamEventEnvelope`]：事件信封（语义事件 + 传输元信息）
+//! 定义 agent 流式输出的内部语义事件体系：
+//! - [`AgentStreamEvent`]：语义事件枚举（描述 LLM 输出的语义片段，Provider 生产端契约）
+//! - [`StreamEventEnvelope`]：事件信封（内部传输元信息，保留给测试 / 历史兼容）
 //!
-//! 这两个类型是 agent 生产端与 gateway 消费端共享的数据契约。
-//! 序列化为扁平 JSON 后，通过 redis pub/sub 发布。
+//! 线上 redis 载荷（wire 格式）已切换为 AG-UI 事件 JSON（ADR-007），
+//! 见 [`agui`](crate::shared::schema::agui) 模块；本模块类型不再直接上 wire。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
