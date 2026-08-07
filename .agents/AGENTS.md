@@ -15,7 +15,8 @@
     ├── mas-plan/                      ← 生成分步骤实现计划
     ├── mas-coding/                    ← 按计划落地为可编译代码（自动调用 mas-selfcheck 闭环）
     ├── mas-contract/                  ← 行为契约更新方法论（冲突检查 + 按用户语义更新 spec/）
-    └── mas-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约自动修补）
+    ├── mas-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约自动修补）
+    └── mas-review/                    ← 语义审核（计划/代码独立审读，计划冲突提问、代码冲突直改）
 ```
 
 ## 规则
@@ -30,6 +31,7 @@
 - `/mas-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 mas-selfcheck 自检
 - `/mas-contract`：行为契约更新方法论——检查契约冲突，按用户最新语义解决（最新决策直接更新，不确定询问用户），更新 spec/ 并验证
 - `/mas-selfcheck`：运行 `.agents/skills/mas-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检（契约缺失自动修补）并订正
+- `/mas-review`：独立语义审核计划与代码——从业务视角核对是否符合用户预期决策；计划冲突向用户提问，代码冲突直接修复（以架构与规则为准）
 
 ## 关键约定
 
