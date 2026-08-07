@@ -303,6 +303,44 @@ async fn 默认无限制时轮次不终止直到_end_turn() {
 }
 
 #[tokio::test]
+async fn 成本上限耗尽返回_budget_exhausted() {
+    // 每次 ToolUse（永不 EndTurn）；成本上限 0.03，每轮 0.01 → 第 3 轮后耗尽
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_1", "echo")]),
+        tool_use(vec![tc("call_2", "echo")]),
+        tool_use(vec![tc("call_3", "echo")]),
+        tool_use(vec![tc("call_4", "echo")]),
+    ]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = Session::new_in_memory(
+        SessionConfig {
+            max_turns: 100,     // 轮次不限制，仅成本维度熔断
+            max_cost_usd: 0.03, // 成本上限
+            ..Default::default()
+        },
+        1,
+        1,
+    );
+
+    let outcome = engine.run(&mut session, "cost loop").await.unwrap();
+
+    match outcome {
+        LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
+            assert_eq!(turns, 3);
+            assert!(cost_usd >= 0.03, "成本应达到上限，实际 {cost_usd}");
+        }
+        other => panic!("期望 BudgetExhausted，实际 {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn 未知工具返回_is_error不中断() {
     let provider = MockProvider::new(vec![
         tool_use(vec![tc("call_1", "nonexistent_tool")]),
