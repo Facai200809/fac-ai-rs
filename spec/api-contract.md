@@ -152,6 +152,14 @@ HTTP Request
 > **消息 content 格式**：`content` 字段是结构化的 `Vec<ContentBlock>` 数组（JSONB 存储），
 > 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result`），
 > 支持一条消息同时含文本和工具调用。详见 `shared/schema/chat::ContentBlock`。
+>
+> **消息坐标字段**：`MessageRecord` 含可选字段 `batch: Option<i32>`（批次号，从 1 起；
+> `None` = 未关联批次，如 system 消息 / 旧数据）与 `turn: Option<i32>`（**batch 内相对轮次**）。
+> 老前端忽略未知字段即可兼容（serde 默认忽略未知字段）。
+>
+> **事件流坐标**：agent 流式事件（redis pub/sub，gateway 消费）的 `StreamEventEnvelope` JSON
+> 新增 `batch` 字段（当前批次，1 起；0 = 尚无输入），`turn` 为 batch 内相对轮次（详见
+> [agent-contract.md](./agent-contract.md) §6）。
 
 ### 对话管理（`/conversation`）
 
@@ -166,6 +174,8 @@ HTTP Request
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
+>
+> **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >
 > **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）。
 > `stopped` / `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。

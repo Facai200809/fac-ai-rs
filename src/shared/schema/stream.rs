@@ -152,6 +152,7 @@ pub enum AgentStreamEvent {
 ///   "delta": "你好",
 ///   "conversation_id": 123,
 ///   "session_id": "uuid-xxx",
+///   "batch": 1,
 ///   "turn": 0,
 ///   "sequence": 3,
 ///   "timestamp": 1699999999000
@@ -169,7 +170,10 @@ pub struct StreamEventEnvelope {
     /// 运行时 session ID（UUID，用于日志追踪）
     pub session_id: String,
 
-    /// 当前推理轮次（从 0 开始）
+    /// 当前批次（从 1 起；0 = 尚未有输入，ADR-006）
+    pub batch: usize,
+
+    /// 当前推理轮次（batch 内相对，从 0 开始）
     pub turn: usize,
 
     /// 事件序号（同一轮内全局递增，用于前端排序）
@@ -184,10 +188,12 @@ impl StreamEventEnvelope {
     ///
     /// 自动填充 timestamp（调用 `base::now_millis()`）。
     /// `sequence` 由调用方（StreamEventSink）维护递增。
+    /// `batch` / `turn` 为当前推理坐标（ADR-006）。
     pub fn new(
         event: AgentStreamEvent,
         conversation_id: i64,
         session_id: &str,
+        batch: usize,
         turn: usize,
         sequence: u64,
     ) -> Self {
@@ -195,6 +201,7 @@ impl StreamEventEnvelope {
             event,
             conversation_id,
             session_id: session_id.to_string(),
+            batch,
             turn,
             sequence,
             timestamp: base::now_millis(),

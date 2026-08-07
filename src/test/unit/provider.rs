@@ -212,9 +212,9 @@ async fn noop_sink_emit_任意事件均返回ok() {
 }
 
 #[test]
-fn noop_sink_set_turn_不报错() {
+fn noop_sink_set_coord_不报错() {
     let sink = NoopSink;
-    sink.set_turn(5);
+    sink.set_coord(1, 5);
 }
 
 // ── chat_stream 默认退化 ────────────────────────────────

@@ -63,14 +63,14 @@ impl ProviderResponse {
 /// 流式事件输出接口——Provider 在消费 LLM 流式响应时调用它发布事件
 ///
 /// 实现方负责：
-/// 1. 维护传输元信息（conversation_id / session_id / turn / sequence）
+/// 1. 维护传输元信息（conversation_id / session_id / batch / turn / sequence）
 /// 2. 将 [`AgentStreamEvent`] 包装为 `StreamEventEnvelope` 并发布到目标通道
 ///
 /// # 两种实现
 /// - `RedisStreamSink`：发布到 redis pub/sub（生产环境，步骤 4 实现）
 /// - [`NoopSink`](crate::agent::provider::NoopSink)：丢弃所有事件（测试 / 纯内存模式）
 ///
-/// turn 由 LoopEngine 在每轮推理前通过 `set_turn()` 更新。
+/// batch / turn 由 LoopEngine 在每轮推理前通过 `set_coord()` 更新（ADR-006 二维坐标）。
 #[async_trait::async_trait]
 pub trait StreamEventSink: Send + Sync {
     /// 发布一个流式事件
@@ -79,10 +79,10 @@ pub trait StreamEventSink: Send + Sync {
     /// 发布失败不应 panic——返回 Err 让 Provider 决定是否中断（通常仅 warn）。
     async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()>;
 
-    /// 更新当前轮次（LoopEngine 每轮推理前调用）
+    /// 更新当前推理坐标（批次 + 轮次，LoopEngine 每轮推理前调用）
     ///
     /// 默认空实现——`NoopSink` 不需要维护状态。
-    fn set_turn(&self, _turn: usize) {}
+    fn set_coord(&self, _batch: usize, _turn: usize) {}
 }
 
 // ════════════════════════════════════════════════════════════════

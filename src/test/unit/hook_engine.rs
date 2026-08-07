@@ -130,6 +130,7 @@ fn mock_ctx() -> HookContext {
     HookContext {
         session_id: "s1".into(),
         conversation_id: Some(1),
+        batch: 0,
         turn: 1,
     }
 }
@@ -391,11 +392,13 @@ async fn DoomLoopHook_不同session独立计数() {
     let ctx_a = HookContext {
         session_id: "sa".into(),
         conversation_id: Some(1),
+        batch: 0,
         turn: 1,
     };
     let ctx_b = HookContext {
         session_id: "sb".into(),
         conversation_id: Some(2),
+        batch: 0,
         turn: 1,
     };
 

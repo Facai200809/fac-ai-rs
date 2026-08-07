@@ -41,19 +41,22 @@ async fn prepare_ctx(db: &sea_orm::DatabaseConnection, conv_id: i64) -> Conversa
 fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
     CheckpointDelta {
         messages: vec![
-            (Message::user("你好").with_turn(turn), Some(turn)),
+            (Message::user("你好").with_coord(1, turn), Some(1), Some(turn)),
             (
                 Message {
                     role: MessageRole::Assistant,
                     content: vec![crate::shared::schema::chat::ContentBlock::Text {
                         text: "你好！有什么可以帮你？".into(),
                     }],
+                    batch: Some(1),
                     turn: Some(turn),
                 },
+                Some(1),
                 Some(turn),
             ),
         ],
         tool_executions: vec![ToolExecRecord {
+            batch: 1,
             turn,
             tool_name: "web_search".into(),
             tool_use_id: Some("call_1".into()),
@@ -64,7 +67,9 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
             duration_ms: 12,
         }],
         status,
+        batch: 1,
         turn,
+        total_turns: turn,
         cost_usd: cost,
         state: None,
     }

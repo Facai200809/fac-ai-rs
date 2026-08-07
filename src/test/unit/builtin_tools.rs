@@ -33,6 +33,7 @@ fn make_ctx(workspace: PathBuf) -> ToolContext {
         tenant_id: 1,
         user_id: 1,
         workspace,
+        batch: 0,
         turn: 1,
     }
 }

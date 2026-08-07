@@ -63,6 +63,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260806_000001 | `m20260806_000001_run_snapshots.rs` | 增量：`agent_run_snapshots` 建表（事务性 checkpoint 落盘点）+ 索引 |
 | m20260806_000002 | `m20260806_000002_resume_decisions.rs` | 增量：`agent_resume_decisions` 建表（挂起恢复决策）+ 索引 |
 | m20260807_000001 | `m20260807_000001_unlimited_turns_default.rs` | 增量：`chat_conversations.max_turns` 列默认值 50 → 0（ADR-005 默认无限制） |
+| m20260807_000002 | `m20260807_000002_batch_turn_counting.rs` | 增量：batch 轮次计数（ADR-006）——三表加 batch 列、快照加 total_turns、工具审计复合索引调整 |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -116,6 +117,18 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 
 - `ALTER TABLE chat_conversations ALTER COLUMN max_turns SET DEFAULT 0`
 - 依据 ADR-005：轮次预算默认无限制；仅改列默认值，存量行数据不变。
+
+### 增量迁移（m20260807_000002）
+
+batch 轮次计数（ADR-006）——三表加 batch 相关列 + 索引调整，up / down 对称：
+
+- `chat_messages` +1 `batch` 列（INTEGER NULL，与 turn 对齐；NULL = 旧数据 / 未关联批次）
+- `agent_tool_executions` +1 `batch` 列（INTEGER NOT NULL DEFAULT 0；0 = 旧数据未划分，读取端归一为 batch 1）
+- `agent_run_snapshots` +2 列：`batch`（INTEGER NOT NULL DEFAULT 0；恢复时归一为 1）+ `total_turns`（INTEGER NOT NULL DEFAULT 0，会话级累计，恢复现场）
+- 索引：`agent_tool_executions` 复合索引 `(conversation_id, turn)` → `(conversation_id, batch, turn)`（`idx_tool_exec_conv_turn` 删除、`idx_tool_exec_conv_batch_turn` 新建）
+- `chat_messages` 既有 `conversation_id` 索引不变（查询先按 conversation_id 过滤）
+
+> 与 `database-contract.md` §5/§6（表与索引清单）、`agent-contract.md` §5/§7（batch 语义与 checkpoint 载荷）保持一致。
 
 ---
 

@@ -18,6 +18,7 @@ LoopEngine `run()` **MUST** 按以下状态机执行：
 ```
 INIT
   │ load_checkpoint()（持久化模式：恢复 run 快照 + 消息窗口）
+  │ start_batch()（非空 user_input 或 Waiting 状态 → batch +1、turn 归 0，ADR-006）
   │ session.append(user_msg)
   ▼
 REASON ◀─────────────────────────────────┐
@@ -68,6 +69,20 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 - 持久化模式下，`run()` 返回前 **MUST** 将最终状态经 `checkpoint()` 写入 run 快照，并同步 `chat_conversations.status`。
 - `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`。
+
+### 消息坐标与窗口裁剪（ADR-006）
+
+- `Message.turn` 为 **batch 内相对轮次**；`Message.batch` 为所属批次（从 1 起；`None` = 未关联批次，如 system 消息 / 旧数据）。
+- LoopEngine 生成消息 **MUST** 用 `with_coord(batch, turn)` 一次设置坐标（`with_turn` 仅测试 / 网关路径可用）。
+- 滑动窗口裁剪（`trim_to_window` / `load_recent_messages`）**MUST** 以 `(batch, turn)` 复合坐标去重：turn 归零后不同 batch 的 turn 会重复，单按 turn 裁剪会导致跨 batch 上下文错乱。
+- `load_recent_messages` 排序 **MUST** 按 `(batch DESC, turn DESC, created_at ASC)`（batch 优先）。
+- 消息窗口内的旧数据 `batch = NULL` 按 `(None, turn)` 参与去重，等价旧行为。
+
+### 恢复语义（checkpoint 对称读）
+
+- `load_checkpoint()` **MUST** 恢复 `CheckpointRestore` 的 batch / turn / total_turns / cost_usd / status / 消息窗口。
+- 旧快照 `batch = 0` **MUST** 归一为 batch 1（旧数据视为 batch 1，后续新输入从 batch 2 起）；无快照保持 0（首次输入 = batch 1）。
+- `restore_from_snapshot()` **MUST** 将 batch / turns / total_turns / cost_usd 全部还原到 `Budget`。
 
 ---
 
@@ -218,19 +233,29 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 - `Session.run_status` **MUST** 取值 `Running` / `Waiting` / `Done`，由 LoopEngine 维护。
 - `Session.suspended_calls` 记录挂起中的工具调用（`tool_use_id` / `tool_name` / `args`），**MUST** 随 checkpoint 持久化到 `agent_run_snapshots.state`。
-- `run()` 开头（持久化模式）**MUST** 调用 `store.load_checkpoint()` 恢复 `Budget`（turns / cost_usd）、`run_status` 与消息窗口；`Waiting` 且存在未消费决策时，**MUST** 先消费决策并重放挂起调用，再进入 step loop（状态驱动恢复，无独立 ResumeInput 参数）。
+- `run()` 开头（持久化模式）**MUST** 调用 `store.load_checkpoint()` 恢复 `Budget`（batch / turns / total_turns / cost_usd）、`run_status` 与消息窗口；`Waiting` 且存在未消费决策时，**MUST** 先消费决策并重放挂起调用，再进入 step loop（状态驱动恢复，无独立 ResumeInput 参数）。
+
+### 循环语义（batch 批次，ADR-006）
+
+- **batch 边界（唯二触发点）**：`run()` 收到非空 `user_input`，或恢复流程消费 ask_user 决策（`resume()` → `run("")` 时 `run_status == Waiting`），**MUST** 开启新 batch（`start_batch()`：batch +1、turn 归 0）。
+- batch 从 1 起（首次用户输入 = batch 1）；`Budget.batch = 0` 表示尚无输入。
+- turn 为 **batch 内相对轮次**，从 0 起递增；`total_turns` 为会话级累计轮次（跨 batch 单调递增）。
+- `start_batch()` **MUST** 在 checkpoint 恢复之后执行（先恢复快照值，再开启新批次，避免恢复值被错误累加）。
+- `resume()` 自身不做计数，避免与 `run()` 双重触发。
 
 ### Budget 预算追踪
 
 | 字段 | 语义 | 熔断条件 |
 |------|------|----------|
-| `turns` | 已执行轮次 | `max_turns > 0 && turns >= max_turns` |
+| `batch` | 当前批次号（从 1 起；0 = 尚无输入） | - |
+| `turns` | batch 内相对轮次（每次 `start_batch` 归零） | `max_turns > 0 && turns >= max_turns` |
+| `total_turns` | 会话级累计轮次（跨 batch 单调递增，checkpoint 投影） | - |
 | `cost_usd` | 已消耗成本（美元） | `max_cost_usd > 0.0 && cost_usd >= max_cost_usd` |
-| `max_turns` | 轮次上限 | `0` = 无限制 |
+| `max_turns` | 轮次上限（按 batch 内相对轮次生效，每批次独立配额） | `0` = 无限制 |
 | `max_cost_usd` | 成本上限 | `0.0` = 无限制 |
 
 - 预算检查在每轮 REASON 之后、DISPATCH 之前执行（CAP 阶段）。
-- 预算耗尽 **MUST** 立即返回 `LoopOutcome::BudgetExhausted`，**MUST NOT** 继续执行工具调度。
+- 预算耗尽 **MUST** 立即返回 `LoopOutcome::BudgetExhausted`，**MUST NOT** 继续执行工具调度；返回的 `turns` 为 batch 内相对轮次。
 
 ### Workspace 隔离
 
@@ -261,7 +286,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | 方法 | 语义 |
 |------|------|
 | `emit(event)` | 发布一个 `AgentStreamEvent`，失败返回 Err（调用方 warn 不中断） |
-| `set_turn(turn)` | 更新当前轮次（LoopEngine 每轮推理前调用） |
+| `set_coord(batch, turn)` | 更新当前推理坐标（批次 + batch 内轮次，LoopEngine 每轮推理前调用） |
 
 两种实现：
 - `RedisStreamSink`：发布到 redis pub/sub（持久化模式）
@@ -286,7 +311,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 ### Redis pub/sub channel 命名
 
 - Channel 规则：`agent:stream:{conversation_id}`
-- 事件经 `StreamEventEnvelope` 包装（附加 conversation_id / session_id / turn / sequence / timestamp）后序列化为扁平 JSON 发布。
+- 事件经 `StreamEventEnvelope` 包装（附加 conversation_id / session_id / **batch** / turn / sequence / timestamp）后序列化为扁平 JSON 发布；`batch` 为当前批次（1 起，0 = 尚无输入），`turn` 为 batch 内相对轮次。
 - emit 失败 **MUST** 仅 warn 日志，不中断 loop。
 
 ### StopReason 枚举
@@ -328,8 +353,9 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 ### 写入口
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
-- `CheckpointDelta` 包含：本轮新增消息、工具执行审计、run 状态投影（status / turn / cost_usd / state）。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total_turns**（会话累计）/ cost_usd / state）。
 - `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态；任一失败 **MUST** 整体回滚。
+- `chat_conversations.total_turns` **MUST** 始终写会话级累计值（`Budget.total_turns`），语义不随 turn 归零变化。
 
 ### 持久化时机（持久化模式）
 

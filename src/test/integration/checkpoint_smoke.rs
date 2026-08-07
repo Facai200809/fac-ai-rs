@@ -55,19 +55,22 @@ async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
 fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
     CheckpointDelta {
         messages: vec![
-            (Message::user("你好").with_turn(turn), Some(turn)),
+            (Message::user("你好").with_coord(1, turn), Some(1), Some(turn)),
             (
                 Message {
                     role: MessageRole::Assistant,
                     content: vec![crate::shared::schema::chat::ContentBlock::Text {
                         text: "你好！有什么可以帮你？".into(),
                     }],
+                    batch: Some(1),
                     turn: Some(turn),
                 },
+                Some(1),
                 Some(turn),
             ),
         ],
         tool_executions: vec![ToolExecRecord {
+            batch: 1,
             turn,
             tool_name: "web_search".into(),
             tool_use_id: Some("call_1".into()),
@@ -78,7 +81,9 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
             duration_ms: 12,
         }],
         status,
+        batch: 1,
         turn,
+        total_turns: turn,
         cost_usd: cost,
         state: None,
     }
@@ -183,7 +188,9 @@ async fn resume_写快照后恢复执行现场() {
         .await
         .expect("load_checkpoint 失败");
     assert_eq!(restore.status, "completed", "应恢复 completed 状态");
-    assert_eq!(restore.turn, 3, "应恢复轮次");
+    assert_eq!(restore.batch, 1, "应恢复批次（sample_delta batch=1）");
+    assert_eq!(restore.turn, 3, "应恢复 batch 内轮次");
+    assert_eq!(restore.total_turns, 3, "应恢复会话累计轮次");
     assert_eq!(restore.cost_usd, 0.05, "应恢复成本");
     assert!(
         !restore.messages.is_empty(),

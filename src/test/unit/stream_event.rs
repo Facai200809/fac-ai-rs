@@ -6,6 +6,7 @@
 //! - `message_id` 在 start / delta / end 三阶段一致
 //! - `meta` / `whole` 为 None 时序列化后不出现（`skip_serializing_if`）
 
+use crate::agent::provider::StreamEventSink;
 use crate::shared::schema::stream::{AgentStreamEvent, StreamEventEnvelope};
 
 // ── 序列化结构验证 ──
@@ -205,7 +206,7 @@ fn 信封flatten后event字段展开到顶层() {
         message_id: "msg-001".to_string(),
         delta: "你好".to_string(),
     };
-    let envelope = StreamEventEnvelope::new(event, 42, "session-uuid", 0, 5);
+    let envelope = StreamEventEnvelope::new(event, 42, "session-uuid", 1, 0, 5);
 
     let json = serde_json::to_value(&envelope).unwrap();
 
@@ -229,7 +230,7 @@ fn 信封flatten后event字段展开到顶层() {
 fn 信封_自动填充时间戳() {
     let event = AgentStreamEvent::StreamStart;
     let before = chrono::Utc::now().timestamp_millis();
-    let envelope = StreamEventEnvelope::new(event, 1, "s", 0, 0);
+    let envelope = StreamEventEnvelope::new(event, 1, "s", 0, 0, 0);
     let after = chrono::Utc::now().timestamp_millis();
 
     assert!(
@@ -248,6 +249,7 @@ fn 信封_反序列化后可按type字段路由() {
         },
         99,
         "session-y",
+        2,
         3,
         12,
     );
@@ -287,4 +289,78 @@ fn 同组文本事件_三条消息共享相同message_id() {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["message_id"], mid, "message_id 不一致");
     }
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-006：envelope batch 坐标 + set_coord 更新
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn 信封_携带batch与turn坐标() {
+    let envelope = StreamEventEnvelope::new(
+        AgentStreamEvent::StreamStart,
+        42,
+        "session-uuid",
+        2,
+        3,
+        5,
+    );
+    assert_eq!(envelope.batch, 2);
+    assert_eq!(envelope.turn, 3);
+
+    let json = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(json["batch"], 2, "JSON 应含 batch 字段");
+    assert_eq!(json["turn"], 3);
+}
+
+/// 测试用 sink——模拟 RedisStreamSink 的坐标存储 + envelope 构造（纯内存验证）
+struct RecordingSink {
+    batch: std::sync::atomic::AtomicUsize,
+    turn: std::sync::atomic::AtomicUsize,
+    envelopes: std::sync::Mutex<Vec<StreamEventEnvelope>>,
+}
+
+impl RecordingSink {
+    fn new() -> Self {
+        Self {
+            batch: std::sync::atomic::AtomicUsize::new(0),
+            turn: std::sync::atomic::AtomicUsize::new(0),
+            envelopes: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::agent::provider::StreamEventSink for RecordingSink {
+    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()> {
+        let batch = self.batch.load(std::sync::atomic::Ordering::Relaxed);
+        let turn = self.turn.load(std::sync::atomic::Ordering::Relaxed);
+        self.envelopes.lock().unwrap().push(StreamEventEnvelope::new(
+            event,
+            42,
+            "session-uuid",
+            batch,
+            turn,
+            0,
+        ));
+        Ok(())
+    }
+
+    fn set_coord(&self, batch: usize, turn: usize) {
+        self.batch
+            .store(batch, std::sync::atomic::Ordering::Relaxed);
+        self.turn
+            .store(turn, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn set_coord_更新坐标后emit携带新坐标() {
+    let sink = RecordingSink::new();
+    sink.set_coord(2, 5);
+    sink.emit(AgentStreamEvent::StreamStart).await.unwrap();
+
+    let env = &sink.envelopes.lock().unwrap()[0];
+    assert_eq!(env.batch, 2, "set_coord 后 emit 应携带新 batch");
+    assert_eq!(env.turn, 5, "set_coord 后 emit 应携带新 turn");
 }

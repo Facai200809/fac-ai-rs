@@ -40,6 +40,9 @@ pub mod message {
         role: String,
         content: Json,
         token_count: Option<i32>,
+        /// 所属批次（1 起；NULL = 旧数据 / 未关联批次）
+        batch: Option<i32>,
+        /// 所属轮次（batch 内相对轮次）
         turn: Option<i32>,
     });
 

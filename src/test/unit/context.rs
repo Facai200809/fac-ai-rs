@@ -435,3 +435,79 @@ fn output_truncator_落盘失败降级为纯占位符() {
     assert!(out.text.contains("完整输出过长已丢弃"), "降级占位符应明确提示丢弃");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ════════════════════════════════════════════════════════════════
+// trim_to_window（ADR-006：复合坐标 (batch, turn) distinct）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn trim_to_window_跨batch复合坐标() {
+    // batch1 turn0..5 + batch2 turn0..3，max_turns=4
+    let mut msgs = Vec::new();
+    for t in 0..6 {
+        msgs.push(Message::user(format!("b1t{t}")).with_coord(1, t));
+    }
+    for t in 0..4 {
+        msgs.push(Message::user(format!("b2t{t}")).with_coord(2, t));
+    }
+    trim_to_window(&mut msgs, 4);
+
+    // 保留最近 4 个 distinct (batch, turn) 坐标 = batch2 全部（turn0..3）
+    let coords: Vec<(Option<i32>, Option<i32>)> =
+        msgs.iter().map(|m| (m.batch, m.turn)).collect();
+    assert_eq!(msgs.len(), 4);
+    assert_eq!(
+        coords,
+        vec![
+            (Some(2), Some(0)),
+            (Some(2), Some(1)),
+            (Some(2), Some(2)),
+            (Some(2), Some(3)),
+        ],
+        "跨 batch 后窗口应保留最后 4 个复合坐标"
+    );
+}
+
+#[test]
+fn trim_to_window_跨batch同turn值不混淆() {
+    // batch1 turn0..1 + batch2 turn0..5，max_turns=4：
+    // 若按单 turn 去重，batch1 的 turn0/1 会与 batch2 的同名 turn 混入窗口；
+    // 复合坐标应只保留 batch2 的最后 4 个坐标（turn2..5）
+    let mut msgs = Vec::new();
+    for t in 0..2 {
+        msgs.push(Message::user(format!("b1t{t}")).with_coord(1, t));
+    }
+    for t in 0..6 {
+        msgs.push(Message::user(format!("b2t{t}")).with_coord(2, t));
+    }
+    trim_to_window(&mut msgs, 4);
+
+    let coords: Vec<(Option<i32>, Option<i32>)> =
+        msgs.iter().map(|m| (m.batch, m.turn)).collect();
+    assert_eq!(
+        coords,
+        vec![
+            (Some(2), Some(2)),
+            (Some(2), Some(3)),
+            (Some(2), Some(4)),
+            (Some(2), Some(5)),
+        ],
+        "batch 间 turn 值重复时不得混入旧 batch 消息"
+    );
+}
+
+#[test]
+fn trim_to_window_旧数据batchNone按turn计数() {
+    // 旧数据 batch = None：按 (None, turn) distinct，行为与旧版本一致
+    let mut msgs = vec![
+        Message::user("t1").with_turn(1),
+        Message::user("t2").with_turn(2),
+        Message::user("t3").with_turn(3),
+        Message::user("t4").with_turn(4),
+    ];
+    trim_to_window(&mut msgs, 2);
+
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].turn, Some(3));
+    assert_eq!(msgs[1].turn, Some(4));
+}

@@ -15,7 +15,7 @@ use crate::agent::hook::{
 };
 use crate::agent::loop_engine::{plan_replay, LoopEngine, LoopOutcome, ResumePlan};
 use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
-use crate::agent::session::{Session, SessionConfig, SuspendedCall};
+use crate::agent::session::{RunStatus, Session, SessionConfig, SuspendedCall};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
@@ -1131,4 +1131,401 @@ async fn 窗口裁剪生效_请求视图只含最近2个turn() {
     assert!(matches!(snap.messages[0].role, MessageRole::System));
     // 更早的 turn 0 消息已被裁剪
     assert!(!turns.contains(&Some(0)), "turn 0 应被窗口裁剪");
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-006：batch 输入边界触发（run / resume 输入边界）
+// ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn run_首次输入开启batch1() {
+    let provider = MockProvider::new(vec![end_turn("你好")]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "hi").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 首次用户输入 = batch 1，batch 内首轮
+    assert_eq!(session.budget.batch, 1);
+    assert_eq!(session.budget.turns, 1);
+    assert_eq!(session.budget.total_turns, 1);
+    // assistant 消息坐标：batch 1、turn 从 0 起
+    let assistant = session
+        .history
+        .messages
+        .iter()
+        .find(|m| matches!(m.role, MessageRole::Assistant))
+        .expect("应有 assistant 消息");
+    assert_eq!(assistant.batch, Some(1));
+    assert_eq!(assistant.turn, Some(0));
+}
+
+#[tokio::test]
+async fn run_第二次输入batch递增turn归零() {
+    let provider = MockProvider::new(vec![end_turn("第一轮回答"), end_turn("第二轮回答")]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let _ = engine.run(&mut session, "第一问").await.unwrap();
+    assert_eq!(session.budget.batch, 1);
+    assert_eq!(session.budget.turns, 1);
+
+    let _ = engine.run(&mut session, "第二问").await.unwrap();
+    // 第二次输入：batch 递增、turn 归零后重计
+    assert_eq!(session.budget.batch, 2);
+    assert_eq!(session.budget.turns, 1);
+    assert_eq!(session.budget.total_turns, 2, "累计轮次跨 batch 单调递增");
+
+    // 第二批 assistant 消息坐标从 (2, 0) 起
+    let second_batch: Vec<_> = session
+        .history
+        .messages
+        .iter()
+        .filter(|m| m.batch == Some(2))
+        .collect();
+    assert!(!second_batch.is_empty(), "第二批消息应带 batch=2 坐标");
+    assert_eq!(second_batch[0].turn, Some(0), "新 batch 内首轮 turn 应为 0");
+}
+
+#[tokio::test]
+async fn run_空输入不触发batch() {
+    let provider = MockProvider::new(vec![end_turn("ok")]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    // 非 Waiting 状态的空输入（非 resume 路径）不触发 start_batch
+    let _ = engine.run(&mut session, "").await.unwrap();
+    assert_eq!(session.budget.batch, 0, "空输入不触发新 batch");
+    assert_eq!(session.budget.turns, 1);
+}
+
+#[tokio::test]
+async fn waiting状态下空输入_触发新batch() {
+    // resume() 经 run("") 复用主流程：Waiting 状态 = 有 ask_user 回复要消费 = 新输入
+    let provider = MockProvider::new(vec![end_turn("ok")]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+    session.run_status = RunStatus::Waiting; // 模拟挂起状态
+
+    let _ = engine.run(&mut session, "").await.unwrap();
+    assert_eq!(session.budget.batch, 1, "Waiting 空输入应触发新 batch");
+    assert_eq!(session.budget.turns, 1);
+}
+
+#[tokio::test]
+async fn budget_exhausted_返回batch内轮次() {
+    // max_turns=2：batch 内第 2 轮后熔断（ADR-006 修订熔断基准为 batch 内配额）
+    let provider = MockProvider::new(vec![
+        tool_use(vec![tc("call_1", "echo")]),
+        tool_use(vec![tc("call_2", "echo")]),
+        tool_use(vec![tc("call_3", "echo")]),
+    ]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(2);
+
+    let outcome = engine.run(&mut session, "loop").await.unwrap();
+    match outcome {
+        LoopOutcome::BudgetExhausted { turns, .. } => {
+            assert_eq!(turns, 2, "返回的 turns 应为 batch 内相对轮次");
+        }
+        other => panic!("期望 BudgetExhausted，实际 {other:?}"),
+    }
+    assert_eq!(session.budget.batch, 1);
+    assert_eq!(session.budget.total_turns, 2);
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-006：resume 恢复开启新 batch（活体 PostgreSQL，#[ignore]）
+// ════════════════════════════════════════════════════════════════
+
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+use crate::agent::store::ConversationContext;
+use crate::agent::tool::builtin::control::AskUserTool;
+use crate::shared::config::loader::AppConfig;
+use crate::shared::db::connector;
+use crate::shared::models::agent::tool_execution;
+use crate::shared::models::chat::{conversation, message};
+
+/// 从 `src/shared/config/config.toml` 加载完整配置。
+fn load_config() -> AppConfig {
+    let path = format!(
+        "{}/src/shared/config/config.toml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    AppConfig::from_file(&path).expect("加载 config.toml 失败")
+}
+
+/// 插入一条自包含的测试会话，返回会话 ID。
+async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
+    crate::shared::models::base::init_snowflake(1, 1);
+    let active = conversation::ActiveModel {
+        tenant_id: Set(0),
+        user_id: Set(1),
+        title: Set("resume batch 冒烟-临时会话".into()),
+        model: Set("test".into()),
+        system_prompt: Set(None),
+        status: Set("active".into()),
+        max_turns: Set(10),
+        max_cost_usd: Set(1.0),
+        total_turns: Set(0),
+        total_cost_usd: Set(0.0),
+        ..Default::default()
+    };
+    let res = conversation::ActiveModel::insert(active, db)
+        .await
+        .expect("插入测试会话失败");
+    res.id
+}
+
+/// 清理测试数据（按会话 ID 硬删）。
+async fn cleanup(db: &sea_orm::DatabaseConnection, conv_id: i64) {
+    let _ = tool_execution::Entity::delete_many()
+        .filter(tool_execution::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = message::Entity::delete_many()
+        .filter(message::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = crate::shared::models::agent::run_snapshot::Entity::delete_many()
+        .filter(crate::shared::models::agent::run_snapshot::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = conversation::Entity::delete_many()
+        .filter(conversation::Column::Id.eq(conv_id))
+        .exec(db)
+        .await;
+}
+
+/// 构造带 ask_user 注册的 registry。
+fn make_registry_with_ask_user() -> ToolRegistry {
+    let mut registry = make_registry();
+    registry.register(Arc::new(AskUserTool));
+    registry
+}
+
+/// 构造持久化会话（与 ConversationContext 同 conversation）。
+fn make_persistent_session(config: SessionConfig, conv_id: i64) -> Session {
+    Session::new(config, conv_id, 0, 1)
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn resume_用户回复开启新batch_replay从0起() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+
+    // 第一段：ask_user 挂起 → waiting 快照（batch 1）
+    let ctx1 = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+    let provider1 = MockProvider::new(vec![tool_use(vec![ToolCall {
+        id: "call_ask".into(),
+        name: "ask_user".into(),
+        args: json!({"question": "请提供用户名"}),
+    }])]);
+    let engine1 = LoopEngine::new(
+        Box::new(provider1),
+        make_registry_with_ask_user(),
+        HookEngine::new(),
+        Some(ctx1),
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session1 = make_persistent_session(
+        SessionConfig {
+            max_turns: 10,
+            max_cost_usd: 1.0,
+            ..Default::default()
+        },
+        conv_id,
+    );
+    let outcome1 = engine1.run(&mut session1, "需要决策").await.unwrap();
+    assert!(matches!(outcome1, LoopOutcome::Suspended { .. }));
+    assert_eq!(session1.budget.batch, 1, "首次输入 = batch 1");
+
+    // 第二段：提交 use_result 决策恢复 → 新 batch 开启，replay 从 0 起
+    let ctx2 = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+    let provider2 = MockProvider::new(vec![end_turn("收到，继续执行")]);
+    let engine2 = LoopEngine::new(
+        Box::new(provider2),
+        make_registry_with_ask_user(),
+        HookEngine::new(),
+        Some(ctx2),
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session2 = make_persistent_session(
+        SessionConfig {
+            max_turns: 10,
+            max_cost_usd: 1.0,
+            ..Default::default()
+        },
+        conv_id,
+    );
+    let outcome2 = engine2
+        .resume(
+            &mut session2,
+            &[ResumeDecision {
+                tool_use_id: "call_ask".into(),
+                action: ResumeAction::Resume,
+                mode: ResumeMode::UseResult,
+                value: Some(json!("用户名是 Alice")),
+            }],
+        )
+        .await
+        .expect("resume 失败");
+    assert!(matches!(outcome2, LoopOutcome::Completed { .. }));
+
+    // 用户回复 = 新输入：batch 从 1 → 2；replay 轮次在新 batch 内从 0 起
+    assert_eq!(session2.budget.batch, 2, "resume 应开启新 batch");
+    assert_eq!(session2.budget.turns, 1, "新 batch 内已执行 1 轮（replay + 推理）");
+    let replay_msg = session2
+        .history
+        .messages
+        .iter()
+        .find(|m| matches!(m.role, MessageRole::Tool))
+        .expect("应有 replay 的 tool_result 消息");
+    assert_eq!(replay_msg.batch, Some(2), "replay 消息应落在新 batch");
+    assert_eq!(replay_msg.turn, Some(0), "replay 轮次应从 0 起");
+
+    cleanup(&db, conv_id).await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn resume_部分挂起replay坐标正确() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+
+    // 第一段：两个 ask_user 挂起 → waiting 快照（batch 1）
+    let ctx1 = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+    let provider1 = MockProvider::new(vec![tool_use(vec![
+        ToolCall {
+            id: "call_ask_a".into(),
+            name: "ask_user".into(),
+            args: json!({"question": "问题 A"}),
+        },
+        ToolCall {
+            id: "call_ask_b".into(),
+            name: "ask_user".into(),
+            args: json!({"question": "问题 B"}),
+        },
+    ])]);
+    let engine1 = LoopEngine::new(
+        Box::new(provider1),
+        make_registry_with_ask_user(),
+        HookEngine::new(),
+        Some(ctx1),
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session1 = make_persistent_session(
+        SessionConfig {
+            max_turns: 10,
+            max_cost_usd: 1.0,
+            ..Default::default()
+        },
+        conv_id,
+    );
+    let outcome1 = engine1.run(&mut session1, "需要两个决策").await.unwrap();
+    assert!(matches!(outcome1, LoopOutcome::Suspended { .. }));
+
+    // 第二段：仅提交 A 的决策 → 部分恢复（B 保持挂起）
+    let ctx2 = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+    let provider2 = MockProvider::new(vec![end_turn("继续")]);
+    let engine2 = LoopEngine::new(
+        Box::new(provider2),
+        make_registry_with_ask_user(),
+        HookEngine::new(),
+        Some(ctx2),
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session2 = make_persistent_session(
+        SessionConfig {
+            max_turns: 10,
+            max_cost_usd: 1.0,
+            ..Default::default()
+        },
+        conv_id,
+    );
+    let outcome2 = engine2
+        .resume(
+            &mut session2,
+            &[ResumeDecision {
+                tool_use_id: "call_ask_a".into(),
+                action: ResumeAction::Resume,
+                mode: ResumeMode::UseResult,
+                value: Some(json!("A 的答案")),
+            }],
+        )
+        .await
+        .expect("resume 失败");
+
+    // 部分恢复：B 仍挂起 → 返回 Suspended
+    assert!(matches!(outcome2, LoopOutcome::Suspended { .. }));
+    assert_eq!(session2.budget.batch, 2, "resume 应开启新 batch");
+    assert_eq!(session2.suspended_calls.len(), 1, "B 应保持挂起");
+
+    // 已解决调用 A 的 replay 消息落在新 batch（turn 0）
+    let replay_a = session2
+        .history
+        .messages
+        .iter()
+        .find(|m| matches!(m.role, MessageRole::Tool))
+        .expect("应有 A 的 replay tool_result 消息");
+    assert_eq!(replay_a.batch, Some(2), "已解决调用的 replay 应落在新 batch");
+    assert_eq!(replay_a.turn, Some(0));
+
+    cleanup(&db, conv_id).await;
 }

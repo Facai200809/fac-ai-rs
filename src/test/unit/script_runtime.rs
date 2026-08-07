@@ -167,6 +167,7 @@ fn make_ctx() -> ToolContext {
         tenant_id: 1,
         user_id: 1,
         workspace: PathBuf::from("/tmp/workspace"),
+        batch: 0,
         turn: 0,
     }
 }

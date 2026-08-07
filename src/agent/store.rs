@@ -47,7 +47,9 @@ pub struct ConversationContext {
 /// 一条工具执行审计记录（checkpoint 内批量写入）
 #[derive(Debug, Clone)]
 pub struct ToolExecRecord {
-    /// 所属轮次
+    /// 所属批次（1 起，ADR-006）
+    pub batch: i32,
+    /// 所属轮次（batch 内相对）
     pub turn: i32,
     /// 工具名称
     pub tool_name: String,
@@ -68,14 +70,18 @@ pub struct ToolExecRecord {
 /// 一轮 checkpoint 的写入载荷（LoopEngine 在 StepEnd 组装）
 #[derive(Debug, Clone)]
 pub struct CheckpointDelta {
-    /// 本轮新增消息：(消息, turn)
-    pub messages: Vec<(Message, Option<i32>)>,
+    /// 本轮新增消息：(消息, batch, turn) 三元组；用户输入消息 batch = Some / turn = None
+    pub messages: Vec<(Message, Option<i32>, Option<i32>)>,
     /// 本轮工具执行审计
     pub tool_executions: Vec<ToolExecRecord>,
     /// 会话状态：running / waiting / completed / budget_exhausted
     pub status: &'static str,
-    /// 已执行轮次（Budget.turns）
+    /// 当前批次（Budget.batch）
+    pub batch: i32,
+    /// 当前 batch 内轮次（Budget.turns）
     pub turn: i32,
+    /// 会话级累计轮次（Budget.total_turns，checkpoint 投影 conversation.total_turns）
+    pub total_turns: i32,
     /// 已消耗成本（Budget.cost_usd）
     pub cost_usd: f64,
     /// 扩展状态（挂起调用清单等，演进重构步骤 4 使用）
@@ -87,8 +93,12 @@ pub struct CheckpointDelta {
 pub struct CheckpointRestore {
     /// 恢复的会话状态
     pub status: String,
-    /// 恢复的轮次
+    /// 当前批次（恢复 Budget.batch；0 = 尚无输入，旧快照归一生效于 load_checkpoint）
+    pub batch: i32,
+    /// batch 内轮次（恢复 Budget.turns）
     pub turn: i32,
+    /// 会话级累计轮次（恢复 Budget.total_turns）
+    pub total_turns: i32,
     /// 恢复的成本
     pub cost_usd: f64,
     /// 扩展状态（步骤 4 的挂起调用清单等）
@@ -141,13 +151,21 @@ impl ConversationContext {
     ///
     /// ⚠️ **网关工具 / 测试用**——运行时主路径必须走 [`checkpoint`](Self::checkpoint)
     /// 唯一写入口（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
-    pub async fn save_msg(&self, msg: &Message, turn: Option<i32>) -> anyhow::Result<()> {
+    ///
+    /// `batch` / `turn` 为消息坐标（ADR-006）：batch 从 1 起，turn 为 batch 内相对轮次。
+    pub async fn save_msg(
+        &self,
+        msg: &Message,
+        batch: Option<i32>,
+        turn: Option<i32>,
+    ) -> anyhow::Result<()> {
         let active = message::ActiveModel {
             tenant_id: Set(self.tenant_id),
             conversation_id: Set(self.conversation_id),
             role: Set(role_to_string(&msg.role)),
             content: Set(serde_json::to_value(&msg.content)?),
             token_count: Set(None),
+            batch: Set(batch),
             turn: Set(turn),
             ..Default::default()
         };
@@ -162,6 +180,7 @@ impl ConversationContext {
     /// args / result_summary 会被截断到合理长度（4KB）。
     pub async fn save_tool_execution(
         &self,
+        batch: i32,
         turn: i32,
         tool_name: &str,
         tool_use_id: Option<&str>,
@@ -174,6 +193,7 @@ impl ConversationContext {
         let active = tool_execution::ActiveModel {
             tenant_id: Set(self.tenant_id),
             conversation_id: Set(self.conversation_id),
+            batch: Set(batch),
             turn: Set(turn),
             tool_name: Set(tool_name.into()),
             tool_use_id: Set(tool_use_id.map(String::from)),
@@ -209,13 +229,15 @@ impl ConversationContext {
     ///
     /// ⚠️ **网关工具 / 测试用**——运行时主路径由 [`checkpoint`](Self::checkpoint)
     /// 统一更新会话状态（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
-    pub async fn update_status(&self, status: &str, turns: i32, cost: f64) -> anyhow::Result<()> {
+    ///
+    /// `total_turns` 为会话级累计轮次（`Budget.total_turns`，语义保持累计，ADR-006）。
+    pub async fn update_status(&self, status: &str, total_turns: i32, cost: f64) -> anyhow::Result<()> {
         let now = base::now_millis();
         conversation::Entity::update_many()
             .col_expr(conversation::Column::Status, sea_orm::sea_query::Expr::value(status))
             .col_expr(
                 conversation::Column::TotalTurns,
-                sea_orm::sea_query::Expr::value(turns),
+                sea_orm::sea_query::Expr::value(total_turns),
             )
             .col_expr(
                 conversation::Column::TotalCostUsd,
@@ -257,25 +279,27 @@ impl ConversationContext {
     pub async fn checkpoint(&self, delta: &CheckpointDelta) -> anyhow::Result<()> {
         let tx = operator::begin(&self.db).await?;
 
-        // 1. 消息落盘
-        for (msg, turn) in &delta.messages {
+        // 1. 消息落盘：batch 列 = delta 元组的 batch（None → NULL，旧数据 / system 消息）
+        for (msg, batch, turn) in &delta.messages {
             let active = message::ActiveModel {
                 tenant_id: Set(self.tenant_id),
                 conversation_id: Set(self.conversation_id),
                 role: Set(role_to_string(&msg.role)),
                 content: Set(serde_json::to_value(&msg.content)?),
                 token_count: Set(None),
+                batch: Set(*batch),
                 turn: Set(*turn),
                 ..Default::default()
             };
             message::ActiveModel::insert(active, &tx).await?;
         }
 
-        // 2. 工具审计落盘（同事务）
+        // 2. 工具审计落盘（同事务）：batch 列 = exec.batch
         for exec in &delta.tool_executions {
             let active = tool_execution::ActiveModel {
                 tenant_id: Set(self.tenant_id),
                 conversation_id: Set(self.conversation_id),
+                batch: Set(exec.batch),
                 turn: Set(exec.turn),
                 tool_name: Set(exec.tool_name.clone()),
                 tool_use_id: Set(exec.tool_use_id.clone()),
@@ -290,6 +314,7 @@ impl ConversationContext {
         }
 
         // 3. run 快照 upsert（先查后更/插；每 conversation 仅一行最新快照）
+        //    写入 batch / turn（batch 内相对）/ total_turns（累计，恢复现场）
         let existing = run_snapshot::Entity::find()
             .filter(run_snapshot::Column::ConversationId.eq(self.conversation_id))
             .filter(run_snapshot::Column::DeletedAt.is_null())
@@ -298,7 +323,9 @@ impl ConversationContext {
         if let Some(model) = existing {
             let mut active: run_snapshot::ActiveModel = model.into();
             active.status = Set(delta.status.to_string());
+            active.batch = Set(delta.batch);
             active.turn = Set(delta.turn);
+            active.total_turns = Set(delta.total_turns);
             active.cost_usd = Set(delta.cost_usd);
             active.state = Set(delta.state.clone());
             run_snapshot::ActiveModel::update(active, &tx).await?;
@@ -307,7 +334,9 @@ impl ConversationContext {
                 tenant_id: Set(self.tenant_id),
                 conversation_id: Set(self.conversation_id),
                 status: Set(delta.status.to_string()),
+                batch: Set(delta.batch),
                 turn: Set(delta.turn),
+                total_turns: Set(delta.total_turns),
                 cost_usd: Set(delta.cost_usd),
                 state: Set(delta.state.clone()),
                 ..Default::default()
@@ -315,7 +344,7 @@ impl ConversationContext {
             run_snapshot::ActiveModel::insert(active, &tx).await?;
         }
 
-        // 4. 会话状态同步
+        // 4. 会话状态同步：total_turns 始终写会话级累计值（delta.total_turns）
         conversation::Entity::update_many()
             .col_expr(
                 conversation::Column::Status,
@@ -323,7 +352,7 @@ impl ConversationContext {
             )
             .col_expr(
                 conversation::Column::TotalTurns,
-                sea_orm::sea_query::Expr::value(delta.turn),
+                sea_orm::sea_query::Expr::value(delta.total_turns),
             )
             .col_expr(
                 conversation::Column::TotalCostUsd,
@@ -381,8 +410,11 @@ impl ConversationContext {
 
     /// 对称读——恢复最新 checkpoint（run 快照 + 最近窗口消息）
     ///
-    /// 无快照（旧会话 / 首次运行）时返回默认执行现场（status=active、turn=0、cost=0），
+    /// 无快照（旧会话 / 首次运行）时返回默认执行现场（status=active、batch=0、turn=0、cost=0），
     /// 消息窗口始终加载（保证历史消息可恢复，与公共 `load_recent_messages` 语义一致）。
+    ///
+    /// batch 归一规则（ADR-006 兼容旧数据）：有快照时旧快照 `batch = 0` 归一为 1
+    /// （旧数据视为 batch 1，后续新输入从 batch 2 起）；无快照保持 0（尚无输入，首次输入 = batch 1）。
     pub async fn load_checkpoint(
         &self,
         max_window_turns: usize,
@@ -402,7 +434,9 @@ impl ConversationContext {
                 .as_ref()
                 .map(|s| s.status.clone())
                 .unwrap_or_else(|| "active".into()),
+            batch: snap.as_ref().map(|s| std::cmp::max(s.batch, 1)).unwrap_or(0),
             turn: snap.as_ref().map(|s| s.turn).unwrap_or(0),
+            total_turns: snap.as_ref().map(|s| s.total_turns).unwrap_or(0),
             cost_usd: snap.as_ref().map(|s| s.cost_usd).unwrap_or(0.0),
             state: snap.and_then(|s| s.state),
             messages,
@@ -529,11 +563,12 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max_bytes: usize) -> serde_js
 
 // ── 公共消息加载（演进重构步骤 2：checkpoint 恢复复用） ──
 
-/// 加载某 conversation 最近 `max_window_turns` 个 distinct turn 的消息（时间正序）
+/// 加载某 conversation 最近 `max_window_turns` 个 distinct (batch, turn) 的消息（时间正序）
 ///
 /// 两阶段查询（checkpoint 恢复与历史加载共用的公共函数）：
-/// 1. 按 turn DESC 收集最近 `max_window_turns` 个 distinct turn
-/// 2. 加载这些 turn 的全部消息，按 turn ASC + created_at ASC 排序
+/// 1. 按 batch DESC + turn DESC 收集最近 `max_window_turns` 个 distinct (batch, turn)
+///    （turn 已非全局有序，必须 batch 优先排序；batch 为 NULL 的旧数据按 (None, turn) 计）
+/// 2. 加载这些坐标的全部消息，按 batch ASC + turn ASC + created_at ASC 排序
 /// 首条 system 消息会被丢弃（调用方会注入新的 system_prompt）。
 pub(crate) async fn load_recent_messages(
     db: &DatabaseConnection,
@@ -542,44 +577,50 @@ pub(crate) async fn load_recent_messages(
 ) -> anyhow::Result<Vec<Message>> {
     use std::collections::HashSet;
 
-    // 1. 查询该 conversation 下所有未删除消息，按 turn DESC + created_at ASC 排序
+    // 1. 查询该 conversation 下所有未删除消息，按 batch DESC + turn DESC + created_at ASC 排序
     let all_rows: Vec<message::Model> = message::Entity::find()
         .filter(message::Column::ConversationId.eq(conversation_id))
         .filter(message::Column::DeletedAt.is_null())
+        .order_by_desc(message::Column::Batch)
         .order_by_desc(message::Column::Turn)
         .order_by_asc(message::Column::CreatedAt)
         .all(db)
         .await?;
 
-    // 2. 从最新消息向前扫描，收集最近 max_window_turns 个 distinct turn
-    let mut turns_to_include = HashSet::new();
+    // 2. 从最新消息向前扫描，收集最近 max_window_turns 个 distinct (batch, turn)
+    let mut coords_to_include = HashSet::new();
     for row in &all_rows {
         if let Some(t) = row.turn {
-            if turns_to_include.len() < max_window_turns {
-                turns_to_include.insert(t);
-            } else if !turns_to_include.contains(&t) {
-                // 已收集足够的 distinct turn，且这是一个更早的 turn，停止
+            let coord = (row.batch, t);
+            if coords_to_include.len() < max_window_turns {
+                coords_to_include.insert(coord);
+            } else if !coords_to_include.contains(&coord) {
+                // 已收集足够的 distinct 坐标，且这是一个更早的坐标，停止
                 break;
             }
         }
     }
 
-    // 3. 筛选属于这些 turn 的消息，转核心 Message，按 turn ASC + created_at ASC 排序
-    let mut raw: Vec<(i32, i64, Message)> = Vec::new();
+    // 3. 筛选属于这些坐标的消息，转核心 Message，按 batch ASC + turn ASC + created_at ASC 排序
+    let mut raw: Vec<(Option<i32>, i32, i64, Message)> = Vec::new();
     for row in &all_rows {
         if let Some(t) = row.turn {
-            if turns_to_include.contains(&t) {
+            if coords_to_include.contains(&(row.batch, t)) {
                 let msg = model_to_message(row)?;
-                raw.push((t, row.created_at, msg));
+                raw.push((row.batch, t, row.created_at, msg));
             }
         }
     }
-    raw.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    raw.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
 
     // 4. 跳过首条 system 消息（后续 ContextBuilder 会注入新 system_prompt）
     Ok(raw
         .into_iter()
-        .map(|(_, _, m)| m)
+        .map(|(_, _, _, m)| m)
         .skip_while(|m| matches!(m.role, MessageRole::System))
         .collect())
 }
@@ -597,6 +638,7 @@ pub(crate) fn model_to_message(m: &message::Model) -> anyhow::Result<Message> {
     Ok(Message {
         role,
         content,
+        batch: m.batch,
         turn: m.turn,
     })
 }

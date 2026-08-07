@@ -29,7 +29,7 @@ use super::memory_injector::MemoryInjection;
 pub struct ContextBuilder {
     /// System prompt 模板（角色定义部分，原 MASTER_SYSTEM_PROMPT 精简版）
     base_prompt: String,
-    /// 滑动窗口大小（热区保留的最大 turn 数）
+    /// 滑动窗口大小（热区保留的最大轮次坐标数（distinct (batch, turn)））
     max_context_window: usize,
 }
 
@@ -140,10 +140,10 @@ fn build_tool_section(tools: &[ToolSpec]) -> String {
     parts.join("\n\n")
 }
 
-/// 滑动窗口裁剪（纯函数）——保留 system + 最近 max_turns 个 distinct turn 的全部消息
+/// 滑动窗口裁剪（纯函数）——保留 system + 最近 max_turns 个 distinct (batch, turn) 的全部消息
 ///
-/// 裁剪规则（从尾到头扫描）：
-/// - `turn = Some(t)` 的消息：收集 distinct turn，收集满 max_turns 后遇到新 turn 停止
+/// 裁剪规则（从尾到头扫描，复合坐标 (batch, turn) 作为 distinct 键，ADR-006）：
+/// - `turn = Some(t)` 的消息：按 (batch, turn) 收集 distinct 坐标，收集满 max_turns 后遇到新坐标停止
 /// - `turn = None` 的消息：无条件保留（system 消息 / 本轮新注入的 user 输入，属于最新上下文）
 /// - 首条 system 消息始终保留
 ///
@@ -154,9 +154,9 @@ pub(crate) fn trim_to_window(msgs: &mut Vec<Message>, max_turns: usize) {
         return;
     }
 
-    // 1. 从尾到头扫描，收集 distinct turn；None 消息不计数但视为"要保留"
+    // 1. 从尾到头扫描，收集 distinct (batch, turn) 坐标；None 消息不计数但视为"要保留"
     //    keep_from = 第一个需要保留的消息 index
-    let mut seen_turns = HashSet::new();
+    let mut seen_coords = HashSet::new();
     let mut keep_from = 0usize;
     for (i, msg) in msgs.iter().enumerate().rev() {
         match msg.turn {
@@ -165,14 +165,15 @@ pub(crate) fn trim_to_window(msgs: &mut Vec<Message>, max_turns: usize) {
                 keep_from = i;
             }
             Some(t) => {
-                if seen_turns.len() < max_turns {
-                    seen_turns.insert(t);
+                let coord = (msg.batch, t);
+                if seen_coords.len() < max_turns {
+                    seen_coords.insert(coord);
                     keep_from = i;
-                } else if seen_turns.contains(&t) {
-                    // 窗口内已含该 turn，其余消息同 turn 保留
+                } else if seen_coords.contains(&coord) {
+                    // 窗口内已含该坐标，其余消息同坐标保留
                     keep_from = i;
                 } else {
-                    // 已收集足够的 distinct turn，且遇到更早的 turn → 停止
+                    // 已收集足够的 distinct 坐标，且遇到更早的坐标 → 停止
                     break;
                 }
             }

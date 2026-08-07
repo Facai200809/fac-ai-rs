@@ -159,10 +159,20 @@ impl LoopEngine {
         if let Some(ref store) = self.store {
             let restore = store.load_checkpoint(session.config.max_context_window).await?;
             session.restore_from_snapshot(restore);
+        }
 
-            // ── 挂起恢复（演进重构步骤 5）──
-            // Waiting + 决策表存在未消费决策 → 消费决策并重放挂起调用；
-            // 仍有未解决挂起（部分恢复 / 尚无决策）→ 直接返回 Suspended，不追加新输入。
+        // ── batch 边界（ADR-006 唯二触发点）──
+        // 非空用户输入 = 新输入；Waiting = 恢复流程将消费 ask_user 决策（用户回复 = 新输入）。
+        // start_batch 必须在 checkpoint 恢复之后：先恢复快照值，再开启新批次（batch +1、turn 归 0）。
+        let has_input = !user_input.is_empty();
+        if has_input || session.run_status == RunStatus::Waiting {
+            session.start_batch();
+        }
+
+        // ── 挂起恢复（演进重构步骤 5）──
+        // Waiting + 决策表存在未消费决策 → 消费决策并重放挂起调用；
+        // 仍有未解决挂起（部分恢复 / 尚无决策）→ 直接返回 Suspended，不追加新输入。
+        if self.store.is_some() {
             if session.run_status == RunStatus::Waiting
                 && self.consume_and_replay(session).await?
             {
@@ -174,11 +184,11 @@ impl LoopEngine {
         }
 
         // 追加用户输入（resume 等恢复入口传空串 → 跳过，避免写入空用户消息）
-        let mut seed_messages: Vec<(Message, Option<i32>)> = Vec::new();
-        if !user_input.is_empty() {
+        let mut seed_messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
+        if has_input {
             let user_msg = Message::user(user_input);
             session.append(user_msg.clone());
-            seed_messages.push((user_msg, None));
+            seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
         }
 
         // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）
@@ -188,15 +198,21 @@ impl LoopEngine {
         // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过
         if let Some(ref store) = self.store {
             if !matches!(outcome, LoopOutcome::Suspended { .. }) {
-                let (status, turns, cost) = match &outcome {
+                let (status, batch, turns, total_turns, cost) = match &outcome {
                     LoopOutcome::Completed { .. } => (
                         "completed",
+                        session.budget.batch as i32,
                         session.budget.turns as i32,
+                        session.budget.total_turns as i32,
                         session.budget.cost_usd,
                     ),
-                    LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
-                        ("budget_exhausted", *turns as i32, *cost_usd)
-                    }
+                    LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => (
+                        "budget_exhausted",
+                        session.budget.batch as i32,
+                        *turns as i32,
+                        session.budget.total_turns as i32,
+                        *cost_usd,
+                    ),
                     LoopOutcome::Suspended { .. } => unreachable!("已在上方跳过"),
                 };
                 store
@@ -204,7 +220,9 @@ impl LoopEngine {
                         messages: Vec::new(),
                         tool_executions: Vec::new(),
                         status,
+                        batch,
                         turn: turns,
+                        total_turns,
                         cost_usd: cost,
                         state: None,
                     })
@@ -254,10 +272,11 @@ impl LoopEngine {
     /// StepEnd 持久化（演进重构步骤 3）——唯一写入口 `checkpoint()` 的薄封装
     ///
     /// 纯内存模式（`store = None`）下为空操作。
+    /// CheckpointDelta 填 batch / turn / total_turns（与 Budget 同源，ADR-006）。
     async fn persist_step(
         &self,
         session: &Session,
-        messages: Vec<(Message, Option<i32>)>,
+        messages: Vec<(Message, Option<i32>, Option<i32>)>,
         execs: Vec<ToolExecRecord>,
         status: &'static str,
         state: Option<serde_json::Value>,
@@ -267,7 +286,9 @@ impl LoopEngine {
                 messages,
                 tool_executions: execs,
                 status,
+                batch: session.budget.batch as i32,
                 turn: session.budget.turns as i32,
+                total_turns: session.budget.total_turns as i32,
                 cost_usd: session.budget.cost_usd,
                 state,
             };
@@ -294,10 +315,12 @@ impl LoopEngine {
             return Ok(true);
         }
 
+        // 进入时 run() 已 start_batch（batch +1、turn 归 0），replay 轮次 = 新 batch 内 0 起
+        let batch = session.budget.batch;
         let turn = session.budget.turns as i32;
         let ctx = session.tool_context();
 
-        let mut messages: Vec<(Message, Option<i32>)> = Vec::new();
+        let mut messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         let mut execs: Vec<ToolExecRecord> = Vec::new();
         let mut remaining: Vec<SuspendedCall> = Vec::new();
 
@@ -313,20 +336,21 @@ impl LoopEngine {
                         args: call.args.clone(),
                     };
                     let (results, mut exec_recs) =
-                        self.dispatch_tools(&[tool_call], &ctx, turn as usize).await?;
+                        self.dispatch_tools(&[tool_call], &ctx, batch, turn as usize).await?;
                     if let Some(result) = results.into_iter().next() {
-                        let msg = Message::tool_result(&result).with_turn(turn);
-                        messages.push((msg.clone(), Some(turn)));
+                        let msg = Message::tool_result(&result).with_coord(batch as i32, turn);
+                        messages.push((msg.clone(), Some(batch as i32), Some(turn)));
                         session.append(msg);
                         execs.append(&mut exec_recs);
                     }
                 }
                 Some(ResumePlan::UseResult(value)) => {
                     let result = ToolResult::ok(&call.tool_use_id, value_to_text(value));
-                    let msg = Message::tool_result(&result).with_turn(turn);
-                    messages.push((msg.clone(), Some(turn)));
+                    let msg = Message::tool_result(&result).with_coord(batch as i32, turn);
+                    messages.push((msg.clone(), Some(batch as i32), Some(turn)));
                     session.append(msg);
                     execs.push(ToolExecRecord {
+                        batch: batch as i32,
                         turn,
                         tool_name: call.tool_name.clone(),
                         tool_use_id: Some(call.tool_use_id.clone()),
@@ -339,10 +363,11 @@ impl LoopEngine {
                 }
                 Some(ResumePlan::Cancel) => {
                     let result = ToolResult::error(&call.tool_use_id, "已取消");
-                    let msg = Message::tool_result(&result).with_turn(turn);
-                    messages.push((msg.clone(), Some(turn)));
+                    let msg = Message::tool_result(&result).with_coord(batch as i32, turn);
+                    messages.push((msg.clone(), Some(batch as i32), Some(turn)));
                     session.append(msg);
                     execs.push(ToolExecRecord {
+                        batch: batch as i32,
                         turn,
                         tool_name: call.tool_name.clone(),
                         tool_use_id: Some(call.tool_use_id.clone()),
@@ -391,13 +416,14 @@ impl LoopEngine {
     async fn run_inner(
         &self,
         session: &mut Session,
-        mut seed_messages: Vec<(Message, Option<i32>)>,
+        mut seed_messages: Vec<(Message, Option<i32>, Option<i32>)>,
     ) -> anyhow::Result<LoopOutcome> {
         loop {
+            let batch = session.budget.batch;
             let turn = session.budget.turns;
 
-            // ── 更新 sink 的轮次 ──
-            self.event_sink.set_turn(turn);
+            // ── 更新 sink 的推理坐标（批次 + 轮次）──
+            self.event_sink.set_coord(batch, turn);
 
             // ── REASON ── LLM 推理（流式，含相位注入，演进重构步骤 6）──
             // 构造推理请求的可变视图：BeforeInference hooks 可修改 history / tools；
@@ -405,6 +431,7 @@ impl LoopEngine {
             let hook_ctx = HookContext {
                 session_id: session.id.clone(),
                 conversation_id: session.conversation_id,
+                batch,
                 turn,
             };
             let mut req = InferenceRequest {
@@ -436,7 +463,7 @@ impl LoopEngine {
                 .await
                 .map_err(anyhow::Error::msg)?;
 
-            let assistant_msg = response.to_message().with_turn(turn as i32);
+            let assistant_msg = response.to_message().with_coord(batch as i32, turn as i32);
 
             // ── 空响应防御 ──
             // 模型返回 ToolUse 但无工具调用（capture 异常 / 模型异常），或文本与工具
@@ -455,9 +482,10 @@ impl LoopEngine {
 
             // ── 本轮待持久化集合（StepEnd 统一 checkpoint，唯一写入口）──
             // seed_messages 只用于首轮（用户输入），take 后后续轮次为空
-            let mut delta_messages: Vec<(Message, Option<i32>)> = std::mem::take(&mut seed_messages);
+            let mut delta_messages: Vec<(Message, Option<i32>, Option<i32>)> =
+                std::mem::take(&mut seed_messages);
             let mut delta_execs: Vec<ToolExecRecord> = Vec::new();
-            delta_messages.push((assistant_msg.clone(), Some(turn as i32)));
+            delta_messages.push((assistant_msg.clone(), Some(batch as i32), Some(turn as i32)));
 
             session.append(assistant_msg);
             session.consume_turn(response.cost_usd);
@@ -492,7 +520,8 @@ impl LoopEngine {
 
             // ── PLAN + DISPATCH + FEEDBACK ──
             let ctx = session.tool_context();
-            let (tool_results, execs) = self.dispatch_tools(&response.tool_calls, &ctx, turn).await?;
+            let (tool_results, execs) =
+                self.dispatch_tools(&response.tool_calls, &ctx, batch, turn).await?;
             delta_execs.extend(execs);
 
             // ── 挂起检测（HITL，演进重构步骤 4）──
@@ -547,15 +576,15 @@ impl LoopEngine {
                     .output_truncator
                     .truncate(tool_name, &result.content, &session.workspace);
 
-                // 用截断后文本构造 tool_result 消息，并标记所属轮次（窗口裁剪依据）
+                // 用截断后文本构造 tool_result 消息，并标记所属坐标（窗口裁剪依据）
                 let msg = Message::tool_result_with_content(
                     &result.tool_use_id,
                     truncated.text,
                     result.is_error,
                 )
-                .with_turn(turn as i32);
+                .with_coord(batch as i32, turn as i32);
 
-                delta_messages.push((msg.clone(), Some(turn as i32)));
+                delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                 session.append(msg);
             }
 
@@ -592,11 +621,12 @@ impl LoopEngine {
     /// 返回 `(工具结果, 工具执行审计记录)`——审计不再散落写库，
     /// 由 StepEnd `checkpoint()` 统一提交（唯一写入口，演进重构步骤 3）。
     ///
-    /// `turn` 参数用于工具执行审计记录。
+    /// `batch` / `turn` 参数用于工具执行审计记录（ADR-006 二维坐标）。
     async fn dispatch_tools(
         &self,
         calls: &[ToolCall],
         ctx: &ToolContext,
+        batch: usize,
         turn: usize,
     ) -> anyhow::Result<(Vec<ToolResult>, Vec<ToolExecRecord>)> {
         // (result, exec) 绑定排序，保证审计与结果顺序一致
@@ -615,13 +645,17 @@ impl LoopEngine {
         // ── 只读工具：并行 batch 执行 ──
         let ro_futures: Vec<_> = read_only
             .iter()
-            .map(|&call| Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, turn))
+            .map(|&call| {
+                Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, batch, turn)
+            })
             .collect();
         pairs.extend(futures::future::join_all(ro_futures).await);
 
         // ── 有状态工具：串行执行 ──
         for &call in &stateful {
-            let pair = Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, turn).await;
+            let pair =
+                Self::execute_single_tool(&self.hooks, &self.registry, call, ctx, batch, turn)
+                    .await;
             pairs.push(pair);
         }
 
@@ -655,11 +689,13 @@ impl LoopEngine {
         registry: &ToolRegistry,
         call: &ToolCall,
         ctx: &ToolContext,
+        batch: usize,
         turn: usize,
     ) -> (ToolResult, ToolExecRecord) {
         let hook_ctx = HookContext {
             session_id: ctx.session_id.clone(),
             conversation_id: ctx.conversation_id,
+            batch: ctx.batch,
             turn: ctx.turn,
         };
 
@@ -709,6 +745,7 @@ impl LoopEngine {
 
         // ── 工具执行审计记录（截断由 checkpoint 内统一处理，不在此落盘）──
         let exec = ToolExecRecord {
+            batch: batch as i32,
             turn: turn as i32,
             tool_name: call.name.clone(),
             tool_use_id: Some(call.id.clone()),

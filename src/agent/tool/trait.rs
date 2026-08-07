@@ -33,7 +33,10 @@ pub struct ToolContext {
     /// 隔离 workspace 路径（当前 conversation 的沙箱目录）
     pub workspace: PathBuf,
 
-    /// 当前轮次号（用于预算追踪）
+    /// 批次号（ADR-006，工具审计与 hook 日志对齐用；从 1 起，0 = 尚无用户输入）
+    pub batch: usize,
+
+    /// 当前轮次号（batch 内相对轮次，用于预算追踪）
     pub turn: usize,
 }
 

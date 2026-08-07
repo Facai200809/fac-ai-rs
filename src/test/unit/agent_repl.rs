@@ -192,7 +192,10 @@ async fn 多轮对话_history累积且预算递增() {
 
     // system + 2×(user+assistant)
     assert_eq!(session.history().messages.len(), 5);
-    assert_eq!(session.budget().turns, 2);
+    // ADR-006：第二次输入开启新 batch，turns 为 batch 内相对值（1），累计轮次为 2
+    assert_eq!(session.budget().batch, 2);
+    assert_eq!(session.budget().turns, 1);
+    assert_eq!(session.budget().total_turns, 2);
     assert_eq!(session.budget().cost_usd, 0.02);
 }
 

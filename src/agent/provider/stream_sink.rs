@@ -32,7 +32,7 @@ impl StreamEventSink for NoopSink {
 /// [`StreamEventEnvelope`] 序列化后发布到 `agent:stream:{conversation_id}` channel。
 ///
 /// # 内部状态（原子操作，线程安全）
-/// - `turn`：当前推理轮次，由 LoopEngine 每轮更新
+/// - `batch` / `turn`：当前推理坐标（批次 + batch 内轮次），由 LoopEngine 每轮更新
 /// - `sequence`：事件序号，每次 emit 自动递增
 pub struct RedisStreamSink {
     /// redis 连接池
@@ -41,7 +41,9 @@ pub struct RedisStreamSink {
     conversation_id: i64,
     /// 运行时 session ID（UUID）
     session_id: String,
-    /// 当前轮次（原子更新）
+    /// 当前批次（原子更新，ADR-006；0 = 尚无输入）
+    batch: AtomicUsize,
+    /// 当前轮次（batch 内相对，原子更新）
     turn: AtomicUsize,
     /// 事件序号（原子递增）
     sequence: AtomicU64,
@@ -50,12 +52,13 @@ pub struct RedisStreamSink {
 impl RedisStreamSink {
     /// 构造 sink
     ///
-    /// turn 初始化为 0，LoopEngine 在每轮推理前调用 `set_turn()` 更新。
+    /// batch / turn 初始化为 0，LoopEngine 在每轮推理前调用 `set_coord()` 更新。
     pub fn new(pool: Pool, conversation_id: i64, session_id: String) -> Self {
         Self {
             pool,
             conversation_id,
             session_id,
+            batch: AtomicUsize::new(0),
             turn: AtomicUsize::new(0),
             sequence: AtomicU64::new(0),
         }
@@ -69,13 +72,15 @@ impl StreamEventSink for RedisStreamSink {
         let seq = self
             .sequence
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // 2. 读取当前 turn
+        // 2. 读取当前坐标（batch + turn）
+        let batch = self.batch.load(std::sync::atomic::Ordering::Relaxed);
         let turn = self.turn.load(std::sync::atomic::Ordering::Relaxed);
         // 3. 构造 envelope
         let envelope = StreamEventEnvelope::new(
             event,
             self.conversation_id,
             &self.session_id,
+            batch,
             turn,
             seq,
         );
@@ -86,7 +91,9 @@ impl StreamEventSink for RedisStreamSink {
         publisher::publish(&self.pool, &channel, &json).await
     }
 
-    fn set_turn(&self, turn: usize) {
+    fn set_coord(&self, batch: usize, turn: usize) {
+        self.batch
+            .store(batch, std::sync::atomic::Ordering::Relaxed);
         self.turn
             .store(turn, std::sync::atomic::Ordering::Relaxed);
     }

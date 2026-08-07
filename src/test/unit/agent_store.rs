@@ -60,3 +60,243 @@ fn truncate_json_超长时转为截断字符串() {
     assert!(s.ends_with("...(truncated)"));
     assert!(s.len() <= 100 + "...(truncated)".len());
 }
+
+// ════════════════════════════════════════════════════════════════
+// ADR-006：checkpoint 落盘 (batch, turn) 坐标（活体 PostgreSQL，#[ignore]）
+// ════════════════════════════════════════════════════════════════
+
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
+use crate::shared::config::loader::AppConfig;
+use crate::shared::db::connector;
+use crate::shared::models::agent::{run_snapshot, tool_execution};
+use crate::shared::models::chat::{conversation, message};
+use crate::shared::schema::chat::Message;
+
+/// 从 `src/shared/config/config.toml` 加载完整配置。
+fn load_config() -> AppConfig {
+    let path = format!(
+        "{}/src/shared/config/config.toml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    AppConfig::from_file(&path).expect("加载 config.toml 失败")
+}
+
+/// 插入一条自包含的测试会话，返回会话 ID。
+async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
+    crate::shared::models::base::init_snowflake(1, 1);
+    let active = conversation::ActiveModel {
+        tenant_id: Set(0),
+        user_id: Set(1),
+        title: Set("batch 计数冒烟-临时会话".into()),
+        model: Set("test".into()),
+        system_prompt: Set(None),
+        status: Set("active".into()),
+        max_turns: Set(10),
+        max_cost_usd: Set(1.0),
+        total_turns: Set(0),
+        total_cost_usd: Set(0.0),
+        ..Default::default()
+    };
+    let res = conversation::ActiveModel::insert(active, db)
+        .await
+        .expect("插入测试会话失败");
+    res.id
+}
+
+/// 构造带 batch 坐标的 checkpoint 载荷（batch=2、turn=0）。
+fn batch_delta() -> CheckpointDelta {
+    CheckpointDelta {
+        messages: vec![(
+            Message::user("你好").with_coord(2, 0),
+            Some(2),
+            Some(0),
+        )],
+        tool_executions: vec![ToolExecRecord {
+            batch: 2,
+            turn: 0,
+            tool_name: "web_search".into(),
+            tool_use_id: Some("call_1".into()),
+            args: serde_json::json!({"query": "test"}),
+            result_summary: "ok".into(),
+            is_error: false,
+            denied_by_hook: None,
+            duration_ms: 12,
+        }],
+        status: "running",
+        batch: 2,
+        turn: 0,
+        total_turns: 5,
+        cost_usd: 0.03,
+        state: None,
+    }
+}
+
+/// 清理测试数据（按会话 ID 硬删）。
+async fn cleanup(db: &sea_orm::DatabaseConnection, conv_id: i64) {
+    let _ = tool_execution::Entity::delete_many()
+        .filter(tool_execution::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = message::Entity::delete_many()
+        .filter(message::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = run_snapshot::Entity::delete_many()
+        .filter(run_snapshot::Column::ConversationId.eq(conv_id))
+        .exec(db)
+        .await;
+    let _ = conversation::Entity::delete_many()
+        .filter(conversation::Column::Id.eq(conv_id))
+        .exec(db)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn checkpoint_消息与审计写batch列() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    ctx.checkpoint(&batch_delta())
+        .await
+        .expect("checkpoint 失败");
+
+    // 消息行 batch 列 = delta 元组的 batch
+    let msgs = message::Entity::find()
+        .filter(message::Column::ConversationId.eq(conv_id))
+        .all(&db)
+        .await
+        .expect("查询消息失败");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].batch, Some(2), "消息 batch 列应落盘");
+    assert_eq!(msgs[0].turn, Some(0));
+
+    // 工具审计行 batch 列 = exec.batch
+    let audits = tool_execution::Entity::find()
+        .filter(tool_execution::Column::ConversationId.eq(conv_id))
+        .all(&db)
+        .await
+        .expect("查询工具审计失败");
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].batch, 2, "审计 batch 列应落盘");
+
+    cleanup(&db, conv_id).await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn checkpoint_快照与conversation写batch与total_turns() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    ctx.checkpoint(&batch_delta())
+        .await
+        .expect("checkpoint 失败");
+
+    // 快照行：batch / turn / total_turns 与 delta 一致
+    let snap = run_snapshot::Entity::find()
+        .filter(run_snapshot::Column::ConversationId.eq(conv_id))
+        .filter(run_snapshot::Column::DeletedAt.is_null())
+        .one(&db)
+        .await
+        .expect("查询快照失败")
+        .expect("应有 run 快照");
+    assert_eq!(snap.batch, 2, "快照 batch 列应落盘");
+    assert_eq!(snap.turn, 0);
+    assert_eq!(snap.total_turns, 5, "快照 total_turns 应落盘");
+
+    // conversation.total_turns 始终写会话级累计值
+    let conv = conversation::Entity::find_by_id(conv_id)
+        .one(&db)
+        .await
+        .expect("查询会话失败")
+        .expect("会话应存在");
+    assert_eq!(conv.total_turns, 5, "conversation.total_turns 应为累计值");
+    assert_eq!(conv.status, "running");
+
+    cleanup(&db, conv_id).await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn load_checkpoint_恢复batch与total_turns() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    ctx.checkpoint(&batch_delta())
+        .await
+        .expect("checkpoint 失败");
+
+    let restore = ctx
+        .load_checkpoint(20)
+        .await
+        .expect("load_checkpoint 失败");
+    assert_eq!(restore.batch, 2, "恢复 batch 应与快照一致");
+    assert_eq!(restore.turn, 0);
+    assert_eq!(restore.total_turns, 5, "恢复 total_turns 应与快照一致");
+    assert!(
+        restore.messages.iter().any(|m| m.batch == Some(2)),
+        "恢复消息窗口应带 batch 坐标"
+    );
+
+    cleanup(&db, conv_id).await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn load_checkpoint_旧快照batch0归一为1() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    // 手工写入旧格式快照（batch = 0），模拟升级前存量数据
+    let snap = run_snapshot::ActiveModel {
+        tenant_id: Set(0),
+        conversation_id: Set(conv_id),
+        status: Set("running".into()),
+        batch: Set(0),
+        turn: Set(2),
+        total_turns: Set(3),
+        cost_usd: Set(0.01),
+        state: Set(None),
+        ..Default::default()
+    };
+    run_snapshot::ActiveModel::insert(snap, &db)
+        .await
+        .expect("插入旧快照失败");
+
+    let restore = ctx
+        .load_checkpoint(20)
+        .await
+        .expect("load_checkpoint 失败");
+    assert_eq!(restore.batch, 1, "旧快照 batch=0 应归一为 1（旧数据视为 batch 1）");
+    assert_eq!(restore.turn, 2);
+    assert_eq!(restore.total_turns, 3);
+
+    cleanup(&db, conv_id).await;
+}

@@ -97,7 +97,7 @@
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
 | `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd` |
-| `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `turn` |
+| `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 
 #### `chat_conversations.status` 值域
 
@@ -117,8 +117,8 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `agent_tool_executions` | 多租户 | `conversation_id`, `turn`, `tool_name`, `tool_use_id`, `args` (JSONB), `result_summary`, `is_error`, `denied_by_hook`, `duration_ms` |
-| `agent_run_snapshots` | 多租户 | `conversation_id`, `status`, `turn`, `cost_usd`, `state` (JSONB) —— 每 conversation 一份最新 run 快照（upsert） |
+| `agent_tool_executions` | 多租户 | `conversation_id`, `batch`（批次号，1 起；0 = 旧数据未划分，读取端归一为 batch 1）, `turn`（batch 内相对轮次）, `tool_name`, `tool_use_id`, `args` (JSONB), `result_summary`, `is_error`, `denied_by_hook`, `duration_ms` |
+| `agent_run_snapshots` | 多租户 | `conversation_id`, `status`, `batch`（当前批次，1 起；0 = 旧快照，恢复时归一为 1）, `turn`（batch 内相对轮次）, `total_turns`（会话级累计轮次，恢复现场）, `cost_usd`, `state` (JSONB) —— 每 conversation 一份最新 run 快照（upsert） |
 | `agent_resume_decisions` | 多租户 | `conversation_id`, `tool_use_id`, `action`, `mode`, `value` (JSONB) —— 挂起恢复决策 |
 
 > `agent_run_snapshots` 是事务性 checkpoint 的落盘点（见 [agent-contract.md](./agent-contract.md) §7）：消息与工具审计仍在 `chat_messages` / `agent_tool_executions`，`checkpoint()` 在单事务内同时写入三者并更新 `chat_conversations` 状态。
@@ -164,7 +164,7 @@
 | `mem_hot` | `tenant_id` |
 | `mem_hot` | `conversation_id` |
 | `agent_tool_executions` | `conversation_id` |
-| `agent_tool_executions` | `conversation_id`, `turn`（复合） |
+| `agent_tool_executions` | `conversation_id`, `batch`, `turn`（复合，替换原 `(conversation_id, turn)`） |
 | `agent_run_snapshots` | `conversation_id` |
 | `agent_resume_decisions` | `conversation_id` |
 | `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |

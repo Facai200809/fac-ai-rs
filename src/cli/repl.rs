@@ -469,7 +469,8 @@ fn cmd_status(state: &ReplState) -> anyhow::Result<()> {
             println!("conversation: {}", s.conversation_id().map_or("-".into(), |v| v.to_string()));
             println!("session:     {}", s.session_id());
             println!("状态:        {}", run_status_str(s.run_status()));
-            println!("轮次:        {} / {}", s.budget().turns, format_turn_limit(s.budget().max_turns));
+            println!("批次/轮次:   {}/{}（累计 {} 轮）", format_batch(s.budget().batch), s.budget().turns, s.budget().total_turns);
+            println!("轮次上限:    {}（batch 内）", format_turn_limit(s.budget().max_turns));
             println!("成本:        ${:.4} / ${}", s.budget().cost_usd, s.budget().max_cost_usd);
             println!("挂起调用:    {}", s.suspended_calls().len());
             println!("workspace:   {}", s.workspace().display());
@@ -500,10 +501,22 @@ fn cmd_budget(state: &ReplState) -> anyhow::Result<()> {
         return Ok(());
     };
     let b = s.budget();
-    println!("已用轮次: {} / {}", b.turns, format_turn_limit(b.max_turns));
-    println!("已用成本: ${:.4} / ${}", b.cost_usd, b.max_cost_usd);
-    println!("预算内:   {}", b.is_within());
+    println!("批次:      {}（0 = 尚无输入）", format_batch(b.batch));
+    println!("轮次:      {}（batch 内相对）", b.turns);
+    println!("累计轮次:  {}", b.total_turns);
+    println!("轮次上限:  {}（batch 内配额）", format_turn_limit(b.max_turns));
+    println!("已用成本:  ${:.4} / ${}", b.cost_usd, b.max_cost_usd);
+    println!("预算内:    {}", b.is_within());
     Ok(())
+}
+
+/// 批次号展示：0（尚无输入）显示「-」
+fn format_batch(batch: usize) -> String {
+    if batch == 0 {
+        "-".to_string()
+    } else {
+        batch.to_string()
+    }
 }
 
 /// 轮次上限展示：0 显示「无限制」，否则显示数值
@@ -565,7 +578,9 @@ fn cmd_snapshot(
         Some(s) => {
             println!("conversation: {}", s.conversation_id);
             println!("status:       {}", s.status);
-            println!("turn:         {}", s.turn);
+            println!("batch:        {}", s.batch);
+            println!("turn:         {}（batch 内相对）", s.turn);
+            println!("total_turns:  {}（会话累计）", s.total_turns);
             println!("cost:         ${:.4}", s.cost_usd);
             if let Some(st) = s.state {
                 println!("state:        {st}");

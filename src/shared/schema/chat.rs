@@ -122,8 +122,9 @@ pub struct ToolCall {
 pub struct Message {
     pub role: MessageRole,
     pub content: Vec<ContentBlock>,
-    /// 所属轮次（从 1 递增的 loop 序号），用于滑动窗口按 turn 裁剪。
-    /// None 表示未关联轮次（如 system 消息）。
+    /// 所属批次（从 1 起；None = 未关联批次，如 system 消息 / 旧数据）
+    pub batch: Option<i32>,
+    /// 所属轮次（batch 内相对轮次，从 0 递增的 loop 序号；None = 未关联轮次）
     pub turn: Option<i32>,
 }
 
@@ -133,6 +134,7 @@ impl Message {
         Self {
             role: MessageRole::User,
             content: vec![ContentBlock::Text { text: text.into() }],
+            batch: None,
             turn: None,
         }
     }
@@ -142,6 +144,7 @@ impl Message {
         Self {
             role: MessageRole::System,
             content: vec![ContentBlock::Text { text: text.into() }],
+            batch: None,
             turn: None,
         }
     }
@@ -151,6 +154,7 @@ impl Message {
         Self {
             role: MessageRole::Assistant,
             content: vec![ContentBlock::Text { text: text.into() }],
+            batch: None,
             turn: None,
         }
     }
@@ -170,6 +174,7 @@ impl Message {
         Self {
             role: MessageRole::Assistant,
             content,
+            batch: None,
             turn: None,
         }
     }
@@ -185,6 +190,7 @@ impl Message {
                 content: result.content.clone(),
                 is_error: result.is_error,
             }],
+            batch: None,
             turn: None,
         }
     }
@@ -198,12 +204,26 @@ impl Message {
                 content,
                 is_error,
             }],
+            batch: None,
             turn: None,
         }
     }
 
     /// 设置所属轮次（builder 风格）
     pub fn with_turn(mut self, turn: i32) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
+    /// 设置所属批次（builder 风格，与 with_turn 配套）
+    pub fn with_batch(mut self, batch: i32) -> Self {
+        self.batch = Some(batch);
+        self
+    }
+
+    /// 批量设置坐标（builder 风格，batch + turn 一次设置）
+    pub fn with_coord(mut self, batch: i32, turn: i32) -> Self {
+        self.batch = Some(batch);
         self.turn = Some(turn);
         self
     }
@@ -261,6 +281,7 @@ pub struct Conversation {
     pub status: String,
     pub max_turns: i32,
     pub max_cost_usd: f64,
+    /// 会话级累计轮次（跨 batch 单调递增，语义不随 turn 归零变化，ADR-006）
     pub total_turns: i32,
     pub total_cost_usd: f64,
     pub created_at: i64,
@@ -281,6 +302,9 @@ pub struct MessageRecord {
     pub role: String,
     pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
+    /// 所属批次（从 1 起；None = 未关联批次，如 system 消息 / 旧数据）
+    pub batch: Option<i32>,
+    /// 所属轮次（batch 内相对轮次；None = 未关联轮次）
     pub turn: Option<i32>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -298,6 +322,7 @@ impl From<crate::shared::models::chat::message::Model> for MessageRecord {
             role: m.role,
             content: serde_json::from_value(m.content).unwrap_or_default(),
             token_count: m.token_count,
+            batch: m.batch,
             turn: m.turn,
             created_at: m.created_at,
             updated_at: m.updated_at,

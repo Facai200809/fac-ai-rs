@@ -57,7 +57,9 @@ pub struct HookContext {
     pub session_id: String,
     /// 关联的 Conversation ID（雪花 ID，None 表示纯内存模式）
     pub conversation_id: Option<i64>,
-    /// 当前轮次号
+    /// 批次号（ADR-006，hook 日志与审计对齐用；从 1 起，0 = 尚无用户输入）
+    pub batch: usize,
+    /// 当前轮次号（batch 内相对轮次）
     pub turn: usize,
 }
 

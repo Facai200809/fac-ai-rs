@@ -71,7 +71,7 @@ pub struct SessionConfig {
     /// 单次工具执行超时（秒）
     pub tool_timeout_secs: u64,
 
-    /// 滑动窗口大小（热区保留的最大 turn 数），默认 20
+    /// 滑动窗口大小（热区保留的最大轮次坐标数（distinct (batch, turn)）），默认 20
     pub max_context_window: usize,
 }
 
@@ -92,11 +92,15 @@ impl Default for SessionConfig {
 // Budget（预算追踪）
 // ════════════════════════════════════════════════════════════════
 
-/// 预算追踪——轮次 + 成本
+/// 预算追踪——批次轮次 + 成本
 #[derive(Debug, Clone, Default)]
 pub struct Budget {
-    /// 已执行轮次
+    /// 当前批次号（从 1 起；0 = 尚无用户输入）
+    pub batch: usize,
+    /// 当前 batch 内已执行轮次（0 起，每次 start_batch 归零）
     pub turns: usize,
+    /// 会话级累计轮次（跨 batch 单调递增，checkpoint 投影 total_turns）
+    pub total_turns: usize,
     /// 已消耗成本（美元，由 Provider 层回传）
     pub cost_usd: f64,
     /// 轮次上限（0 = 无限制）
@@ -106,30 +110,39 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// 创建预算追踪器
+    /// 创建预算追踪器（batch = 0, turns = 0, total_turns = 0）
     ///
-    /// - `max_turns`：轮次上限，0 表示无限制
+    /// - `max_turns`：轮次上限，0 表示无限制（按 batch 内相对轮次生效，ADR-006）
     /// - `max_cost_usd`：成本上限，0 表示无限制
     pub fn new(max_turns: usize, max_cost_usd: f64) -> Self {
         Self {
+            batch: 0,
             turns: 0,
+            total_turns: 0,
             cost_usd: 0.0,
             max_turns,
             max_cost_usd,
         }
     }
 
-    /// 检查是否仍在预算内
+    /// 检查是否仍在预算内（turns 按 batch 内相对值参与熔断，ADR-006）
     pub fn is_within(&self) -> bool {
         let turn_ok = self.max_turns == 0 || self.turns < self.max_turns;
         let cost_ok = self.max_cost_usd <= 0.0 || self.cost_usd < self.max_cost_usd;
         turn_ok && cost_ok
     }
 
-    /// 累加一轮 + 成本
+    /// 累加一轮 + 成本（turns +1、total_turns +1、cost +cost）
     pub fn consume(&mut self, cost: f64) {
         self.turns += 1;
+        self.total_turns += 1;
         self.cost_usd += cost;
+    }
+
+    /// 开启新批次：batch +1，turns 归 0（total_turns 不动）
+    pub fn start_batch(&mut self) {
+        self.batch += 1;
+        self.turns = 0;
     }
 }
 
@@ -258,6 +271,13 @@ impl Session {
         self.budget.consume(cost);
     }
 
+    /// 开启新批次（用户输入 / ask_user 回复触发，ADR-006）
+    ///
+    /// 委托 [`Budget::start_batch`]：batch +1、turn 归 0（total_turns 不动）。
+    pub fn start_batch(&mut self) {
+        self.budget.start_batch();
+    }
+
     /// 预算是否耗尽
     pub fn is_budget_exhausted(&self) -> bool {
         !self.budget.is_within()
@@ -265,7 +285,7 @@ impl Session {
 
     /// 构造工具执行上下文（传给 `Tool::call`）
     ///
-    /// ToolContext 携带隔离 workspace 路径和身份信息。
+    /// ToolContext 携带隔离 workspace 路径、身份信息和 (batch, turn) 坐标。
     pub fn tool_context(&self) -> ToolContext {
         ToolContext {
             session_id: self.id.clone(),
@@ -273,18 +293,22 @@ impl Session {
             tenant_id: self.tenant_id,
             user_id: self.user_id,
             workspace: self.workspace.clone(),
+            batch: self.budget.batch,
             turn: self.budget.turns,
         }
     }
 
     /// 从 checkpoint 恢复执行现场（演进重构步骤 3 + 5）
     ///
-    /// - `Budget` 恢复 turns / cost_usd（崩溃后不归零）
+    /// - `Budget` 恢复 batch / turns / total_turns / cost_usd（崩溃后不归零；
+    ///   batch 的旧快照归一由 `load_checkpoint` 完成，此处直接赋值）
     /// - `run_status` 按快照 status 恢复：waiting → `Waiting`，终态 → `Done`，其余 → `Running`
     /// - `suspended_calls` 从快照 `state.suspended_calls` 恢复（步骤 5 挂起恢复用）
     /// - history 替换为「首条 system + 恢复的消息窗口」（load_checkpoint 已跳过旧 system）
     pub fn restore_from_snapshot(&mut self, restore: CheckpointRestore) {
+        self.budget.batch = restore.batch as usize;
         self.budget.turns = restore.turn as usize;
+        self.budget.total_turns = restore.total_turns as usize;
         self.budget.cost_usd = restore.cost_usd;
         self.restored = Some(restore.clone());
 

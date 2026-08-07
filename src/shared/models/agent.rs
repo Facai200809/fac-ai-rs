@@ -13,6 +13,9 @@ pub mod tool_execution {
 
     entity_base_with_tenant!("agent_tool_executions", {
         conversation_id: i64,
+        /// 所属批次（1 起；0 = 旧数据未划分）
+        batch: i32,
+        /// 所属轮次（batch 内相对轮次）
         turn: i32,
         tool_name: String,
         tool_use_id: Option<String>,
@@ -83,7 +86,12 @@ pub mod run_snapshot {
     entity_base_with_tenant!("agent_run_snapshots", {
         conversation_id: i64,
         status: String,
+        /// 当前批次（1 起；0 = 旧快照）
+        batch: i32,
+        /// batch 内相对轮次
         turn: i32,
+        /// 会话级累计轮次（恢复 Budget.total_turns）
+        total_turns: i32,
         cost_usd: f64,
         state: Option<Json>,
     });

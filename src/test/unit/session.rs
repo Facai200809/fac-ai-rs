@@ -414,7 +414,9 @@ fn restore_from_snapshot恢复预算与消息窗口() {
 
     let restore = CheckpointRestore {
         status: "completed".into(),
+        batch: 2,
         turn: 3,
+        total_turns: 5,
         cost_usd: 0.05,
         state: None,
         messages: vec![Message::assistant_text("恢复的消息")],
@@ -440,7 +442,9 @@ fn restore_from_snapshot无system时仍保留快照消息() {
 
     let restore = CheckpointRestore {
         status: "running".into(),
+        batch: 1,
         turn: 1,
+        total_turns: 2,
         cost_usd: 0.01,
         state: None,
         messages: vec![Message::user("恢复的消息")],
@@ -450,6 +454,116 @@ fn restore_from_snapshot无system时仍保留快照消息() {
     // 无 system 可保留 → 仅快照消息
     assert_eq!(session.history.messages.len(), 1);
     assert!(matches!(session.history.messages[0].role, MessageRole::User));
+}
+
+// ════════════════════════════════════════════════════════════════
+// Budget batch 计数（ADR-006：batch + 相对 turn + 累计 total_turns）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn Budget_start_batch_首次输入batch为1() {
+    let mut budget = Budget::new(10, 5.0);
+    budget.start_batch();
+    assert_eq!(budget.batch, 1);
+    assert_eq!(budget.turns, 0);
+    assert_eq!(budget.total_turns, 0);
+}
+
+#[test]
+fn Budget_start_batch_多次输入batch递增turn归零() {
+    let mut budget = Budget::new(10, 5.0);
+    budget.start_batch();
+    budget.consume(0.1);
+    budget.consume(0.1);
+    budget.start_batch();
+    budget.consume(0.1);
+    budget.start_batch(); // 第 3 次
+
+    assert_eq!(budget.batch, 3);
+    assert_eq!(budget.turns, 0, "turn 应在 start_batch 后归零");
+    assert_eq!(budget.total_turns, 3, "累计轮次只由 consume 增加，不受 start_batch 影响");
+}
+
+#[test]
+fn Budget_consume_累加turns与total_turns() {
+    let mut budget = Budget::new(10, 5.0);
+    budget.start_batch();
+    budget.consume(0.0);
+    budget.consume(0.0);
+    budget.consume(0.0);
+    assert_eq!(budget.turns, 3);
+    assert_eq!(budget.total_turns, 3);
+
+    // 新批次：turns 归零重计，total_turns 继续累计
+    budget.start_batch();
+    budget.consume(0.0);
+    budget.consume(0.0);
+    assert_eq!(budget.turns, 2);
+    assert_eq!(budget.total_turns, 5);
+}
+
+#[test]
+fn Budget_is_within_按batch内turn熔断() {
+    // 显式 max_turns 按 batch 内相对轮次生效（ADR-006 修订 ADR-005 熔断基准）
+    let mut budget = Budget::new(2, 100.0);
+    budget.start_batch();
+    budget.consume(0.0); // turn 1
+    assert!(budget.is_within());
+    budget.consume(0.0); // turn 2
+    assert!(!budget.is_within(), "batch 内第 2 轮后应超出配额");
+
+    // 跨 batch 重新计数：新批次获得完整配额
+    budget.start_batch();
+    assert!(budget.is_within());
+    budget.consume(0.0);
+    budget.consume(0.0);
+    assert!(!budget.is_within());
+}
+
+// ════════════════════════════════════════════════════════════════
+// Session::restore_from_snapshot（ADR-006：batch / total_turns 恢复）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn restore_from_snapshot_恢复batch与total_turns() {
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "running".into(),
+        batch: 2,
+        turn: 1,
+        total_turns: 6,
+        cost_usd: 0.5,
+        state: None,
+        messages: vec![],
+    };
+    session.restore_from_snapshot(restore);
+
+    assert_eq!(session.budget.batch, 2, "batch 应还原");
+    assert_eq!(session.budget.turns, 1, "batch 内轮次应还原");
+    assert_eq!(session.budget.total_turns, 6, "会话累计轮次应还原");
+    assert_eq!(session.budget.cost_usd, 0.5, "成本应还原");
+}
+
+#[test]
+fn restore_from_snapshot_旧快照batch0保持0首次输入置1() {
+    // 旧快照 / 无快照的 batch=0 表示「尚无输入」：restore 直接赋值；
+    // 首次用户输入 start_batch 后 = batch 1（旧快照归一生效于 load_checkpoint）
+    let mut session = Session::new_in_memory(test_config(), 1, 1);
+    let restore = CheckpointRestore {
+        status: "running".into(),
+        batch: 0,
+        turn: 0,
+        total_turns: 0,
+        cost_usd: 0.0,
+        state: None,
+        messages: vec![],
+    };
+    session.restore_from_snapshot(restore);
+    assert_eq!(session.budget.batch, 0);
+
+    session.start_batch();
+    assert_eq!(session.budget.batch, 1, "首次输入应开启 batch 1");
+    assert_eq!(session.budget.turns, 0);
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -463,7 +577,9 @@ fn restore_from_snapshot_waiting时恢复run_status与挂起清单() {
     let mut session = Session::new_in_memory(test_config(), 1, 1);
     let restore = CheckpointRestore {
         status: "waiting".into(),
+        batch: 1,
         turn: 2,
+        total_turns: 3,
         cost_usd: 0.02,
         state: Some(serde_json::json!({
             "suspended_calls": [
@@ -494,7 +610,9 @@ fn restore_from_snapshot_waiting但state无挂起时清单为空() {
     let mut session = Session::new_in_memory(test_config(), 1, 1);
     let restore = CheckpointRestore {
         status: "waiting".into(),
+        batch: 1,
         turn: 1,
+        total_turns: 2,
         cost_usd: 0.01,
         state: Some(serde_json::json!({"other": 1})),
         messages: vec![],
@@ -512,7 +630,9 @@ fn restore_from_snapshot终态映射为Done() {
     let mut session = Session::new_in_memory(test_config(), 1, 1);
     let restore = CheckpointRestore {
         status: "completed".into(),
+        batch: 2,
         turn: 3,
+        total_turns: 5,
         cost_usd: 0.05,
         state: None,
         messages: vec![],
@@ -529,7 +649,9 @@ fn restore_from_snapshot运行中状态映射为Running() {
     let mut session = Session::new_in_memory(test_config(), 1, 1);
     let restore = CheckpointRestore {
         status: "running".into(),
+        batch: 1,
         turn: 1,
+        total_turns: 2,
         cost_usd: 0.01,
         state: None,
         messages: vec![],
