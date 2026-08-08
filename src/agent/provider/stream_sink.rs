@@ -7,6 +7,8 @@
 //! AG-UI wire 事件（[`AguiEnvelope`]）后发布；翻译逻辑在 [`RunState::on_event`]（纯函数，可单测）。
 
 // selfcheck:ignore-coverage
+// selfcheck:ignore-contract  // delta 缓冲是 sink 内部传输优化，不改变 wire 事件语义
+// selfcheck:ignore-unwrap  // buf.take().expect() 均有上方 is_some_and / get_or_insert 静态保证
 
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::Mutex;
@@ -29,6 +31,46 @@ pub struct NoopSink;
 impl StreamEventSink for NoopSink {
     async fn emit(&self, _event: AgentStreamEvent) -> anyhow::Result<()> {
         Ok(())
+    }
+}
+
+/// delta 缓冲阈值（按字符数，中英文每字符均算 1）
+///
+/// 攒满此阈值再推送一次 redis PUBLISH，减少帧数提升吞吐（字蹦太慢）。
+const DELTA_FLUSH_CHARS: usize = 20;
+
+/// 缓冲的 delta 事件类型
+#[derive(Clone, Copy, PartialEq)]
+enum DeltaKind {
+    Text,
+    Reason,
+    Tool,
+}
+
+impl DeltaKind {
+    /// 从 AgentStreamEvent 提取 delta 信息（非 delta 事件返回 None）
+    fn from_event(event: &AgentStreamEvent) -> Option<(Self, &str, &str)> {
+        match event {
+            AgentStreamEvent::TextDelta { message_id, delta } => {
+                Some((Self::Text, message_id.as_str(), delta.as_str()))
+            }
+            AgentStreamEvent::ReasonDelta { message_id, delta } => {
+                Some((Self::Reason, message_id.as_str(), delta.as_str()))
+            }
+            AgentStreamEvent::ToolDelta { message_id, delta } => {
+                Some((Self::Tool, message_id.as_str(), delta.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// 重建为 AgentStreamEvent
+    fn into_event(self, message_id: String, delta: String) -> AgentStreamEvent {
+        match self {
+            Self::Text => AgentStreamEvent::TextDelta { message_id, delta },
+            Self::Reason => AgentStreamEvent::ReasonDelta { message_id, delta },
+            Self::Tool => AgentStreamEvent::ToolDelta { message_id, delta },
+        }
     }
 }
 
@@ -192,6 +234,8 @@ pub struct RedisStreamSink {
     sequence: AtomicU64,
     /// 当前 run 状态（StreamStart 重建、StreamError 清空、StreamEnd 保留供下轮血缘）
     run: Mutex<Option<RunState>>,
+    /// delta 缓冲区（攒满 DELTA_FLUSH_CHARS 字符再推送，减少 redis pub/sub 帧数）
+    delta_buf: Mutex<Option<(DeltaKind, String, String)>>,
 }
 
 impl RedisStreamSink {
@@ -207,14 +251,14 @@ impl RedisStreamSink {
             turn: AtomicUsize::new(0),
             sequence: AtomicU64::new(0),
             run: Mutex::new(None),
+            delta_buf: Mutex::new(None),
         }
     }
-}
 
-#[async_trait::async_trait]
-impl StreamEventSink for RedisStreamSink {
-    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()> {
-        // 1. 读取并递增 sequence，读取当前轮次
+    /// 翻译单个事件为 AG-UI wire 事件并发布到 redis（sequence 自增）
+    ///
+    /// 从原 emit 逻辑抽取，供 delta 缓冲 flush 和直通事件共用。
+    async fn publish_translated(&self, event: &AgentStreamEvent) -> anyhow::Result<()> {
         let seq = self
             .sequence
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -226,30 +270,76 @@ impl StreamEventSink for RedisStreamSink {
             sequence: seq,
         };
 
-        // 2. 翻译为 AG-UI 事件（锁内维护 run 状态）
         let envelopes = {
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
-            if run.is_none() && matches!(&event, AgentStreamEvent::StreamStart) {
+            if run.is_none() && matches!(event, AgentStreamEvent::StreamStart) {
                 *run = Some(RunState::new());
             }
             let out = match run.as_mut() {
-                Some(r) => r.on_event(&meta, &event),
+                Some(r) => r.on_event(&meta, event),
                 None => {
                     tracing::warn!(sequence = seq, "流式事件缺少 run 状态，跳过 AG-UI 翻译");
                     Vec::new()
                 }
             };
-            if matches!(&event, AgentStreamEvent::StreamError { .. }) {
+            if matches!(event, AgentStreamEvent::StreamError { .. }) {
                 *run = None;
             }
             out
         };
 
-        // 3. 序列化并发布（channel 与 5s 超时语义不变）
         let channel = publisher::stream_channel(self.conversation_id);
         for envelope in envelopes {
             let json = serde_json::to_string(&envelope)?;
             publisher::publish(&self.pool, &channel, &json).await?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl StreamEventSink for RedisStreamSink {
+    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()> {
+        // delta 事件做字符级缓冲：攒满 DELTA_FLUSH_CHARS 再推送，减少 redis 帧数
+        let to_publish: Vec<AgentStreamEvent> = {
+            let mut buf = self
+                .delta_buf
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((kind, message_id, delta)) = DeltaKind::from_event(&event) {
+                let mut events = Vec::new();
+                // 缓冲区不匹配（kind 或 message_id 变了）→ 先 flush 旧的
+                if buf
+                    .as_ref()
+                    .is_some_and(|(k, id, _)| *k != kind || id != message_id)
+                {
+                    // unwrap 安全：上方 is_some_and 已确认 buf 为 Some
+                    let (k, id, text) = buf.take().expect("上方 is_some_and 保证 Some");
+                    events.push(k.into_event(id, text));
+                }
+                // 追加到缓冲区
+                let entry = buf.get_or_insert((kind, message_id.to_string(), String::new()));
+                entry.2.push_str(delta);
+                // 满 DELTA_FLUSH_CHARS 字符 → flush
+                if entry.2.chars().count() >= DELTA_FLUSH_CHARS {
+                    // unwrap 安全：entry 来自上方 get_or_insert，buf 必为 Some
+                    let (k, id, text) = buf.take().expect("get_or_insert 保证 Some");
+                    events.push(k.into_event(id, text));
+                }
+                events
+            } else {
+                // 非 delta 事件 → 先 flush 残留缓冲，再直通发布原事件
+                let mut events = Vec::new();
+                if let Some((k, id, text)) = buf.take() {
+                    events.push(k.into_event(id, text));
+                }
+                events.push(event);
+                events
+            }
+        };
+
+        for ev in to_publish {
+            self.publish_translated(&ev).await?;
         }
         Ok(())
     }
