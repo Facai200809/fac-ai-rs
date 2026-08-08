@@ -449,15 +449,17 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 | 防线 | 实现 | 拦截内容 |
 |------|------|----------|
-| 依赖白名单 | `DependencyAllowlist` | 只允许 `jsr:@std/*` 标准库前缀；其他三方库被拒绝 |
+| 依赖白名单 | `DependencyAllowlist` | 只允许 `jsr:@std/*` 标准库前缀 + 白名单三方库；其他被拒绝 |
 | 静态安全校验 | `ScriptValidator` | 禁止 `Deno.exit` / `Deno.env` / `eval` / `import()` 等危险 API；文件读写限 workspace 目录 |
+| 运行时权限 | Deno CLI flags | `--allow-read/write=<workspace>` + `--allow-net` + `--no-prompt` + 内存上限 |
 
 ### 执行约束
 
 | 约束 | 保证 |
 |------|------|
-| 文件读写 | **MUST** 限制在 `ctx.workspace` 目录内，路径穿越（`../`）**MUST** 被阻止 |
+| 文件读写 | **MUST** 限制在 `ctx.workspace` 目录内，路径穿越（`../`）**MUST** 被阻止。进程 CWD **MUST** 设为 workspace（相对路径 = workspace 内路径） |
 | 网络访问 | 允许任意网络访问（`--allow-net`），支持 `fetch` 爬虫场景；但 **MUST NOT** 开启端口监听（`Deno.listen`/`Deno.serve`） |
+| 模块下载 | 允许运行时下载白名单内依赖（`jsr:@std/*` + 白名单三方库）；`--cached-only` 已移除 |
 | 环境变量 | **MUST NOT** 访问宿主环境变量 |
 | 进程退出 | **MUST NOT** 调用 `Deno.exit()` |
 | 动态执行 | **MUST NOT** 使用 `eval` / `new Function` / 动态 `import()` |

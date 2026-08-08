@@ -61,7 +61,7 @@ impl Tool for ScriptTool {
         "执行 TypeScript/JavaScript 脚本处理数据。\
          适用于大数据聚合、格式转换、精确计算、网页爬虫等 LLM 不适合的重活。\
          内置 fetch（网络访问）和 DOMParser（HTML 解析），可编写爬虫抓取网页数据。\
-         可用标准库和白名单三方库，文件读写限 workspace 目录。"
+         可用标准库（jsr:@std/*）和白名单三方库，文件读写限 workspace 目录（相对路径=workspace 内）。"
     }
 
     fn schema(&self) -> serde_json::Value {

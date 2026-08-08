@@ -8,8 +8,11 @@
 //! - `--allow-write=<workspace>` 文件写仅限 workspace
 //! - `--allow-net` 允许任意网络访问（fetch / 爬虫场景）
 //! - `--no-prompt` 禁止交互式权限请求
-//! - `--cached-only` 禁止运行时下载依赖（依赖白名单 + 静态校验另作保障）
 //! - `--v8-flags=--max-old-space-size=512` 内存上限 512MB
+//! - 进程 CWD 设为 workspace：相对路径天然落在 workspace 内，与静态校验器假设一致
+//!
+//! 安全保障不依赖 `--cached-only`（已移除）：依赖白名单 + 静态校验器两道防线已足够，
+//! `--cached-only` 会阻止白名单内的合法依赖下载，导致 `import` 形同虚设。
 //!
 //! 测试覆盖在 `src/test/unit/script_runtime.rs`。
 // selfcheck:ignore-coverage
@@ -105,6 +108,9 @@ impl DenoRunner {
     }
 
     /// 构造并执行 Deno 命令
+    ///
+    /// CWD 设为 workspace —— 脚本中的相对路径（如 `Deno.writeTextFile('data.json')`）
+    /// 天然解析到 workspace 内，与 `--allow-read/write={workspace}` 和静态校验器的假设完全一致。
     async fn exec_deno(
         &self,
         script_path: &std::path::Path,
@@ -120,11 +126,11 @@ impl DenoRunner {
                 &format!("--allow-write={ws}"),
                 "--allow-net",  // 网络全开——支持爬虫场景（fetch + DOMParser）
                 "--no-prompt",
-                "--cached-only",
                 // ── 资源限制 ──
                 "--v8-flags=--max-old-space-size=512",
                 script_path.to_str().unwrap_or(""),
             ])
+            .current_dir(workspace)  // CWD 对齐 workspace：相对路径 = workspace 内路径
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

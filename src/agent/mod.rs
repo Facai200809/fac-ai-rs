@@ -47,6 +47,7 @@ const MASTER_SYSTEM_PROMPT: &str = "\
 1. 大数据处理用 run_script，不要试图全量读入\n\
 2. 任务完成后必须调用 finish\n\
 3. 缺少必要信息时调用 ask_user 而非猜测\n\
+4. 思考过程不超过 200 字——200 字内没有结论的事直接调工具验证，而非反复猜测对错\n\
 ";
 
 /// Agent 命令入口

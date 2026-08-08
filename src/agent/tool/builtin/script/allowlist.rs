@@ -5,7 +5,7 @@
 //!
 //! 白名单有两层保障：
 //! - 层 1：静态校验（[`super::validator::ScriptValidator`]）扫描 import 语句
-//! - 层 2：Deno 运行时 flags（`--no-prompt --cached-only`）禁止动态下载
+//! - 层 2：Deno 运行时 flags（`--no-prompt`）禁止交互式权限提升
 //!
 //! 测试覆盖在 `src/test/unit/script_runtime.rs`。
 // selfcheck:ignore-coverage
@@ -25,13 +25,16 @@ impl DependencyAllowlist {
     /// 后续可从 AppConfig 扩展。
     pub fn new() -> Self {
         let allowed = HashSet::from([
-            // Deno 官方标准库
+            // Deno 官方标准库（前缀匹配）
             "jsr:@std/".to_string(),
             // 白名单三方库
             "npm:csv-parse".to_string(),
             "npm:csv-stringify".to_string(),
             "npm:date-fns".to_string(),
             "npm:node-forge".to_string(),
+            // HTML / XML 解析（爬虫场景常用）
+            "npm:linkedom".to_string(),
+            "npm:cheerio".to_string(),
             // Node.js 内置模块（Deno 兼容层）
             "node:".to_string(),
         ]);
