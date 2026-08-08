@@ -118,7 +118,7 @@ mcp-max-servers = 10         # 新增：单会话 MCP server 装配上限（0 = 
 AppConfig::from_file → validate → agent::run_loop / cli::mcp
                                ├─ cfg.agent.mcp_enable        → 是否装配 MCP（步骤 5）
                                ├─ cfg.agent.mcp_max_servers   → 装配截断（步骤 5）
-                               └─ shared::db::mcp_store       → CRUD 返回 McpServerMeta（步骤 2）
+                               └─ agent::external::mcp::store → CRUD 返回 McpServerMeta（步骤 2）
 ```
 
 ---

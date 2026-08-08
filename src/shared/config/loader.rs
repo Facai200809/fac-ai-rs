@@ -78,6 +78,17 @@ pub struct AgentConfig {
     #[serde(rename = "tool-timeout-secs")]
     pub tool_timeout_secs: u64,
 
+    /// 单会话 MCP server 装配上限（防注册表膨胀；0 = 不限制），默认 10
+    #[serde(rename = "mcp-max-servers", default = "default_mcp_max_servers")]
+    pub mcp_max_servers: usize,
+
+    /// MCP 密钥加密主密钥（hex 32 字节，取自 MCP_SECRET_KEY 环境变量）
+    ///
+    /// 用于 AES-256-GCM 加密 server auth_secret；留空则无法加密存储密钥
+    /// （mcp-secret-key 为空的 server add 时报错）。
+    #[serde(rename = "mcp-secret-key", default, skip_serializing_if = "Option::is_none")]
+    pub mcp_secret_key: Option<String>,
+
     /// 上下文滑动窗口大小（热区保留的最大 turn 数），默认 20
     #[serde(rename = "max-context-window")]
     pub max_context_window: usize,
@@ -102,6 +113,11 @@ pub struct AgentConfig {
 /// skill catalog 注入上限的默认值（50）
 fn default_skill_max_catalog() -> usize {
     50
+}
+
+/// MCP server 装配上限的默认值（10）
+fn default_mcp_max_servers() -> usize {
+    10
 }
 
 /// LLM Provider 配置
@@ -252,6 +268,8 @@ impl AppConfig {
         "redis.password",           // 同上
         "redis.db",                 // db 编号 0 是合法默认值
         "agent.skill-max-catalog",  // 0 = 不限制 catalog 上限
+        "agent.mcp-max-servers",    // 0 = 不限制 MCP server 装配上限
+        "agent.mcp-secret-key",     // 可为空（无加密密钥的 server 用 none 认证）
     ];
 
     /// 递归遍历配置 JSON，按字段类型收集空字符串 / 零值错误。

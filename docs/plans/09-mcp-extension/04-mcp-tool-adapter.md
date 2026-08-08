@@ -65,9 +65,11 @@ impl Tool for McpTool {
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         // 1. 转发 tools/call（受 tool-timeout-secs 约束，超时由 client 层处理）
-        // 2. 成功 → ToolResult::ok(tool_use_id, text)
-        // 3. 协议 is_error → ToolResult::error(...)
-        // 4. 网络/超时错误 → ToolResult::error(...)（含可读原因，模型可自我修正）
+        // 2. 成功 → ToolResult::ok(&ctx.session_id, text)
+        //    （tool_use_id 取自 ctx.session_id，与内置工具一致；
+        //     execute_single_tool 不覆盖工具返回的 tool_use_id）
+        // 3. 协议 is_error → ToolResult::error(&ctx.session_id, ...)
+        // 4. 网络/超时错误 → ToolResult::error(&ctx.session_id, ...)（含可读原因，模型可自我修正）
         { ... }
     }
 }

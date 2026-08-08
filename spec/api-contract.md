@@ -313,3 +313,9 @@ Gateway 启动后提供交互式 API 文档界面：
 - 每个端点 **SHOULD** 生成 OpenAPI 文档条目（通过 `EndpointDoc` trait）。
 - List 端点 **MUST** 为白名单字段生成查询参数描述。
 - 所有 Schema **MUST** 实现 `ToSchema`（utoipa）。
+
+---
+
+## 9. 内部 Schema 类型（非 HTTP API DTO）
+
+`shared/schema/mcp.rs`（ADR-009）定义 MCP server 元数据类型（`McpAuthType` / `McpServerStatus` / `McpServerMeta`），用于 CLI 管理（`mas mcp`）和 agent 首 turn 装配。这些类型 **不经过** HTTP API 暴露，行为契约见 `agent-contract.md` §9「MCP 扩展」。

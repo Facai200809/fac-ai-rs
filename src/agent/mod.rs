@@ -192,7 +192,10 @@ async fn build_persistent_engine(
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
         skills,
     };
-    let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink, ctx_cfg);
+    let mut engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink, ctx_cfg);
+    if cfg.agent.mcp_enable {
+        engine.enable_mcp(cfg);
+    }
     Ok((engine, session))
 }
 

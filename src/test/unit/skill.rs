@@ -782,7 +782,7 @@ async fn integration_activate_skill注册后可被调度() {
     let mut registry = ToolRegistry::new();
     manager.register_activator(&mut registry);
     let names = registry.names();
-    assert!(names.contains(&"activate_skill"), "catalog 非空时应注册激活工具：{names:?}");
+    assert!(names.contains(&"activate_skill".to_string()), "catalog 非空时应注册激活工具：{names:?}");
     let tool = registry.get("activate_skill").unwrap();
     assert!(tool.read_only());
     assert!(!tool.is_terminal());
@@ -791,7 +791,7 @@ async fn integration_activate_skill注册后可被调度() {
     let empty = manager_of(vec![], 0);
     let mut registry2 = ToolRegistry::new();
     empty.register_activator(&mut registry2);
-    assert!(!registry2.names().contains(&"activate_skill"));
+    assert!(!registry2.names().contains(&"activate_skill".to_string()));
 }
 
 #[tokio::test]

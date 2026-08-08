@@ -1,0 +1,105 @@
+//! MCP 共享类型——server 元数据与 DB 持久化的统一结构。
+//!
+//! 传输形式本期仅 Streamable HTTP（ADR-009 决策 3）。
+//! 本模块只定义数据结构（纯数据、无 IO），DB 操作在 agent 层完成。
+//! 本模块为内部类型（CLI 管理 + agent 装配用），非 HTTP API DTO，豁免契约检查。
+//! selfcheck:ignore-contract
+
+use serde::{Deserialize, Serialize};
+
+/// 认证方式（决定 add 时如何注入 Authorization header）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAuthType {
+    /// 无认证
+    None,
+    /// Bearer token（Authorization: Bearer \<secret\>）
+    Bearer,
+    /// API Key（Authorization: ApiKey \<secret\>）
+    ApiKey,
+}
+
+impl McpAuthType {
+    /// 序列化为 DB 存储字符串
+    pub fn to_db_str(&self) -> &'static str {
+        match self {
+            McpAuthType::None => "none",
+            McpAuthType::Bearer => "bearer",
+            McpAuthType::ApiKey => "api_key",
+        }
+    }
+
+    /// 从 DB 字符串解析（未知值返回 None）
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(McpAuthType::None),
+            "bearer" => Some(McpAuthType::Bearer),
+            "api_key" => Some(McpAuthType::ApiKey),
+            _ => None,
+        }
+    }
+}
+
+/// server 运行态（CLI list 展示与诊断用；非装配依据——装配只看 enabled）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerStatus {
+    /// 尚未尝试握手（新建）
+    Unknown,
+    /// 最近一次握手 + tools/list 成功
+    Connected,
+    /// 最近一次握手/调用失败（last_error 存原因）
+    Failed,
+}
+
+impl Default for McpServerStatus {
+    fn default() -> Self {
+        McpServerStatus::Unknown
+    }
+}
+
+impl McpServerStatus {
+    /// 序列化为 DB 存储字符串
+    pub fn to_db_str(&self) -> &'static str {
+        match self {
+            McpServerStatus::Unknown => "unknown",
+            McpServerStatus::Connected => "connected",
+            McpServerStatus::Failed => "failed",
+        }
+    }
+
+    /// 从 DB 字符串解析（未知值返回 Unknown）
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "connected" => McpServerStatus::Connected,
+            "failed" => McpServerStatus::Failed,
+            _ => McpServerStatus::Unknown,
+        }
+    }
+}
+
+/// MCP server 元数据（CLI 管理与首 turn 装配的基础）
+///
+/// 注意：`auth_secret` **不进入**此结构（明文永不跨越 DB 边界），
+/// store 层单独用密文读写。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpServerMeta {
+    /// server 名（1-64 字符，唯一约束 tenant_id + name + deleted_at）
+    pub name: String,
+    /// 描述（CLI list 展示）
+    pub description: String,
+    /// Streamable HTTP 端点 URL
+    pub endpoint: String,
+    /// 传输形式（本期固定 streamable_http，字段预留枚举语义）
+    pub transport: String,
+    /// 认证方式
+    pub auth_type: McpAuthType,
+    /// 是否启用（首 turn 装配过滤）
+    pub enabled: bool,
+    /// 运行态
+    pub status: McpServerStatus,
+    /// 最近一次失败原因（None = 无）
+    pub last_error: Option<String>,
+    /// 最近一次成功 tools/list 时间戳（毫秒，None = 未同步）
+    pub last_synced_at: Option<i64>,
+}

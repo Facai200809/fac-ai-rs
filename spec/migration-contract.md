@@ -65,6 +65,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260807_000001 | `m20260807_000001_unlimited_turns_default.rs` | 增量：`chat_conversations.max_turns` 列默认值 50 → 0（ADR-005 默认无限制） |
 | m20260807_000002 | `m20260807_000002_batch_turn_counting.rs` | 增量：batch 轮次计数（ADR-006）——三表加 batch 列、快照加 total_turns、工具审计复合索引调整 |
 | m20260807_000003 | `m20260807_000003_agent_skills.rs` | 增量：`agent_skills` 建表（多租户技能元数据，plan 08 / ADR-008）+ 2 条索引（含部分唯一索引） |
+| m20260807_000004 | `m20260807_000004_agent_mcp_servers.rs` | 增量：`agent_mcp_servers` 建表（MCP server 元数据，ADR-009）+ 2 条索引（含部分唯一索引） |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -141,6 +142,17 @@ batch 轮次计数（ADR-006）——三表加 batch 相关列 + 索引调整，
 - `down` 对称：drop 表（索引随表删除）
 
 > 与 `database-contract.md` §5/§6（表与索引清单）、`agent-contract.md` §9（Skill 扩展）保持一致。
+
+### 增量迁移（m20260807_000004）
+
+`agent_mcp_servers` 建表（多租户 MCP server 元数据，ADR-009），`entity_base_with_tenant!` 范式：
+
+- 业务字段：`name` VARCHAR(128) / `description` TEXT / `endpoint` VARCHAR(512) / `transport` VARCHAR(32)（固定 `streamable_http`）/ `auth_type` VARCHAR(16)（none / bearer / api_key）/ `auth_secret` TEXT NULL（AES-256-GCM 加密）/ `enabled` BOOLEAN / `status` VARCHAR(16)（unknown / connected / failed）/ `last_error` TEXT NULL / `last_synced_at` BIGINT NULL
+- 索引：`idx_agent_mcp_servers_tenant_enabled`（`tenant_id` + `enabled`）
+- 部分唯一索引 `uk_agent_mcp_servers_tenant_name`：`(tenant_id, name) WHERE deleted_at IS NULL`（原生 SQL `execute_unprepared` 创建）
+- `down` 对称：drop 表（索引随表删除）
+
+> 与 `database-contract.md` §5/§6（表与索引清单）、ADR-009 保持一致。
 
 ---
 

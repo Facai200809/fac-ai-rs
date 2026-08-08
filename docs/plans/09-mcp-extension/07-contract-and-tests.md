@@ -37,7 +37,7 @@ src/test/unit/
 |------|------|----------|
 | `agent_mcp_servers` | 多租户 | `name`, `description`, `endpoint`, `transport`, `auth_type`, `auth_secret`（加密）, `enabled`, `status`, `last_error`, `last_synced_at` |
 
-### 索引清单追加（23 → 25 条）
+### 索引清单追加（24 → 25 条）
 
 | 表 | 索引列 |
 |----|--------|

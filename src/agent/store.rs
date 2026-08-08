@@ -147,6 +147,13 @@ impl ConversationContext {
         self.user_id
     }
 
+    /// 获取数据库连接（只读引用）
+    ///
+    /// 供装配层（MCP 首 turn 装配等）取连接查询 / 回写状态。
+    pub fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
     /// 保存消息（使用缓存的 tenant_id + conversation_id）
     ///
     /// ⚠️ **网关工具 / 测试用**——运行时主路径必须走 [`checkpoint`](Self::checkpoint)

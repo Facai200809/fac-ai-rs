@@ -10,11 +10,13 @@
 //! - 消息落盘失败则中断——数据完整性优先
 //! - 工具执行失败返回 isError——agent 自我修正，不中断 loop
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Context;
 
 use crate::agent::context::{builder::ContextBuilder, memory_injector::{MemoryInjection, MemoryInjector}, truncator::OutputTruncator, ContextConfig};
+use crate::agent::external::mcp::McpRuntimeConfig;
 use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
@@ -92,6 +94,12 @@ pub struct LoopEngine {
     output_truncator: OutputTruncator,
     /// skill 管理器（None = 未启用技能；plan 08，经 ContextConfig.skills 注入）
     skills: Option<Arc<crate::agent::external::skill::SkillManager>>,
+
+    // ── MCP 首 turn 装配（ADR-009）──
+    /// MCP 运行时配置（None = 纯内存模式或未启用；持久化模式经 enable_mcp 注入）
+    mcp_cfg: Option<McpRuntimeConfig>,
+    /// 装配幂等标记（同一 engine 实例只装配一次；AtomicBool 无锁检查）
+    mcp_assembled: AtomicBool,
 }
 
 impl LoopEngine {
@@ -128,6 +136,8 @@ impl LoopEngine {
             memory_injector: MemoryInjector::new(ctx_cfg.max_warm_records),
             output_truncator: OutputTruncator::new(ctx_cfg.tool_output_max_bytes),
             skills: ctx_cfg.skills,
+            mcp_cfg: None,
+            mcp_assembled: AtomicBool::new(false),
         }
     }
 
@@ -141,12 +151,24 @@ impl LoopEngine {
             .into_iter()
             .filter_map(|n| {
                 self.registry
-                    .get(n)
-                    .map(|t| (n.to_string(), t.read_only(), t.is_terminal()))
+                    .get(&n)
+                    .map(|t| (n, t.read_only(), t.is_terminal()))
             })
             .collect();
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries
+    }
+
+    /// 持久化模式注入 MCP 装配参数（build_persistent_engine 调用；纯内存模式不调用）
+    ///
+    /// 只复制标量（max_servers / timeout_secs / secret_key）进 `McpRuntimeConfig`，
+    /// 不持有 `&AppConfig` 引用——LoopEngine 生命周期独立于配置对象，避免自引用。
+    pub fn enable_mcp(&mut self, cfg: &crate::shared::config::loader::AppConfig) {
+        self.mcp_cfg = Some(McpRuntimeConfig {
+            max_servers: cfg.agent.mcp_max_servers,
+            timeout_secs: cfg.agent.tool_timeout_secs,
+            secret_key: cfg.agent.mcp_secret_key.clone(),
+        });
     }
 
     /// 运行完整循环
@@ -221,6 +243,25 @@ impl LoopEngine {
             let user_msg = Message::user(&effective_input);
             session.append(user_msg.clone());
             seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
+        }
+
+        // ── MCP 首 turn 装配（ADR-009 决策 2）──
+        // 条件：持久化模式（store.is_some()）+ 配置启用（mcp_cfg 注入）
+        // 位置：checkpoint 恢复与 start_batch 之后、run_inner 之前（保证首 REASON 前可见）
+        // 幂等：同一 engine 实例只装配一次（AtomicBool swap）；resume 新建 engine 会再次装配
+        if let Some(ref store) = self.store {
+            if let Some(ref mcp) = self.mcp_cfg {
+                if !self.mcp_assembled.swap(true, Ordering::SeqCst) {
+                    let count = crate::agent::external::mcp::load_and_register(
+                        &self.registry,
+                        store.db(),
+                        session.tenant_id,
+                        mcp,
+                    )
+                    .await?;
+                    tracing::info!(count, "MCP 工具装配完成");
+                }
+            }
         }
 
         // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）

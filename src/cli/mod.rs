@@ -5,6 +5,7 @@ use crate::shared::config::loader::AppConfig;
 mod admin;
 mod agent;
 mod gateway;
+mod mcp;
 mod migration;
 /// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
 pub(crate) mod repl;
@@ -49,6 +50,11 @@ enum Commands {
         #[command(subcommand)]
         command: skill::SkillSubCommand,
     },
+    /// MCP server 管理（list / add / remove / enable / disable / inspect）
+    Mcp {
+        #[command(subcommand)]
+        command: mcp::McpSubCommand,
+    },
 }
 
 /// 解析命令行参数并分发到对应模块。
@@ -66,6 +72,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Serve => serve(&cfg),
         Commands::Test { command } => test::run(command),
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
+        Commands::Mcp { command } => mcp::run(&cfg, mcp::McpArgs { command }),
     }
 }
 

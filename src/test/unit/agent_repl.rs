@@ -50,6 +50,8 @@ fn test_config() -> AppConfig {
             skill_remote_enabled: false,
             skill_max_catalog: 50,
             skill_trust_workspace: false,
+            mcp_max_servers: 10,
+            mcp_secret_key: None,
             a2a_enable: false,
             workspace: ws,
             deno_path: "deno".into(),

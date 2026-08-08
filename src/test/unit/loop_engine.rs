@@ -162,7 +162,7 @@ fn make_session(max_turns: usize) -> Session {
 
 /// 创建带 echo + write_data 的 ToolRegistry
 fn make_registry() -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     registry.register(Arc::new(StatefulTool));
     registry
@@ -590,7 +590,7 @@ async fn 终止工具finish触发循环结束() {
         end_turn("不应到达"),
     ]);
 
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(FinishTool));
 
     let engine = LoopEngine::new(
@@ -630,7 +630,7 @@ async fn ask_user触发挂起_返回Suspended且run_status为Waiting() {
         end_turn("不应到达"),
     ]);
 
-    let mut registry = make_registry();
+    let registry = make_registry();
     registry.register(Arc::new(crate::agent::tool::builtin::control::AskUserTool));
 
     let engine = LoopEngine::new(
@@ -1039,7 +1039,7 @@ async fn 工具输出截断生效_注入占位符并落盘() {
         tool_use(vec![tc("call_long", "long_output")]),
         end_turn("完成"),
     ]);
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(LongOutputTool));
 
     // 阈值调小到 64 字节（ContextConfig 聚合配置）
@@ -1336,7 +1336,7 @@ async fn cleanup(db: &sea_orm::DatabaseConnection, conv_id: i64) {
 
 /// 构造带 ask_user 注册的 registry。
 fn make_registry_with_ask_user() -> ToolRegistry {
-    let mut registry = make_registry();
+    let registry = make_registry();
     registry.register(Arc::new(AskUserTool));
     registry
 }

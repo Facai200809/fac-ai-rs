@@ -67,7 +67,13 @@ argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
 rpassword = "7"
 
+# ── 加密 ──
+aes-gcm = "0.10"
+base64 = "0.22"
+hex = "0.4"
+
 # ── 交互式 REPL ──
 rustyline = "15"
 serde_yml = "0.0.13"
 git2 = "0.21.0"
+rmcp = { version = "3.1.2", features = ["client", "transport-streamable-http-client-reqwest"] }

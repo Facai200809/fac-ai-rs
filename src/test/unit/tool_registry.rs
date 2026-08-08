@@ -110,21 +110,21 @@ fn 空注册表_tool_specs为空() {
 
 #[test]
 fn 注册单工具后可按名查找() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     assert!(registry.get("echo").is_some());
 }
 
 #[test]
 fn 查找不存在的工具返回空() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     assert!(registry.get("not_exist").is_none());
 }
 
 #[test]
 fn 注册后len正确() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     assert_eq!(registry.len(), 1);
     assert!(!registry.is_empty());
@@ -132,7 +132,7 @@ fn 注册后len正确() {
 
 #[test]
 fn 注册多个工具后len正确() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     registry.register(Arc::new(WriteTool));
     assert_eq!(registry.len(), 2);
@@ -142,7 +142,7 @@ fn 注册多个工具后len正确() {
 
 #[test]
 fn 重复注册同名工具_覆盖且len不变() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     // 用不同实例覆盖同名
     registry.register(Arc::new(NamedTool { tool_name: "echo" }));
@@ -152,7 +152,7 @@ fn 重复注册同名工具_覆盖且len不变() {
 
 #[tokio::test]
 async fn 重复注册后查找到的是最新实例() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     registry.register(Arc::new(NamedTool { tool_name: "echo" }));
 
@@ -167,19 +167,19 @@ async fn 重复注册后查找到的是最新实例() {
 
 #[test]
 fn names按字典序排序() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     // 故意逆序注册
     registry.register(Arc::new(WriteTool)); // "write"
     registry.register(Arc::new(EchoTool)); // "echo"
     let names = registry.names();
-    assert_eq!(names, vec!["echo", "write"]);
+    assert_eq!(names, vec!["echo".to_string(), "write".to_string()]);
 }
 
 // ── tool_specs ───────────────────────────────────────────
 
 #[test]
 fn tool_specs包含所有工具且按名排序() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(WriteTool)); // "write"
     registry.register(Arc::new(EchoTool)); // "echo"
 
@@ -191,7 +191,7 @@ fn tool_specs包含所有工具且按名排序() {
 
 #[test]
 fn tool_specs_描述字段正确() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
 
     let specs = registry.tool_specs();
@@ -200,7 +200,7 @@ fn tool_specs_描述字段正确() {
 
 #[test]
 fn tool_specs_schema字段正确() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
 
     let specs = registry.tool_specs();
@@ -210,7 +210,7 @@ fn tool_specs_schema字段正确() {
 
 #[test]
 fn tool_specs_与原始工具字段一致() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     registry.register(Arc::new(WriteTool));
 
@@ -228,7 +228,7 @@ fn tool_specs_与原始工具字段一致() {
 
 #[tokio::test]
 async fn 通过registry查找的工具可正常执行() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
 
     let ctx = mock_ctx();

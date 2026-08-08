@@ -545,9 +545,9 @@ fn register_builtin_tools未配置key注册九工具() {
 
     assert_eq!(registry.len(), 10, "应注册 10 个内置工具（含 ls_dir，不含 web_search）");
 
-    let names: Vec<&str> = registry.names();
-    assert!(!names.contains(&"web_search"), "未配置 key 不应注册 web_search");
-    assert!(names.contains(&"ls_dir"), "应注册 ls_dir");
+    let names = registry.names();
+    assert!(!names.contains(&"web_search".to_string()), "未配置 key 不应注册 web_search");
+    assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
     for expected in [
         "run_script",
         "read_data",
@@ -561,7 +561,7 @@ fn register_builtin_tools未配置key注册九工具() {
         "ask_user",
     ] {
         assert!(
-            names.contains(&expected),
+            names.contains(&expected.to_string()),
             "缺少工具：{expected}"
         );
     }
@@ -578,8 +578,8 @@ fn register_builtin_tools配置key注册web_search() {
         Some("test-search-key"),
     );
 
-    let names: Vec<&str> = registry.names();
-    assert!(names.contains(&"web_search"), "配置 key 后应注册 web_search");
+    let names = registry.names();
+    assert!(names.contains(&"web_search".to_string()), "配置 key 后应注册 web_search");
     assert_eq!(registry.len(), 11, "配置 key 后共 11 个工具");
 }
 

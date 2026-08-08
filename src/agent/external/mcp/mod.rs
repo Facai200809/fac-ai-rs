@@ -1,0 +1,210 @@
+//! MCP 扩展层——首 turn 从 DB 拉取启用 server 并注册工具（ADR-009）。
+//!
+//! 模块组成：
+//! - [`store`]：agent_mcp_servers 高层 CRUD（管理路径专用）
+//! - [`client`]：rmcp Streamable HTTP 客户端封装（握手 + 工具拉取）
+//! - [`tool`]：McpTool 适配器（实现 Tool trait）
+//! - `mod`（本文件）：装配入口 `load_and_register`
+
+pub mod client;
+pub mod store;
+pub mod tool;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sea_orm::DatabaseConnection;
+
+use crate::agent::external::mcp::client::connect_and_list_tools;
+use crate::agent::external::mcp::tool::McpTool;
+use crate::agent::tool::ToolRegistry;
+use crate::shared::schema::mcp::{McpAuthType, McpServerStatus};
+
+// ── 运行时配置 ────────────────────────────────────────────────
+
+/// MCP 运行时装配参数（LoopEngine 从 AppConfig 复制标量，不持引用——生命周期安全）
+#[derive(Debug, Clone)]
+pub struct McpRuntimeConfig {
+    /// 单会话装配上限（0 = 不限制）
+    pub max_servers: usize,
+    /// 单次握手/工具调用超时（秒，复用 tool-timeout-secs）
+    pub timeout_secs: u64,
+    /// AES-256-GCM 主密钥（hex 32 字节；None = 无密钥配置，加密型 server 无法解密）
+    pub secret_key: Option<String>,
+}
+
+// ── 装配入口 ──────────────────────────────────────────────────
+
+/// 首 turn 装配：查询启用 server → 逐个握手 → 注册 McpTool → 回写状态
+///
+/// - `registry`：目标注册表（LoopEngine 首 turn 调用时传入）
+/// - `db`：持久化模式连接（纯内存模式不调用本函数）
+/// - 单 server 失败：warn + 跳过 + set_server_status(failed, reason)，不向上传播
+/// - 返回注册的工具总数（日志用）
+pub async fn load_and_register(
+    registry: &ToolRegistry,
+    db: &DatabaseConnection,
+    tenant_id: i64,
+    cfg: &McpRuntimeConfig,
+) -> anyhow::Result<usize> {
+    // 1. 查询启用的 server 元数据
+    let servers = store::list_servers(db, tenant_id, true).await?;
+
+    // 2. 截断（防注册表膨胀与握手风暴）
+    let servers = if cfg.max_servers > 0 && servers.len() > cfg.max_servers {
+        tracing::warn!(
+            total = servers.len(),
+            limit = cfg.max_servers,
+            "MCP server 数超限，截断"
+        );
+        &servers[..cfg.max_servers]
+    } else {
+        &servers[..]
+    };
+
+    let timeout = Duration::from_secs(cfg.timeout_secs);
+    let mut total_registered = 0usize;
+
+    // 3. 逐个 server 装配（单点失败不阻断）
+    for meta in servers {
+        // 解密密钥（None = 无认证 / 无密钥配置）
+        let secret = if meta.auth_type != McpAuthType::None {
+            match &cfg.secret_key {
+                Some(key) => {
+                    match store::get_decrypted_secret(db, tenant_id, &meta.name, key).await {
+                        Ok(Some(s)) => Some(s),
+                        Ok(None) => {
+                            tracing::warn!(
+                                server = %meta.name,
+                                "MCP server 配置了认证但无密钥，跳过"
+                            );
+                            store::set_server_status(
+                                db,
+                                tenant_id,
+                                &meta.name,
+                                McpServerStatus::Failed,
+                                Some("配置了认证但无密钥"),
+                                None,
+                            )
+                            .await
+                            .ok();
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                server = %meta.name,
+                                error = %e,
+                                "MCP server 密钥解密失败，跳过"
+                            );
+                            store::set_server_status(
+                                db,
+                                tenant_id,
+                                &meta.name,
+                                McpServerStatus::Failed,
+                                Some(&format!("密钥解密失败：{e}")),
+                                None,
+                            )
+                            .await
+                            .ok();
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    tracing::warn!(
+                        server = %meta.name,
+                        "MCP server 配置了认证但未配置 mcp-secret-key，跳过"
+                    );
+                    store::set_server_status(
+                        db,
+                        tenant_id,
+                        &meta.name,
+                        McpServerStatus::Failed,
+                        Some("未配置 mcp-secret-key"),
+                        None,
+                    )
+                    .await
+                    .ok();
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        // 装配单 server
+        match assemble_server(registry, meta, secret, timeout).await {
+            Ok(count) => {
+                total_registered += count;
+                // 回写连接成功
+                let now = crate::shared::models::base::now_millis();
+                store::set_server_status(
+                    db,
+                    tenant_id,
+                    &meta.name,
+                    McpServerStatus::Connected,
+                    None,
+                    Some(now),
+                )
+                .await
+                .ok();
+            }
+            Err(e) => {
+                tracing::warn!(
+                    server = %meta.name,
+                    endpoint = %meta.endpoint,
+                    error = %e,
+                    "MCP server 装配失败，跳过"
+                );
+                // 回写失败状态（错误信息不含密钥）
+                store::set_server_status(
+                    db,
+                    tenant_id,
+                    &meta.name,
+                    McpServerStatus::Failed,
+                    Some(&e.to_string()),
+                    None,
+                )
+                .await
+                .ok();
+            }
+        }
+    }
+
+    Ok(total_registered)
+}
+
+/// 单 server 装配（握手 + 工具拉取 + 注册）
+///
+/// 成功返回注册的工具数；失败返回 Err（调用方捕获并回写状态）。
+async fn assemble_server(
+    registry: &ToolRegistry,
+    meta: &crate::shared::schema::mcp::McpServerMeta,
+    secret: Option<String>,
+    timeout: Duration,
+) -> anyhow::Result<usize> {
+    // 构造 auth_header（rmcp 自动添加 Bearer 前缀）
+    let auth_header = secret.as_deref();
+
+    // 握手 + 拉取工具清单
+    let (connection, remote_tools) =
+        connect_and_list_tools(&meta.name, &meta.endpoint, auth_header, timeout).await?;
+
+    // 共享连接（Arc：同 server 多工具复用）
+    let connection = Arc::new(connection);
+
+    // 逐工具注册
+    let count = remote_tools.len();
+    for remote in remote_tools {
+        let tool = McpTool::new(&remote, Arc::clone(&connection), timeout);
+        registry.register(Arc::new(tool));
+    }
+
+    tracing::info!(
+        server = %meta.name,
+        tool_count = count,
+        "MCP server 工具注册完成"
+    );
+
+    Ok(count)
+}

@@ -145,3 +145,39 @@ pub mod agent_skill {
         Tenant,
     }
 }
+
+/// 多租户 MCP server 元数据表（plan 09 步骤 2）
+///
+/// 记录 MCP server 的连接信息、认证方式与运行态；`auth_secret` 加密存储。
+/// `tenant_id = 0` 表示平台级（平台运维注册全局 server）。
+pub mod agent_mcp_server {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_mcp_servers", {
+        name: String,
+        description: String,
+        /// Streamable HTTP 端点 URL
+        endpoint: String,
+        /// 传输形式：streamable_http
+        transport: String,
+        /// 认证方式：none / bearer / api_key
+        auth_type: String,
+        /// 加密后的密钥密文（无认证为 NULL）
+        auth_secret: Option<String>,
+        enabled: bool,
+        /// 运行态：unknown / connected / failed
+        status: String,
+        last_error: Option<String>,
+        last_synced_at: Option<i64>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}

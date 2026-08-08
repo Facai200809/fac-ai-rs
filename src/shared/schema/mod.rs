@@ -8,6 +8,7 @@ pub mod agui;
 pub mod common;
 pub mod chat;
 pub mod memory;
+pub mod mcp;
 pub mod skill;
 pub mod stream;
 pub mod system;

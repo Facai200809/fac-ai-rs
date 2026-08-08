@@ -121,10 +121,13 @@
 | `agent_run_snapshots` | 多租户 | `conversation_id`, `status`, `batch`（当前批次，1 起；0 = 旧快照，恢复时归一为 1）, `turn`（batch 内相对轮次）, `total_turns`（会话级累计轮次，恢复现场）, `cost_usd`, `state` (JSONB) —— 每 conversation 一份最新 run 快照（upsert） |
 | `agent_resume_decisions` | 多租户 | `conversation_id`, `tool_use_id`, `action`, `mode`, `value` (JSONB) —— 挂起恢复决策 |
 | `agent_skills` | 多租户 | `name`, `description`, `base_dir`（技能资源根目录绝对路径，SKILL.md 位于 base_dir/SKILL.md）, `source`（builtin / tenant / remote）, `trust_level`（high / medium / low）, `version`（默认 "0.0.0"）, `author`（默认 "unknown"）, `enabled` —— 技能 catalog 元数据；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与，软删除后可重建同名技能） |
+| `agent_mcp_servers` | 多租户 | `name`, `description`, `endpoint`, `transport`, `auth_type`, `auth_secret`（AES-256-GCM 加密，base64(nonce‖ciphertext)）, `enabled`, `status`（unknown / connected / failed）, `last_error`, `last_synced_at` —— MCP server 元数据（ADR-009）；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
 
 > `agent_run_snapshots` 是事务性 checkpoint 的落盘点（见 [agent-contract.md](./agent-contract.md) §7）：消息与工具审计仍在 `chat_messages` / `agent_tool_executions`，`checkpoint()` 在单事务内同时写入三者并更新 `chat_conversations` 状态。
 >
 > `agent_skills` 属管理路径（CLI / 上传）读写，LoopEngine 运行时不写技能表（激活不产生 DB 写）；`tenant_id = 0` 表示平台级（内置/远程安装的公共技能），内置种子在装配与 `mas skill list` 时幂等登记（upsert）。
+>
+> `agent_mcp_servers` 属管理路径（CLI）+ 诊断写（装配回写 status / last_error / last_synced_at），LoopEngine 首 turn 读取启用 server 列表进行装配（ADR-009）。
 
 ### memory 模块
 
@@ -144,7 +147,7 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（24 条）
+### 索引清单（26 条）
 
 | 表 | 索引列 |
 |----|--------|
@@ -172,8 +175,11 @@
 | `agent_resume_decisions` | `conversation_id` |
 | `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |
 | `agent_skills` | `tenant_id`, `enabled`（复合，`idx_agent_skills_tenant_enabled`） |
+| `agent_mcp_servers` | `tenant_id`, `enabled`（复合，`idx_agent_mcp_servers_tenant_enabled`） |
 
 > `agent_skills` 另有部分唯一索引 `uk_agent_skills_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+>
+> `agent_mcp_servers` 另有部分唯一索引 `uk_agent_mcp_servers_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 
 ---
 

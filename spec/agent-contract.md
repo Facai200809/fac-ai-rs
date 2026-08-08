@@ -523,6 +523,45 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 - 技能装配（种子落盘 / 扫描 / DB 合并）失败 **MUST NOT** 阻断 agent 启动：仅 `warn!` 并按未启用技能处理（`skills = None`）。
 - 目录扫描规则：深度 1（`root/*/SKILL.md`），跳过 `.git` / `node_modules`，子目录上限 2000；同名技能保留后扫描到的（shadow，warn）。
 
+### MCP 扩展（ADR-009 / plan 09）
+
+MCP（Model Context Protocol）扩展允许 agent 首 turn 动态装配远端 MCP server 的工具，实现跨进程工具复用。
+
+#### 装配时机与入口
+
+- LoopEngine `run()` 首 turn（`mcp_assembled` 原子标记幂等）：在 seed_messages 构造之后、run_inner 之前，调用 `load_and_register()`。
+- `mcp_enable == false` 时 **MUST NOT** 装配（行为与无 MCP 完全一致）。
+- 纯内存模式（`store == None`）**MUST NOT** 装配（无 DB 连接无法查询 server 元数据）。
+- 装配入口：`enable_mcp(&AppConfig)` 复制标量到 `McpRuntimeConfig`（不持 AppConfig 引用——生命周期安全）。
+
+#### 装配流程（load_and_register）
+
+1. 查询 `agent_mcp_servers` 表中 `enabled = true` 且未软删的 server 元数据（按 `tenant_id` scope）。
+2. 超过 `mcp_max_servers` 上限时 **MUST** 截断（防注册表膨胀与握手风暴），`warn!` 日志。
+3. 逐个 server：解密密钥（AES-256-GCM）→ 握手（Streamable HTTP + initialize）→ 拉取 tools/list → 注册 McpTool 到 ToolRegistry。
+4. 同一 server 的多工具共享同一 `McpConnection`（Arc 共享，生命周期 = 单次 run）。
+5. MCP 工具 **MUST** 在内置工具之后追加注册（§9 注册保证的既有契约）。
+
+#### 容错与状态回写
+
+- 单 server 装配失败 **MUST NOT** 阻断其他 server：`warn!` 日志 + `set_server_status(failed, reason)` + `continue`。
+- 装配成功 **MUST** 回写 `set_server_status(connected, last_synced_at = now)`。
+- `set_server_status` 属诊断写（管理路径），非 checkpoint 载荷（不触碰 §10.1 唯一写入口红线）。
+
+#### 认证与密钥安全
+
+- 认证方式（`auth_type`）：`none` / `bearer` / `api_key`；非 `none` 时 **MUST** 从 DB 解密 `auth_secret` 注入 Authorization header。
+- 密钥使用 AES-256-GCM 加密存储（`agent_mcp_servers.auth_secret`），主密钥由 `mcp_secret_key` 配置项提供（hex 编码 32 字节）。
+- `auth_type != none` 但未配置 `mcp_secret_key` 时 **MUST** 跳过该 server 并回写失败状态。
+- 错误信息 **MUST NOT** 包含密钥明文。
+
+#### McpTool 行为
+
+- 实现 `Tool` trait，`read_only()` 默认 `false`（保守串行调度，对齐设计文档 §4.3）。
+- `call()` 转发到远端 `tools/call`，受 `tool_timeout_secs` 约束。
+- 远端返回 `is_error = true` 时 **MUST** 返回 `ToolResult::error`（工具级错误，loop 继续让模型自我修正）。
+- 网络/超时错误 **MUST** 返回 `ToolResult::error`（含可读原因，不 panic / 不中断 loop）。
+
 ---
 
 ## 10. CLI 运行模式
@@ -550,6 +589,29 @@ Commands:
   remove <name>         软删除技能元数据（沙箱目录保留供审计追溯）
   audit <name>          静态审计（frontmatter + 捆绑脚本 + 指令外链）
 ```
+
+```
+mas mcp <COMMAND>          （顶层命令，平台级操作，需 DB 连接）
+
+Commands:
+  list                  列出已注册 MCP server（名称/端点/认证/状态/工具数）
+  add <endpoint>        添加 MCP server（连接测试 → 确认 → 加密落库）
+                        --name <name>      --auth-type <none|bearer|api_key>
+                        --tenant-id N      --description <text>
+                        --auth-secret <secret>（脚本模式；交互模式从 stdin 读）
+                        --yes（跳过工具清单确认）
+  remove <name>         软删除 MCP server
+  enable <name>         启用 server（首 turn 装配时拉取）
+  disable <name>        禁用 server（首 turn 装配时跳过）
+  inspect <name>        连接测试 + 展示工具清单 + 回写运行态（connected/failed）
+```
+
+### mcp 子命令运行保证
+
+- `mas mcp add` **MUST** 先执行连接测试（connect_and_list_tools），展示工具清单供用户确认后才落库。
+- `auth_type != none` 时 **MUST** 交互读取密钥（rpassword 隐藏输入），AES-256-GCM 加密后写入 DB。
+- `mas mcp list` / `enable` / `disable` / `remove` 按名称（+ tenant_id）定位，操作前 **MUST** 校验存在性。
+- `mas mcp inspect` 连接测试后 **MUST** 回写运行态（`set_server_status(connected/failed)`）——诊断写，非 checkpoint 载荷。
 
 ### run 子命令
 
@@ -608,6 +670,9 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `skill-remote-enabled` | bool | 远程 Git URL 安装开关（安全默认关，硬门禁） |
 | `skill-max-catalog` | usize | catalog 注入上限（默认 50；0 = 不限制，豁免数值校验） |
 | `skill-trust-workspace` | bool | 是否信任 workspace 内 `.agents/skills/`（安全默认关，开启后按 trust=low 审计加载） |
+| `mcp-enable` | bool | MCP 扩展总闸（false = 首 turn 不装配，行为与无 MCP 一致） |
+| `mcp-max-servers` | usize | 单会话装配上限（默认 10；0 = 不限制） |
+| `mcp-secret-key` | Option&lt;String&gt; | AES-256-GCM 主密钥（hex 编码 32 字节；未配置则加密型 server 无法解密） |
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|

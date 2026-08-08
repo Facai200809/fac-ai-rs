@@ -23,6 +23,7 @@ src/agent/external/mcp/
 src/agent/
 ├── tool/registry.rs   ← 内部存储改 Arc<RwLock<HashMap>>（支持运行时注册，公开 API 不变）
 ├── loop_engine.rs     ← registry 字段类型调整 + 首 turn 装配挂点 + 读取点适配
+├── store.rs           ← ConversationContext 新增 pub fn db() 只读访问器（供装配层取连接）
 └── mod.rs             ← build_registry 不变（LoopEngine::new 内部包锁）
 ```
 
