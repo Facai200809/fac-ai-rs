@@ -104,7 +104,7 @@ pub async fn run_loop(
             // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
             let ctx_cfg = context::ContextConfig {
                 base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-                max_context_window: cfg.agent.max_context_window,
+                compaction_threshold: cfg.agent.compaction_threshold,
                 max_warm_records: cfg.agent.max_warm_records,
                 tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
                 skills,
@@ -115,7 +115,7 @@ pub async fn run_loop(
                 max_turns,
                 max_cost_usd: cfg.agent.max_cost_usd,
                 tool_timeout_secs: cfg.agent.tool_timeout_secs,
-                max_context_window: cfg.agent.max_context_window,
+                compaction_threshold: cfg.agent.compaction_threshold,
                 ..Default::default()
             };
             let mut session = session::Session::new_in_memory(session_config, 1, 1);
@@ -165,7 +165,7 @@ async fn build_persistent_engine(
         max_turns,
         max_cost_usd: cfg.agent.max_cost_usd,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
-        max_context_window: cfg.agent.max_context_window,
+        compaction_threshold: cfg.agent.compaction_threshold,
         ..Default::default()
     };
     let session = session::Session::new(
@@ -187,7 +187,7 @@ async fn build_persistent_engine(
     // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
     let ctx_cfg = context::ContextConfig {
         base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-        max_context_window: cfg.agent.max_context_window,
+        compaction_threshold: cfg.agent.compaction_threshold,
         max_warm_records: cfg.agent.max_warm_records,
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
         skills,
@@ -297,6 +297,18 @@ fn print_outcome(outcome: loop_engine::LoopOutcome) {
             tracing::warn!("预算耗尽：{turns} 轮，${cost_usd:.4}");
             if let Some(partial) = partial {
                 println!("（部分结果）{partial}");
+            }
+        }
+        loop_engine::LoopOutcome::Failed {
+            reason,
+            turns,
+            cost_usd,
+            partial,
+        } => {
+            tracing::error!("loop 失败：{reason}（{turns} 轮，${cost_usd:.4}）");
+            println!("（失败：{reason}）");
+            if let Some(p) = partial {
+                println!("（部分结果）{p}");
             }
         }
         loop_engine::LoopOutcome::Suspended { text, suspended_calls } => {

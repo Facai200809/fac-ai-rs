@@ -1,12 +1,11 @@
-//! `agent::context` 模块单元测试（plan 03 上下文管理）
+//! `agent::context` 模块单元测试
 //!
-//! 覆盖三组件 + 窗口裁剪：
-//! - `ContextConfig`：默认值（20 / 10 / 51200）
+//! 覆盖组件 + token 预估：
+//! - `ContextConfig`：默认值（400000 / 10 / 51200）
 //! - `MemoryInjector`：冷/温记忆段落格式化、空记录 → None、温记忆条数截断
 //! - `ContextBuilder`：system_prompt 组装（base → 工具 → 冷 → 温 → 任务锚点）、
 //!   system 消息替换/插入
-//! - `trim_to_window`：distinct turn 窗口裁剪（迁移自 v1 `Session::enforce_window`
-//!   的全部语义：system 保留、None 保留、同 turn 多条全保留、max_turns=0 不裁剪）
+//! - `compactor`：token 预估（ASCII / CJK / 混合）、压缩触发判定
 //! - `OutputTruncator`：未超限原样返回、超限截断 + 落盘 + 占位符、多字节边界、
 //!   落盘失败降级
 
@@ -16,7 +15,8 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use crate::agent::context::builder::{trim_to_window, ContextBuilder};
+use crate::agent::context::builder::ContextBuilder;
+use crate::agent::context::compactor;
 use crate::agent::context::memory_injector::{MemoryInjection, MemoryInjector};
 use crate::agent::context::truncator::OutputTruncator;
 use crate::agent::context::ContextConfig;
@@ -36,7 +36,7 @@ fn test_config() -> SessionConfig {
         max_turns: 5,
         max_cost_usd: 1.0,
         tool_timeout_secs: 10,
-        max_context_window: 20,
+        compaction_threshold: 400_000,
     }
 }
 
@@ -122,7 +122,7 @@ fn temp_workspace() -> PathBuf {
 #[test]
 fn context_config默认值合理() {
     let cfg = ContextConfig::default();
-    assert_eq!(cfg.max_context_window, 20);
+    assert_eq!(cfg.compaction_threshold, 400_000);
     assert_eq!(cfg.max_warm_records, 10);
     assert_eq!(cfg.tool_output_max_bytes, 51200);
     assert!(!cfg.base_prompt.is_empty(), "base_prompt 不应为空");
@@ -180,7 +180,7 @@ fn memory_injector_温记忆超限截断条数() {
 
 #[test]
 fn context_builder_apply_组装system含全部段落且顺序固定() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
+    let builder = ContextBuilder::new("你是测试助手".into(), String::new());
     let mut session = make_session();
     // 追加带 turn 的 user 消息作为任务锚点来源
     session.history.append(Message::user("请帮我完成报表").with_turn(1));
@@ -220,7 +220,7 @@ fn context_builder_apply_组装system含全部段落且顺序固定() {
 
 #[test]
 fn context_builder_apply_无记忆时不含记忆段() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
+    let builder = ContextBuilder::new("你是测试助手".into(), String::new());
     let session = make_session(); // 无 user 消息
     let mut req = make_req();
     builder.apply(&session, &mut req, &MemoryInjection::default(), "");
@@ -235,7 +235,7 @@ fn context_builder_apply_无记忆时不含记忆段() {
 
 #[test]
 fn context_builder_apply_首条非system时插入() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
+    let builder = ContextBuilder::new("你是测试助手".into(), String::new());
     let session = make_session();
     let mut req = InferenceRequest {
         history: ConversationHistory::default(), // 空历史
@@ -245,107 +245,6 @@ fn context_builder_apply_首条非system时插入() {
 
     assert_eq!(req.history.messages.len(), 1);
     assert!(matches!(req.history.messages[0].role, MessageRole::System));
-}
-
-// ════════════════════════════════════════════════════════════════
-// trim_to_window（迁移自 v1 Session::enforce_window 的全部语义）
-// ════════════════════════════════════════════════════════════════
-
-#[test]
-fn trim_to_window_保留最近N个distinct_turn() {
-    let mut msgs = vec![
-        Message::user("t1").with_turn(1),
-        Message::assistant_text("a1").with_turn(1),
-        Message::user("t2").with_turn(2),
-        Message::user("t3").with_turn(3),
-    ];
-    trim_to_window(&mut msgs, 2);
-
-    // 保留最近 2 个 distinct turn（turn 2 / 3）
-    assert_eq!(msgs.len(), 2);
-    assert_eq!(msgs[0].turn, Some(2));
-    assert_eq!(msgs[1].turn, Some(3));
-}
-
-#[test]
-fn trim_to_window_同一turn内多条消息全部保留() {
-    let mut msgs = vec![
-        Message::user("t1-1").with_turn(1),
-        Message::assistant_text("t1-2").with_turn(1),
-        Message::user("t2-1").with_turn(2),
-        Message::user("t3-1").with_turn(3),
-        Message::assistant_text("t3-2").with_turn(3),
-    ];
-    trim_to_window(&mut msgs, 2);
-
-    // 窗口=2：保留 turn 2（1 条）+ turn 3（2 条）
-    assert_eq!(msgs.len(), 3);
-    assert_eq!(msgs[0].turn, Some(2));
-    assert_eq!(msgs[1].turn, Some(3));
-    assert_eq!(msgs[2].turn, Some(3));
-}
-
-#[test]
-fn trim_to_window_首条system消息保留() {
-    let mut msgs = vec![Message::system("系统提示")];
-    msgs.extend(vec![
-        Message::user("t1").with_turn(1),
-        Message::user("t2").with_turn(2),
-        Message::user("t3").with_turn(3),
-    ]);
-    trim_to_window(&mut msgs, 2);
-
-    // system + turn 2/3
-    assert_eq!(msgs.len(), 3);
-    assert!(matches!(msgs[0].role, MessageRole::System));
-    assert_eq!(msgs[1].turn, Some(2));
-    assert_eq!(msgs[2].turn, Some(3));
-}
-
-#[test]
-fn trim_to_window_None消息无条件保留() {
-    let mut msgs = vec![
-        Message::system("sys"),
-        Message::user("t1").with_turn(1),
-        Message::user("t2").with_turn(2),
-        Message::user("最新输入"), // None：本轮新注入的 user 输入
-    ];
-    trim_to_window(&mut msgs, 1);
-
-    // 保留 system + 最新 None + 最近 1 个 turn（turn 2）
-    assert_eq!(msgs.len(), 3);
-    assert!(matches!(msgs[0].role, MessageRole::System));
-    assert_eq!(msgs[1].turn, Some(2));
-    assert_eq!(msgs[2].turn, None);
-}
-
-#[test]
-fn trim_to_window_max_turns为零不裁剪() {
-    let mut msgs = vec![
-        Message::user("t1").with_turn(1),
-        Message::user("t2").with_turn(2),
-    ];
-    trim_to_window(&mut msgs, 0);
-    assert_eq!(msgs.len(), 2, "max_turns=0 表示不裁剪");
-}
-
-#[test]
-fn trim_to_window_空历史不panic() {
-    let mut msgs: Vec<Message> = Vec::new();
-    trim_to_window(&mut msgs, 10);
-    assert!(msgs.is_empty());
-}
-
-#[test]
-fn trim_to_window_无system消息时不额外保留() {
-    let mut msgs = vec![
-        Message::user("t1").with_turn(1),
-        Message::user("t2").with_turn(2),
-        Message::user("t3").with_turn(3),
-    ];
-    trim_to_window(&mut msgs, 1);
-    assert_eq!(msgs.len(), 1);
-    assert_eq!(msgs[0].turn, Some(3));
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -437,77 +336,98 @@ fn output_truncator_落盘失败降级为纯占位符() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// trim_to_window（ADR-006：复合坐标 (batch, turn) distinct）
+// compactor：token 预估 + 压缩触发判定
 // ════════════════════════════════════════════════════════════════
 
 #[test]
-fn trim_to_window_跨batch复合坐标() {
-    // batch1 turn0..5 + batch2 turn0..3，max_turns=4
-    let mut msgs = Vec::new();
-    for t in 0..6 {
-        msgs.push(Message::user(format!("b1t{t}")).with_coord(1, t));
-    }
-    for t in 0..4 {
-        msgs.push(Message::user(format!("b2t{t}")).with_coord(2, t));
-    }
-    trim_to_window(&mut msgs, 4);
-
-    // 保留最近 4 个 distinct (batch, turn) 坐标 = batch2 全部（turn0..3）
-    let coords: Vec<(Option<i32>, Option<i32>)> =
-        msgs.iter().map(|m| (m.batch, m.turn)).collect();
-    assert_eq!(msgs.len(), 4);
-    assert_eq!(
-        coords,
-        vec![
-            (Some(2), Some(0)),
-            (Some(2), Some(1)),
-            (Some(2), Some(2)),
-            (Some(2), Some(3)),
-        ],
-        "跨 batch 后窗口应保留最后 4 个复合坐标"
-    );
+fn estimate_tokens_纯ascii() {
+    // "hello world" = 11 ASCII chars → ceil(11/4) = 3
+    assert_eq!(compactor::estimate_tokens("hello world"), 3);
 }
 
 #[test]
-fn trim_to_window_跨batch同turn值不混淆() {
-    // batch1 turn0..1 + batch2 turn0..5，max_turns=4：
-    // 若按单 turn 去重，batch1 的 turn0/1 会与 batch2 的同名 turn 混入窗口；
-    // 复合坐标应只保留 batch2 的最后 4 个坐标（turn2..5）
-    let mut msgs = Vec::new();
-    for t in 0..2 {
-        msgs.push(Message::user(format!("b1t{t}")).with_coord(1, t));
-    }
-    for t in 0..6 {
-        msgs.push(Message::user(format!("b2t{t}")).with_coord(2, t));
-    }
-    trim_to_window(&mut msgs, 4);
-
-    let coords: Vec<(Option<i32>, Option<i32>)> =
-        msgs.iter().map(|m| (m.batch, m.turn)).collect();
-    assert_eq!(
-        coords,
-        vec![
-            (Some(2), Some(2)),
-            (Some(2), Some(3)),
-            (Some(2), Some(4)),
-            (Some(2), Some(5)),
-        ],
-        "batch 间 turn 值重复时不得混入旧 batch 消息"
-    );
+fn estimate_tokens_纯中文() {
+    // "你好世界" = 4 CJK chars → ceil(4*7/10) = ceil(2.8) = 3
+    assert_eq!(compactor::estimate_tokens("你好世界"), 3);
 }
 
 #[test]
-fn trim_to_window_旧数据batchNone按turn计数() {
-    // 旧数据 batch = None：按 (None, turn) distinct，行为与旧版本一致
-    let mut msgs = vec![
-        Message::user("t1").with_turn(1),
-        Message::user("t2").with_turn(2),
-        Message::user("t3").with_turn(3),
-        Message::user("t4").with_turn(4),
-    ];
-    trim_to_window(&mut msgs, 2);
+fn estimate_tokens_混合() {
+    // "hello 你好" = 6 ASCII + 2 CJK
+    // ASCII: ceil(6/4) = 2; CJK: ceil(2*7/10) = ceil(1.4) = 2 → total 4
+    assert_eq!(compactor::estimate_tokens("hello 你好"), 4);
+}
 
-    assert_eq!(msgs.len(), 2);
-    assert_eq!(msgs[0].turn, Some(3));
-    assert_eq!(msgs[1].turn, Some(4));
+#[test]
+fn estimate_tokens_空字符串() {
+    assert_eq!(compactor::estimate_tokens(""), 0);
+}
+
+#[test]
+fn estimate_history_tokens_含消息开销() {
+    let history = ConversationHistory {
+        messages: vec![Message::user("hi")], // "hi" = 2 ASCII → 1 token + 4 overhead
+    };
+    assert_eq!(compactor::estimate_history_tokens(&history), 5);
+}
+
+#[test]
+fn needs_compaction_低于阈值不触发() {
+    let history = ConversationHistory {
+        messages: vec![Message::user("short")],
+    };
+    assert!(!compactor::needs_compaction(&history, 400_000));
+}
+
+#[test]
+fn needs_compaction_超阈值触发() {
+    // 构造一条超长消息
+    let long_text = "a".repeat(2_000_000); // ~500K tokens
+    let history = ConversationHistory {
+        messages: vec![Message::user(long_text)],
+    };
+    assert!(compactor::needs_compaction(&history, 400_000));
+}
+
+#[test]
+fn compactor_extract_last_user_正常提取() {
+    let history = ConversationHistory {
+        messages: vec![
+            Message::system("sys"),
+            Message::user("第一条"),
+            Message::assistant_text("回答"),
+            Message::user("第二条"),
+        ],
+    };
+    let last = compactor::extract_last_user_message(&history).unwrap();
+    match &last.content[0] {
+        ContentBlock::Text { text } => assert_eq!(text, "第二条"),
+        _ => panic!("期望 Text block"),
+    }
+}
+
+#[test]
+fn compactor_serialize_跳过首条system() {
+    let history = ConversationHistory {
+        messages: vec![
+            Message::system("系统提示"),
+            Message::user("你好"),
+            Message::assistant_text("你好！"),
+        ],
+    };
+    let serialized = compactor::serialize_history_for_summary(&history);
+    assert!(!serialized.contains("系统提示"), "应跳过首条 system");
+    assert!(serialized.contains("[user] 你好"));
+    assert!(serialized.contains("[assistant] 你好！"));
+}
+
+#[test]
+fn compactor_truncate_text_多字节安全截断() {
+    // 中文每字符 3 字节，截断点 7 在字符中间，应回退到 char boundary
+    let long = "你好世界测试".repeat(10); // 60 chars = 180 bytes
+    let result = compactor::truncate_text(&long, 7, "[", "]");
+    assert!(result.starts_with("["));
+    assert!(result.ends_with("...]"));
+    // 截断点 7 回退到 6（两个中文字 = 6 bytes）
+    assert!(result.contains("你好"));
 }

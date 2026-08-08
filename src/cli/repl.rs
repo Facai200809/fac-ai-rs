@@ -261,6 +261,19 @@ fn handle_outcome(
             }
             Ok(())
         }
+        LoopOutcome::Failed {
+            reason,
+            turns,
+            cost_usd,
+            partial,
+        } => {
+            println!("（失败：{reason}）");
+            println!("  已执行 {turns} 轮，消耗 ${cost_usd:.4}");
+            if let Some(p) = partial {
+                println!("  部分结果：{p}");
+            }
+            Ok(())
+        }
         LoopOutcome::Suspended {
             text,
             suspended_calls,

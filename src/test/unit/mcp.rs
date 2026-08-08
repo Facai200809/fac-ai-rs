@@ -2,6 +2,7 @@
 //!
 //! McpTool call 和 DB CRUD 需活体资源，标记 #[ignore] 或放入 test/tmp/。
 
+use crate::agent::external::mcp::tool::mcp_tool_name;
 use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
 
 // ── McpAuthType 序列化与转换 ──────────────────────────────────
@@ -51,6 +52,31 @@ fn mcp_server_status_from_db_str_未知值默认unknown() {
 #[test]
 fn mcp_server_status_default_is_unknown() {
     assert_eq!(McpServerStatus::default(), McpServerStatus::Unknown);
+}
+
+// ── McpTool 命名空间前缀 ───────────────────────────────────
+
+#[test]
+fn mcp_tool_name_带命名空间前缀() {
+    let name = mcp_tool_name("zhi-pu-web-search", "webSearchPro");
+    assert_eq!(name, "mcp__zhi-pu-web-search__webSearchPro");
+}
+
+#[test]
+fn mcp_tool_name_不同server不同前缀() {
+    let a = mcp_tool_name("server-a", "search");
+    let b = mcp_tool_name("server-b", "search");
+    assert_ne!(a, b, "不同 server 的同名工具应有不同注册名");
+    assert!(a.starts_with("mcp__server-a__"));
+    assert!(b.starts_with("mcp__server-b__"));
+}
+
+#[test]
+fn mcp_tool_name_不与内置工具重名() {
+    // MCP 工具即使远端名叫 finish，注册名也有前缀保护
+    let name = mcp_tool_name("my-server", "finish");
+    assert_ne!(name, "finish", "MCP 工具不应与内置 finish 重名");
+    assert!(name.starts_with("mcp__"));
 }
 
 // ── McpServerMeta 构造 ────────────────────────────────────────

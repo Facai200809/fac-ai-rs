@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use crate::agent::context::{builder::ContextBuilder, memory_injector::{MemoryInjection, MemoryInjector}, truncator::OutputTruncator, ContextConfig};
+use crate::agent::context::{builder::ContextBuilder, compactor, memory_injector::{MemoryInjection, MemoryInjector}, truncator::OutputTruncator, ContextConfig};
 use crate::agent::external::mcp::McpRuntimeConfig;
 use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
@@ -24,6 +24,7 @@ use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{Message, ToolCall, ToolResult};
+use crate::shared::schema::stream::AgentStreamEvent;
 
 // ════════════════════════════════════════════════════════════════
 // LoopOutcome（循环结果）
@@ -44,6 +45,21 @@ pub enum LoopOutcome {
         /// 已消耗成本（美元）
         cost_usd: f64,
         /// 预算耗尽时的部分文本（如有）
+        partial: Option<String>,
+    },
+    /// 失败——LLM 调用不可恢复错误（兜底闭环）
+    ///
+    /// 触发条件：`provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断）。
+    /// 兜底保证：推送 `StreamError` 事件 + checkpoint 标记 `status = failed`，
+    /// loop 永远以 Completed / Failed / Suspended / BudgetExhausted 之一收口。
+    Failed {
+        /// 失败原因（人类可读，含原始错误摘要）
+        reason: String,
+        /// 失败前已执行轮次
+        turns: usize,
+        /// 失败前已消耗成本（美元）
+        cost_usd: f64,
+        /// 失败前的部分文本（如有）
         partial: Option<String>,
     },
     /// 挂起——等待外部决策（HITL，演进重构步骤 4）
@@ -85,13 +101,15 @@ pub struct LoopEngine {
     /// 持久化模式用 `RedisStreamSink`，纯内存模式用 `NoopSink`。
     event_sink: Arc<dyn StreamEventSink>,
 
-    // ── 上下文管理三组件（plan 03 步骤 6 新增，ADR-002 决策 1/2）──
-    /// 上下文组装器（base_prompt + 窗口裁剪）
+    // ── 上下文管理（plan 03 + compactor 重构 2026-08-08）──
+    /// 上下文组装器（system prompt 组装，无窗口裁剪）
     context_builder: ContextBuilder,
     /// 记忆格式化器（无 DB 纯函数，查询下沉 store）
     memory_injector: MemoryInjector,
     /// 工具输出截断器（阈值 + 落盘）
     output_truncator: OutputTruncator,
+    /// 上下文压缩 token 阈值（超过时触发 LLM 摘要压缩）
+    compaction_threshold: usize,
     /// skill 管理器（None = 未启用技能；plan 08，经 ContextConfig.skills 注入）
     skills: Option<Arc<crate::agent::external::skill::SkillManager>>,
 
@@ -130,11 +148,11 @@ impl LoopEngine {
             event_sink,
             context_builder: ContextBuilder::new(
                 ctx_cfg.base_prompt,
-                ctx_cfg.max_context_window,
                 skill_catalog,
             ),
             memory_injector: MemoryInjector::new(ctx_cfg.max_warm_records),
             output_truncator: OutputTruncator::new(ctx_cfg.tool_output_max_bytes),
+            compaction_threshold: ctx_cfg.compaction_threshold,
             skills: ctx_cfg.skills,
             mcp_cfg: None,
             mcp_assembled: AtomicBool::new(false),
@@ -211,7 +229,8 @@ impl LoopEngine {
         // ── INIT ──
         // 持久化模式：从最新 checkpoint 恢复执行现场（Budget / 状态 / 消息窗口）
         if let Some(ref store) = self.store {
-            let restore = store.load_checkpoint(session.config.max_context_window).await?;
+            // 窗口裁剪已废弃（改为 LLM 摘要压缩），此处加载全部消息供压缩预估
+            let restore = store.load_checkpoint(10_000).await?;
             session.restore_from_snapshot(restore);
         }
 
@@ -286,6 +305,13 @@ impl LoopEngine {
                         session.budget.total_turns as i32,
                         *cost_usd,
                     ),
+                    LoopOutcome::Failed { turns, cost_usd, .. } => (
+                        "failed",
+                        session.budget.batch as i32,
+                        *turns as i32,
+                        session.budget.total_turns as i32,
+                        *cost_usd,
+                    ),
                     LoopOutcome::Suspended { .. } => unreachable!("已在上方跳过"),
                 };
                 store
@@ -326,7 +352,7 @@ impl LoopEngine {
 
         // 1. 状态校验：目标 conversation 必须处于 waiting
         let restore = store
-            .load_checkpoint(session.config.max_context_window)
+            .load_checkpoint(10_000) // 同 run()：加载全部消息（窗口裁剪已废弃）
             .await?;
         if restore.status != "waiting" {
             anyhow::bail!(
@@ -340,6 +366,51 @@ impl LoopEngine {
 
         // 3. 重跑 run 主流程（内部再次 checkpoint 恢复 + 消费决策 + replay），不追加用户消息
         self.run(session, "").await
+    }
+
+    /// 上下文压缩检查——预估 token，超阈值时调 LLM 摘要压缩整个历史
+    ///
+    /// 每轮 turn 结束后调用。压缩后 `session.history` 被替换为
+    /// `[system(base_prompt), user(最新输入)]`，摘要存入 `session.compaction_summary`
+    /// 由 ContextBuilder 每轮注入 system prompt（防止 ContextBuilder 覆盖 system 消息时丢失摘要）。
+    ///
+    /// 压缩失败时仅 warn 日志，不中断 loop（宁可用未压缩的历史继续，也不能崩溃）。
+    async fn maybe_compact(&self, session: &mut Session) -> anyhow::Result<()> {
+        if !compactor::needs_compaction(&session.history, self.compaction_threshold) {
+            return Ok(());
+        }
+
+        let est_tokens = compactor::estimate_history_tokens(&session.history);
+        tracing::info!(
+            est_tokens,
+            threshold = self.compaction_threshold,
+            "上下文 token 超阈值，触发 LLM 摘要压缩"
+        );
+
+        // base_prompt 取 ContextBuilder 的原始模板（而非 session 中已被组装过的 system 消息），
+        // 避免把工具清单 / 记忆段等动态内容固化进压缩后的 system 消息
+        let base_prompt = &self.context_builder.base_prompt_str();
+
+        match compactor::compact_history(&session.history, self.provider.as_ref(), base_prompt).await {
+            Ok((new_history, summary_text)) => {
+                let new_tokens = compactor::estimate_history_tokens(&new_history);
+                tracing::info!(
+                    old_tokens = est_tokens,
+                    new_tokens,
+                    summary_len = summary_text.len(),
+                    "上下文压缩完成"
+                );
+                session.history = new_history;
+                session.compaction_summary = Some(summary_text);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "上下文压缩失败，继续使用未压缩历史"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// StepEnd 持久化（演进重构步骤 3）——唯一写入口 `checkpoint()` 的薄封装
@@ -535,10 +606,50 @@ impl LoopEngine {
             // 既有 hook 相位（仍可继续修改 req 视图，向后兼容）
             let _ = self.hooks.run_before_inference(&hook_ctx, &mut req).await;
 
-            let mut response = self
+            let mut response = match self
                 .provider
                 .chat_stream(&req.history, &req.tools, self.event_sink.as_ref())
-                .await?;
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    // ── LLM 调用失败兜底（闭环保证）──
+                    // 不再向上传播 Err —— loop 必须以 Failed 收口，
+                    // 推送 StreamError 事件 + checkpoint 标记 failed。
+                    let reason = format!("{e:#}");
+                    tracing::error!(
+                        error = %reason,
+                        turn,
+                        "LLM 调用失败，启动兜底闭环（Failed）"
+                    );
+
+                    // 1. 推送 StreamError 事件（前端可感知并展示错误）
+                    let _ = self
+                        .event_sink
+                        .emit(AgentStreamEvent::StreamError {
+                            error: reason.clone(),
+                        })
+                        .await;
+
+                    // 2. 已落盘的 delta_messages 先 checkpoint（保证审计完整性）
+                    self.persist_step(
+                        session,
+                        std::mem::take(&mut seed_messages),
+                        Vec::new(),
+                        "failed",
+                        None,
+                    )
+                    .await?;
+
+                    // 3. 返回 Failed（run() 末尾会再做一次 failed checkpoint）
+                    return Ok(LoopOutcome::Failed {
+                        reason,
+                        turns: session.budget.turns,
+                        cost_usd: session.budget.cost_usd,
+                        partial: None,
+                    });
+                }
+            };
 
             self.hooks
                 .run_after_inference(&hook_ctx, &mut response)
@@ -687,6 +798,10 @@ impl LoopEngine {
                     }
                 }
             }
+
+            // ── 上下文压缩检查（每 turn 结束后）──
+            // 预估 session.history token 数，超阈值时调 LLM 摘要压缩
+            self.maybe_compact(session).await?;
 
             // ── StepEnd checkpoint（唯一写入口）──
             self.persist_step(session, delta_messages, delta_execs, "running", None).await?;

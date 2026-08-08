@@ -169,9 +169,11 @@ impl GenaiProvider {
         //    每组 start/delta/end 共享一个 message_id。
         let mut text_message_id: Option<String> = None; // TextStart 时分配
         let mut reason_message_id: Option<String> = None; // ReasonStart 时分配
-        // tool_call_id → started 标记（一个流中可能有多个工具调用）
-        let mut started_tool_ids: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        // tool_call_id → 已发送的参数字节数（兼作 started 标记；一个流中可能有多个工具调用）
+        // genai 的 capture_tool_call 在流式过程中累积 fn_arguments，每个 ToolCallChunk
+        // 携带的是到目前为止的完整参数字符串，而非仅增量——因此需自行提取增量。
+        let mut tool_args_sent: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
 
         // 6. 消费流
         let mut stream_end_data: Option<genai::chat::StreamEnd> = None;
@@ -243,8 +245,8 @@ impl GenaiProvider {
                     let id = tc.call_id.clone();
 
                     // 首次见到此 tool_call_id → ToolStart
-                    if !started_tool_ids.contains(&id) {
-                        started_tool_ids.insert(id.clone());
+                    if !tool_args_sent.contains_key(&id) {
+                        tool_args_sent.insert(id.clone(), 0);
                         emit_or_warn(
                             sink,
                             AgentStreamEvent::ToolStart {
@@ -254,15 +256,22 @@ impl GenaiProvider {
                         )
                         .await;
                     }
-                    // 参数增量
-                    emit_or_warn(
-                        sink,
-                        AgentStreamEvent::ToolDelta {
-                            message_id: id.clone(),
-                            delta: tc.fn_arguments.to_string(),
-                        },
-                    )
-                    .await;
+                    // 参数增量——genai 返回累积值，提取本次新增部分
+                    // 注意：用 as_str() 而非 to_string()，避免 Value::String 的 JSON 二次转义
+                    let full_args = tc.fn_arguments.as_str().unwrap_or("");
+                    let prev_len = tool_args_sent.get(&id).copied().unwrap_or(0);
+                    if full_args.len() > prev_len {
+                        let delta = full_args[prev_len..].to_string();
+                        tool_args_sent.insert(id.clone(), full_args.len());
+                        emit_or_warn(
+                            sink,
+                            AgentStreamEvent::ToolDelta {
+                                message_id: id.clone(),
+                                delta,
+                            },
+                        )
+                        .await;
+                    }
                 }
 
                 ChatStreamEvent::End(end) => {
@@ -324,7 +333,7 @@ impl GenaiProvider {
             )
             .await;
         }
-        for id in &started_tool_ids {
+        for id in tool_args_sent.keys() {
             emit_or_warn(
                 sink,
                 AgentStreamEvent::ToolEnd {

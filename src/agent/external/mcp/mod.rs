@@ -193,10 +193,10 @@ async fn assemble_server(
     // 共享连接（Arc：同 server 多工具复用）
     let connection = Arc::new(connection);
 
-    // 逐工具注册
+    // 逐工具注册（命名空间前缀 mcp__{server}__{tool}，plan 01 §2.3）
     let count = remote_tools.len();
     for remote in remote_tools {
-        let tool = McpTool::new(&remote, Arc::clone(&connection), timeout);
+        let tool = McpTool::new(&meta.name, &remote, Arc::clone(&connection), timeout);
         registry.register(Arc::new(tool));
     }
 

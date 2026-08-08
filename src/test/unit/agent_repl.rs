@@ -58,7 +58,7 @@ fn test_config() -> AppConfig {
             max_turns: 10,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
-            max_context_window: 20,
+            compaction_threshold: 400_000,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
             search_api_key: None,

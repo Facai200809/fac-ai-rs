@@ -71,8 +71,8 @@ pub struct SessionConfig {
     /// 单次工具执行超时（秒）
     pub tool_timeout_secs: u64,
 
-    /// 滑动窗口大小（热区保留的最大轮次坐标数（distinct (batch, turn)）），默认 20
-    pub max_context_window: usize,
+    /// 上下文压缩 token 阈值（超过时触发 LLM 摘要压缩），默认 400000
+    pub compaction_threshold: usize,
 }
 
 impl Default for SessionConfig {
@@ -83,7 +83,7 @@ impl Default for SessionConfig {
             max_turns: 0, // 0 = 无限制（ADR-005 默认无限制）
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
-            max_context_window: 20,
+            compaction_threshold: 400_000,
         }
     }
 }
@@ -199,6 +199,13 @@ pub struct Session {
 
     /// 恢复来源的 run 快照（None = 新会话，演进重构步骤 3）
     pub restored: Option<CheckpointRestore>,
+
+    /// 上下文压缩摘要（Some = 已压缩过，由 ContextBuilder 注入 system prompt）
+    ///
+    /// `maybe_compact` 压缩成功后设置；`restore_from_snapshot` 清除（DB 恢复的是完整历史）。
+    /// 不能直接写进 session.history 的 system 消息——ContextBuilder 每轮覆盖 system 消息，
+    /// 会导致摘要在下一 turn 丢失。
+    pub compaction_summary: Option<String>,
 }
 
 impl Session {
@@ -228,6 +235,7 @@ impl Session {
             run_status: RunStatus::Running,
             suspended_calls: Vec::new(),
             restored: None,
+            compaction_summary: None,
         }
     }
 
@@ -252,6 +260,7 @@ impl Session {
             run_status: RunStatus::Running,
             suspended_calls: Vec::new(),
             restored: None,
+            compaction_summary: None,
         }
     }
 
@@ -335,6 +344,9 @@ impl Session {
         }
         history.extend(restore.messages);
         self.history = history;
+
+        // DB 恢复的是完整历史，清除压缩摘要（下一轮按完整历史重新评估是否需要压缩）
+        self.compaction_summary = None;
     }
 
     /// 获取最近一条 user 消息的文本内容（任务锚点来源）

@@ -14,11 +14,24 @@ use crate::agent::external::mcp::client::{McpConnection, RemoteTool};
 use crate::agent::tool::{Tool, ToolContext};
 use crate::shared::schema::chat::ToolResult;
 
+/// MCP 工具命名空间前缀（plan 01 §2.3：`mcp__serverName__toolName`）
+const MCP_PREFIX: &str = "mcp__";
+
+/// 构造带命名空间的注册名：`mcp__{server_name}__{remote_name}`
+///
+/// 避免 MCP 工具与内置工具重名（如两个 `search`），
+/// 同时让 LLM 和用户一眼区分工具来源。
+pub fn mcp_tool_name(server_name: &str, remote_name: &str) -> String {
+    format!("{MCP_PREFIX}{server_name}__{remote_name}")
+}
+
 /// 远端工具适配器（一工具一实例，共享同一连接）
 pub struct McpTool {
-    /// 远端工具名
-    name: String,
-    /// 远端工具描述
+    /// 注册名（带前缀：`mcp__{server}__{remote}`）——供 ToolRegistry 查找 + LLM 识别
+    registry_name: String,
+    /// 远端工具名（tools/list 原始名）——转发 tools/call 时使用
+    remote_name: String,
+    /// 远端工具描述（前置 server 来源信息）
     description: String,
     /// 参数 JSON Schema（tools/list 直通）
     schema: serde_json::Value,
@@ -29,13 +42,27 @@ pub struct McpTool {
 }
 
 impl McpTool {
-    /// 由 tools/list 项 + 共享连接 + 超时构造
+    /// 由 tools/list 项 + 共享连接 + server 名 + 超时构造
     ///
+    /// `server_name`：MCP server 名（来自 agent_mcp_servers.name），用于命名空间前缀
     /// `timeout` 取自 `config.agent.tool_timeout_secs`，由装配层（步骤 5）注入。
-    pub fn new(remote: &RemoteTool, connection: Arc<McpConnection>, timeout: Duration) -> Self {
+    pub fn new(
+        server_name: &str,
+        remote: &RemoteTool,
+        connection: Arc<McpConnection>,
+        timeout: Duration,
+    ) -> Self {
         Self {
-            name: remote.name.clone(),
-            description: remote.description.clone(),
+            registry_name: mcp_tool_name(server_name, &remote.name),
+            remote_name: remote.name.clone(),
+            description: format!(
+                "[MCP: {server_name}] {}",
+                if remote.description.is_empty() {
+                    &remote.name
+                } else {
+                    &remote.description
+                }
+            ),
             schema: remote.schema.clone(),
             connection,
             timeout,
@@ -46,7 +73,7 @@ impl McpTool {
 #[async_trait::async_trait]
 impl Tool for McpTool {
     fn name(&self) -> &str {
-        &self.name
+        &self.registry_name
     }
 
     fn description(&self) -> &str {
@@ -60,10 +87,10 @@ impl Tool for McpTool {
     // read_only 不覆盖：默认 false（MCP 无只读声明，保守串行，对齐设计文档 §4.3）
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        // 转发 tools/call（受 timeout 约束，超时由 client 层处理）
+        // 转发 tools/call——用远端原始名（远端 server 不认识前缀）
         match self
             .connection
-            .call_tool(&self.name, args, self.timeout)
+            .call_tool(&self.remote_name, args, self.timeout)
             .await
         {
             // 成功

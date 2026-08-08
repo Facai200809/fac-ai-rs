@@ -121,7 +121,7 @@ impl AgentSession {
 
         let mut ctx_cfg = ctx_config(cfg);
         ctx_cfg.skills = skills;
-        let engine = LoopEngine::new(
+        let mut engine = LoopEngine::new(
             provider,
             registry,
             hooks,
@@ -129,6 +129,10 @@ impl AgentSession {
             sink,
             ctx_cfg,
         );
+        // MCP 装配（对齐 build_persistent_engine；纯内存模式不装配——无 DB 连接）
+        if cfg.agent.mcp_enable {
+            engine.enable_mcp(cfg);
+        }
         Ok(Self {
             engine,
             session,
@@ -223,7 +227,7 @@ fn session_config(cfg: &AppConfig) -> SessionConfig {
         max_turns: cfg.agent.max_turns,
         max_cost_usd: cfg.agent.max_cost_usd,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
-        max_context_window: cfg.agent.max_context_window,
+        compaction_threshold: cfg.agent.compaction_threshold,
     }
 }
 
@@ -231,7 +235,7 @@ fn session_config(cfg: &AppConfig) -> SessionConfig {
 fn ctx_config(cfg: &AppConfig) -> ContextConfig {
     ContextConfig {
         base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
-        max_context_window: cfg.agent.max_context_window,
+        compaction_threshold: cfg.agent.compaction_threshold,
         max_warm_records: cfg.agent.max_warm_records,
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
         skills: None, // 调用处经 build_skills 覆盖（plan 08）

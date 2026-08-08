@@ -43,7 +43,7 @@ fn valid_config() -> AppConfig {
             max_turns: 50,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
-            max_context_window: 20,
+            compaction_threshold: 400_000,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
             search_api_key: None,
@@ -339,7 +339,7 @@ deno-path = "deno"
 max-turns = 50
 max-cost-usd = 5.0
 tool-timeout-secs = 30
-max-context-window = 20
+compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 
@@ -368,7 +368,7 @@ password = ""
 db = 0
 "#;
     let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
-    assert_eq!(cfg.agent.max_context_window, 20);
+    assert_eq!(cfg.agent.compaction_threshold, 400_000);
     assert_eq!(cfg.agent.max_warm_records, 10);
     assert_eq!(cfg.agent.tool_output_max_bytes, 51200);
     assert!(cfg.collect_errors().is_empty());
@@ -377,10 +377,10 @@ db = 0
 #[test]
 fn 三个新字段为零时收集错误() {
     let mut cfg = valid_config();
-    cfg.agent.max_context_window = 0;
+    cfg.agent.compaction_threshold = 0;
     assert_eq!(
         cfg.collect_errors(),
-        vec!["agent.max-context-window 必须大于 0"]
+        vec!["agent.compaction-threshold 必须大于 0"]
     );
 
     let mut cfg = valid_config();
@@ -426,7 +426,7 @@ deno-path = "deno"
 max-turns = 50
 max-cost-usd = 5.0
 tool-timeout-secs = 30
-max-context-window = 20
+compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 
@@ -494,7 +494,7 @@ deno-path = "deno"
 max-turns = 50
 max-cost-usd = 5.0
 tool-timeout-secs = 30
-max-context-window = 20
+compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 

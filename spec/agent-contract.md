@@ -33,6 +33,7 @@ CAP: 预算/状态同步                          │
   ├─ 预算耗尽 ──▶ BudgetExhausted         │
   ├─ 挂起工具 ──▶ Suspended（waiting）     │
   ├─ 终止工具 ──▶ Completed               │
+  ├─ LLM失败 ───▶ Failed（兜底闭环）       │
   │                                       │
   └─ ToolUse                              │
        ▼                                  │
@@ -48,7 +49,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 ### 循环结果（LoopOutcome）
 
-循环结束 **MUST** 返回以下四种结果之一：
+循环结束 **MUST** 返回以下五种结果之一：
 
 | 结果 | 触发条件 | DB status 值 |
 |------|----------|-------------|
@@ -58,6 +59,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 | `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限 | `"budget_exhausted"` |
 | `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
 | `Completed { text }` | 空响应防御：`ToolUse` 但无工具调用，或文本与工具调用均为空 | `"completed"` |
+| `Failed { reason, turns, cost_usd, partial }` | `provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断） | `"failed"` |
 
 > `ask_user` 从终止工具改为挂起工具后，不再触发 `Completed`（见 §3 挂起信号）。
 >
@@ -68,15 +70,30 @@ StepEnd checkpoint()（唯一写入口，单事务：
 ### 最终状态落盘
 
 - 持久化模式下，`run()` 返回前 **MUST** 将最终状态经 `checkpoint()` 写入 run 快照，并同步 `chat_conversations.status`。
-- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`。
+- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`，`Failed` → `"failed"`。
 
-### 消息坐标与窗口裁剪（ADR-006）
+### LLM 调用失败兜底（闭环保证）
+
+- `provider.chat_stream()` 返回 `Err` 时 **MUST NOT** 向上传播原始错误导致 loop 裸退。
+- **MUST** 按以下顺序执行兜底闭环：
+  1. 记录 `error!` 日志（含原始错误摘要）
+  2. 经 `event_sink` 推送 `StreamError` 事件（前端可感知并展示错误）
+  3. 将已积累的 `seed_messages` 经 `checkpoint()` 落盘（审计完整性）
+  4. 返回 `LoopOutcome::Failed { reason, turns, cost_usd, partial }`
+- `run()` 末尾的最终状态 checkpoint 将 `Failed` 映射为 `status = "failed"`。
+- loop **MUST** 永远以 `Completed` / `Failed` / `Suspended` / `BudgetExhausted` 之一收口。
+
+### 消息坐标与上下文压缩
 
 - `Message.turn` 为 **batch 内相对轮次**；`Message.batch` 为所属批次（从 1 起；`None` = 未关联批次，如 system 消息 / 旧数据）。
 - LoopEngine 生成消息 **MUST** 用 `with_coord(batch, turn)` 一次设置坐标（`with_turn` 仅测试 / 网关路径可用）。
-- 滑动窗口裁剪（`trim_to_window` / `load_recent_messages`）**MUST** 以 `(batch, turn)` 复合坐标去重：turn 归零后不同 batch 的 turn 会重复，单按 turn 裁剪会导致跨 batch 上下文错乱。
 - `load_recent_messages` 排序 **MUST** 按 `(batch DESC, turn DESC, created_at ASC)`（batch 优先）。
-- 消息窗口内的旧数据 `batch = NULL` 按 `(None, turn)` 参与去重，等价旧行为。
+- 上下文压缩（`compactor`，2026-08-08 决策替代滑动窗口裁剪）：
+  - 每轮 turn 结束后预估整个 `session.history` 的 token 数（纯本地预估，中英文分开，宁大勿小，不作计费依据）。
+  - 预估超过 `compaction_threshold`（默认 400K）时 **MUST** 触发 LLM 摘要压缩。
+  - 压缩方式：调 LLM 把整个历史浓缩为摘要文本，然后带上最新的一条 user 消息。压缩后 history 变为 `[system(base_prompt), user(最新输入)]`，摘要存入 `Session.compaction_summary` 由 ContextBuilder 每轮注入 system prompt（`## 之前对话的摘要` 段）。
+  - 压缩失败时仅 warn 日志，不中断 loop（宁可用未压缩历史继续，也不能崩溃）。
+  - **不再使用滑动窗口裁剪**（`trim_to_window` / `prune_orphaned_tool_results` 已废弃）：窗口裁剪按 turn 坐标截断消息会导致 tool_call / tool_result 配对断裂，触发 LLM API 400 错误。
 
 ### 恢复语义（checkpoint 对称读）
 
@@ -440,7 +457,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | 约束 | 保证 |
 |------|------|
 | 文件读写 | **MUST** 限制在 `ctx.workspace` 目录内，路径穿越（`../`）**MUST** 被阻止 |
-| 网络访问 | Deno 默认无网络权限（`--no-allow-net`） |
+| 网络访问 | 允许任意网络访问（`--allow-net`），支持 `fetch` 爬虫场景；但 **MUST NOT** 开启端口监听（`Deno.listen`/`Deno.serve`） |
 | 环境变量 | **MUST NOT** 访问宿主环境变量 |
 | 进程退出 | **MUST NOT** 调用 `Deno.exit()` |
 | 动态执行 | **MUST NOT** 使用 `eval` / `new Function` / 动态 `import()` |
@@ -558,6 +575,9 @@ MCP（Model Context Protocol）扩展允许 agent 首 turn 动态装配远端 MC
 #### McpTool 行为
 
 - 实现 `Tool` trait，`read_only()` 默认 `false`（保守串行调度，对齐设计文档 §4.3）。
+- 注册名 **MUST** 使用命名空间前缀：`mcp__{server_name}__{remote_tool_name}`（plan 01 §2.3），避免与内置工具重名，同时让 LLM 和用户区分工具来源。
+- `name()` 返回带前缀的注册名；`call()` 转发时 **MUST** 使用远端原始名（远端 server 不认识前缀）。
+- `description()` **MUST** 前置 `[MCP: {server_name}]` 来源标记。
 - `call()` 转发到远端 `tools/call`，受 `tool_timeout_secs` 约束。
 - 远端返回 `is_error = true` 时 **MUST** 返回 `ToolResult::error`（工具级错误，loop 继续让模型自我修正）。
 - 网络/超时错误 **MUST** 返回 `ToolResult::error`（含可读原因，不 panic / 不中断 loop）。
@@ -673,6 +693,9 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `mcp-enable` | bool | MCP 扩展总闸（false = 首 turn 不装配，行为与无 MCP 一致） |
 | `mcp-max-servers` | usize | 单会话装配上限（默认 10；0 = 不限制） |
 | `mcp-secret-key` | Option&lt;String&gt; | AES-256-GCM 主密钥（hex 编码 32 字节；未配置则加密型 server 无法解密） |
+| `compaction-threshold` | usize | 上下文压缩 token 阈值（超过时触发 LLM 摘要压缩，默认 400000） |
+| `max-warm-records` | usize | 温记忆最大注入条数（默认 10） |
+| `tool-output-max-bytes` | usize | 单次工具输出最大字节数（超出截断 + 落盘，默认 51200） |
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|

@@ -89,9 +89,9 @@ pub struct AgentConfig {
     #[serde(rename = "mcp-secret-key", default, skip_serializing_if = "Option::is_none")]
     pub mcp_secret_key: Option<String>,
 
-    /// 上下文滑动窗口大小（热区保留的最大 turn 数），默认 20
-    #[serde(rename = "max-context-window")]
-    pub max_context_window: usize,
+    /// 上下文压缩 token 阈值（超过时触发 LLM 摘要压缩），默认 400000
+    #[serde(rename = "compaction-threshold", default = "default_compaction_threshold")]
+    pub compaction_threshold: usize,
 
     /// 温记忆最大注入条数，默认 10
     #[serde(rename = "max-warm-records")]
@@ -118,6 +118,11 @@ fn default_skill_max_catalog() -> usize {
 /// MCP server 装配上限的默认值（10）
 fn default_mcp_max_servers() -> usize {
     10
+}
+
+/// 上下文压缩 token 阈值的默认值（400000）
+fn default_compaction_threshold() -> usize {
+    400_000
 }
 
 /// LLM Provider 配置

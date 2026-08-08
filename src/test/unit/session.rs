@@ -24,7 +24,7 @@ fn test_config() -> SessionConfig {
         max_turns: 5,
         max_cost_usd: 1.0,
         tool_timeout_secs: 10,
-        max_context_window: 20,
+        compaction_threshold: 400_000,
     }
 }
 
@@ -125,7 +125,7 @@ fn SessionConfig_default值合理() {
     assert_eq!(cfg.max_turns, 0);
     assert_eq!(cfg.max_cost_usd, 5.0);
     assert_eq!(cfg.tool_timeout_secs, 30);
-    assert_eq!(cfg.max_context_window, 20);
+    assert_eq!(cfg.compaction_threshold, 400_000);
 }
 
 // ════════════════════════════════════════════════════════════════

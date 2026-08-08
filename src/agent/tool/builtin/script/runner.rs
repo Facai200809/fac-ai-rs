@@ -6,9 +6,9 @@
 //! # 安全约束（CLI flags 层）
 //! - `--allow-read=<workspace>` 文件读仅限 workspace
 //! - `--allow-write=<workspace>` 文件写仅限 workspace
-//! - `--allow-net=<allowlist>` 网络仅限白名单域名
+//! - `--allow-net` 允许任意网络访问（fetch / 爬虫场景）
 //! - `--no-prompt` 禁止交互式权限请求
-//! - `--cached-only` 禁止运行时下载依赖
+//! - `--cached-only` 禁止运行时下载依赖（依赖白名单 + 静态校验另作保障）
 //! - `--v8-flags=--max-old-space-size=512` 内存上限 512MB
 //!
 //! 测试覆盖在 `src/test/unit/script_runtime.rs`。
@@ -22,15 +22,12 @@ use tokio::process::Command;
 
 use crate::agent::tool::ToolContext;
 
-/// Deno 网络白名单（硬编码常用域名，后续迁移到配置）
-const NET_ALLOWLIST: &str = "api.example.com,registry.npmjs.org";
-
 /// 脚本输出最大长度（截断阈值，10KB）
 const MAX_OUTPUT_BYTES: usize = 10_240;
 
 /// Deno 脚本执行器
 pub struct DenoRunner {
-    /// Deno 二进制路径
+    /// Deno 二进制路径（new 时已解析为绝对路径或保留原值）
     deno_path: PathBuf,
 }
 
@@ -38,8 +35,12 @@ impl DenoRunner {
     /// 创建执行器
     ///
     /// `deno_path` 为 Deno 可执行文件的路径（从 AppConfig 读取）。
+    /// 若值为裸名（如 `"deno"`），会自动探测常见安装位置。
     pub fn new(deno_path: PathBuf) -> Self {
-        Self { deno_path }
+        let resolved = resolve_deno_path(&deno_path);
+        Self {
+            deno_path: resolved,
+        }
     }
 
     /// 执行脚本
@@ -60,7 +61,9 @@ impl DenoRunner {
         tokio::fs::write(&script_path, code).await?;
 
         // 2. 构造 Deno 命令并执行（带超时）
-        let timeout_secs = Duration::from_secs(30); // TODO: 从 SessionConfig::tool_timeout_secs 取
+        // 爬虫场景可能需要抓取多个页面，给足够宽裕的上限；
+        // AI 也可分批抓取（每次写部分数据到文件，多次调用）
+        let timeout_secs = Duration::from_secs(120); // TODO: 从 SessionConfig::tool_timeout_secs 取
         let result = tokio::time::timeout(
             timeout_secs,
             self.exec_deno(&script_path, workspace),
@@ -84,7 +87,19 @@ impl DenoRunner {
                     )
                 }
             }
-            Ok(Err(e)) => anyhow::bail!("Deno 进程启动失败：{e}"),
+            Ok(Err(e)) => {
+                let msg = e.to_string();
+                if msg.contains("No such file or directory") {
+                    anyhow::bail!(
+                        "Deno 未安装或路径不正确（配置路径：{}）。\
+                         \n请安装 Deno：curl -fsSL https://deno.land/install.sh | sh\
+                         \n或在 config.toml 中设置正确的 deno-path。",
+                        self.deno_path.display()
+                    )
+                } else {
+                    anyhow::bail!("Deno 进程启动失败：{e}")
+                }
+            }
             Err(_) => anyhow::bail!("脚本执行超时（{} 秒）", timeout_secs.as_secs()),
         }
     }
@@ -103,7 +118,7 @@ impl DenoRunner {
                 // ── 权限裁剪（workspace 隔离）──
                 &format!("--allow-read={ws}"),
                 &format!("--allow-write={ws}"),
-                &format!("--allow-net={NET_ALLOWLIST}"),
+                "--allow-net",  // 网络全开——支持爬虫场景（fetch + DOMParser）
                 "--no-prompt",
                 "--cached-only",
                 // ── 资源限制 ──
@@ -135,4 +150,53 @@ fn truncate_output(s: &str) -> String {
         &s[..end],
         s.len()
     )
+}
+
+/// 解析 Deno 二进制路径。
+///
+/// 1. 如果配置路径是绝对路径且文件存在，直接返回
+/// 2. 如果是裸名（如 `"deno"`），依次探测常见安装位置：
+///    - `~/.deno/bin/deno`（deno.land 官方安装脚本默认路径）
+///    - `/usr/local/bin/deno`（Homebrew x86 / 手动安装）
+///    - `/opt/homebrew/bin/deno`（Homebrew ARM）
+/// 3. 找不到则返回原值（让 OS 尝试 PATH 解析，失败时给出友好错误）
+fn resolve_deno_path(configured: &PathBuf) -> PathBuf {
+    // 绝对路径——直接检查是否存在
+    if configured.is_absolute() && configured.exists() {
+        return configured.clone();
+    }
+
+    // 裸名（如 "deno"）——探测常见安装位置
+    if configured.file_name() == Some(std::ffi::OsStr::new("deno"))
+        && configured.parent().map_or(true, |p| p.as_os_str().is_empty())
+    {
+        // 候选路径列表
+        let candidates: Vec<PathBuf> = [
+            // deno.land 官方安装脚本默认位置
+            home_dir().map(|h| h.join(".deno/bin/deno")),
+            // Homebrew x86 / 手动安装
+            Some(PathBuf::from("/usr/local/bin/deno")),
+            // Homebrew ARM (Apple Silicon)
+            Some(PathBuf::from("/opt/homebrew/bin/deno")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        for candidate in &candidates {
+            if candidate.exists() {
+                return candidate.clone();
+            }
+        }
+    }
+
+    // 找不到——返回原值，让 OS 在 exec 时尝试 PATH
+    configured.clone()
+}
+
+/// 获取用户 home 目录（跨平台）
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
 }

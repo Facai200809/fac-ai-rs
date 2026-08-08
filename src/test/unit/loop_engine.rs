@@ -64,6 +64,27 @@ impl LlmProvider for MockProvider {
 }
 
 // ════════════════════════════════════════════════════════════════
+// Error Provider——模拟 LLM 调用失败（400 Bad Request / 网络中断等）
+// ════════════════════════════════════════════════════════════════
+
+/// 总是返回错误的 Provider，用于测试 LLM 失败兜底
+struct ErrorProvider;
+
+#[async_trait::async_trait]
+impl LlmProvider for ErrorProvider {
+    async fn chat(
+        &self,
+        _history: &ConversationHistory,
+        _tools: &[crate::agent::tool::ToolSpec],
+    ) -> anyhow::Result<ProviderResponse> {
+        Err(anyhow::anyhow!(
+            "HTTP error. Status: 400 Bad Request. \
+             Body: {{\"error\":{{\"message\":\"Messages with role 'tool' must be a response to a preceding message with 'tool_calls'\"}}}}"
+        ))
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
 // Mock Tools
 // ════════════════════════════════════════════════════════════════
 
@@ -209,6 +230,38 @@ fn tc(id: &str, name: &str) -> ToolCall {
 // ════════════════════════════════════════════════════════════════
 // 测试用例
 // ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn llm调用失败返回_failed闭环() {
+    // ErrorProvider 总是返回 Err——模拟 LLM 400 Bad Request
+    let engine = LoopEngine::new(
+        Box::new(ErrorProvider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "hi").await.unwrap();
+
+    match outcome {
+        LoopOutcome::Failed { reason, turns, .. } => {
+            assert!(
+                reason.contains("400 Bad Request"),
+                "失败原因应含原始错误，实际：{reason}"
+            );
+            assert_eq!(turns, 0, "首轮即失败，turns 应为 0");
+        }
+        other => panic!("LLM 失败应返回 Failed，实际：{other:?}"),
+    }
+    // 用户消息应已入 history（兜底不吞消息）
+    assert!(
+        session.history.messages.len() >= 2, // system + user
+        "history 应至少包含 system + user 消息"
+    );
+}
 
 #[tokio::test]
 async fn 首轮_end_turn立即完成() {
@@ -1089,49 +1142,7 @@ async fn 工具输出截断生效_注入占位符并落盘() {
     let _ = std::fs::remove_dir_all(&session.workspace);
 }
 
-/// 窗口裁剪生效：max_context_window=2 时第 4 轮推理视图只含最近 2 个 distinct turn
-#[tokio::test]
-async fn 窗口裁剪生效_请求视图只含最近2个turn() {
-    // 4 次推理：前 3 轮 tool_use（各产生 1 个 turn），第 4 轮 EndTurn
-    let provider = MockProvider::new(vec![
-        tool_use(vec![tc("c1", "echo")]),
-        tool_use(vec![tc("c2", "echo")]),
-        tool_use(vec![tc("c3", "echo")]),
-        end_turn("完成"),
-    ]);
-    let capture = Arc::new(CaptureHistoryHook::new());
-    let mut hooks = HookEngine::new();
-    hooks.register(capture.clone());
-    let ctx_cfg = ContextConfig {
-        max_context_window: 2,
-        ..Default::default()
-    };
-    let engine = LoopEngine::new(
-        Box::new(provider),
-        make_registry(),
-        hooks,
-        None,
-        Arc::new(NoopSink),
-        ctx_cfg,
-    );
-    let mut session = make_session(50);
-
-    let outcome = engine.run(&mut session, "多轮任务").await.unwrap();
-    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
-
-    // 第 4 轮（idx=3）推理视图：裁剪后只含最近 2 个 distinct turn（turn 1 / 2）
-    let snap = capture.snapshot(3);
-    let turns: Vec<Option<i32>> = snap.messages.iter().map(|m| m.turn).collect();
-    assert!(
-        turns.iter().all(|t| t.is_none() || matches!(t, Some(1) | Some(2))),
-        "视图内 turn 应只属于最近 2 个：{turns:?}"
-    );
-    // system 保留 + turn 1/2 各 2 条（assistant + tool_result）
-    assert_eq!(snap.messages.len(), 5);
-    assert!(matches!(snap.messages[0].role, MessageRole::System));
-    // 更早的 turn 0 消息已被裁剪
-    assert!(!turns.contains(&Some(0)), "turn 0 应被窗口裁剪");
-}
+// 窗口裁剪测试已被上下文压缩测试替代（compactor 模块独立测试）
 
 // ════════════════════════════════════════════════════════════════
 // ADR-006：batch 输入边界触发（run / resume 输入边界）

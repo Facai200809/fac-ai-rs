@@ -1,13 +1,12 @@
-//! 上下文组装器——ContextBuilder + 滑动窗口裁剪（纯函数，无 DB、无 async）
+//! 上下文组装器——ContextBuilder（纯函数，无 DB、无 async）
 //!
 //! 挂 **BeforeInference** 相位（ADR-002 决策 1/2）：由 LoopEngine 在
 //! `run_before_inference` **之前**显式调用，每轮推理前刷新一次：
 //! 1. 组装完整 system_prompt（base + 工具清单 + 冷/温记忆 + 任务锚点）
 //! 2. 替换推理请求视图中的 system 消息
-//! 3. 对视图做滑动窗口裁剪（[`trim_to_window`]）
 //!
-//! 窗口裁剪作用于**推理请求视图**（`InferenceRequest.history`）而非 Session 历史——
-//! Session 历史保持完整（checkpoint 恢复语义简单），LLM 请求严格受窗口控制。
+//! 注意：滑动窗口裁剪（`trim_to_window`）已被 LLM 摘要压缩（`compactor`）替代。
+//! ContextBuilder 只负责 prompt 组装，不再做任何消息裁剪。
 
 use std::collections::HashSet;
 
@@ -23,14 +22,11 @@ use super::memory_injector::MemoryInjection;
 /// 职责（每轮推理前执行一次）：
 /// 1. 组装完整 system_prompt（base + 技能目录 + 工具清单 + 冷/温记忆 + 已激活技能 + 任务锚点）
 /// 2. 替换推理请求视图中的 system 消息
-/// 3. 对视图做滑动窗口裁剪（trim_to_window）
 ///
-/// 纯字符串组装 + 视图裁剪，无 DB、无 async。
+/// 纯字符串组装，无 DB、无 async、无消息裁剪。
 pub struct ContextBuilder {
     /// System prompt 模板（角色定义部分，原 MASTER_SYSTEM_PROMPT 精简版）
     base_prompt: String,
-    /// 滑动窗口大小（热区保留的最大轮次坐标数（distinct (batch, turn)））
-    max_context_window: usize,
     /// skill catalog 段（构建时由 SkillManager 生成，静态；空 = 未启用技能）
     skill_catalog: String,
 }
@@ -39,12 +35,16 @@ impl ContextBuilder {
     /// 创建组装器（由 ContextConfig 构造，见 `agent/mod.rs` 接线处）
     ///
     /// `skill_catalog`：技能目录段文本（SkillManager::catalog_section()，空串不生成段落）。
-    pub fn new(base_prompt: String, max_context_window: usize, skill_catalog: String) -> Self {
+    pub fn new(base_prompt: String, skill_catalog: String) -> Self {
         Self {
             base_prompt,
-            max_context_window,
             skill_catalog,
         }
+    }
+
+    /// 返回 base_prompt 的引用（供 maybe_compact 取原始模板用）
+    pub fn base_prompt_str(&self) -> &str {
+        &self.base_prompt
     }
 
     /// 对推理请求视图执行上下文组装（每轮推理前调用，LoopEngine 接线）
@@ -61,13 +61,20 @@ impl ContextBuilder {
     ) {
         // 1. 组装 system_prompt = base_prompt + 技能目录段 + 工具清单段 + 冷记忆段 + 温记忆段
         //    + 已激活技能段 + 任务锚点段
-        let prompt = self.build_system_prompt(
+        let mut prompt = self.build_system_prompt(
             &req.tools,
             memory.cold_section.as_deref(),
             memory.warm_section.as_deref(),
             skill_section,
             session.last_user_message(),
         );
+
+        // 追加压缩摘要（如有）—— maybe_compact 生成摘要后存入 session，
+        // 每轮由 ContextBuilder 注入 system prompt（ContextBuilder 每轮覆盖 system 消息，
+        // 摘要不能写进 session.history 的 system 消息，否则下一 turn 被覆盖丢失）
+        if let Some(summary) = &session.compaction_summary {
+            prompt.push_str(&format!("\n\n## 之前对话的摘要\n\n{summary}"));
+        }
 
         // 2. 替换 / 插入 req.history 首条 system 消息
         //    首条是 System → 原地替换；否则 insert(0, Message::system(prompt))
@@ -82,9 +89,6 @@ impl ContextBuilder {
         } else {
             req.history.messages.insert(0, Message::system(prompt));
         }
-
-        // 3. 窗口裁剪：trim_to_window(&mut req.history.messages, self.max_context_window)
-        trim_to_window(&mut req.history.messages, self.max_context_window);
     }
 
     /// 组装完整 system_prompt（按优先级顺序拼接，段落间空行分隔）
@@ -160,61 +164,4 @@ fn build_tool_section(tools: &[ToolSpec]) -> String {
         parts.push(block);
     }
     parts.join("\n\n")
-}
-
-/// 滑动窗口裁剪（纯函数）——保留 system + 最近 max_turns 个 distinct (batch, turn) 的全部消息
-///
-/// 裁剪规则（从尾到头扫描，复合坐标 (batch, turn) 作为 distinct 键，ADR-006）：
-/// - `turn = Some(t)` 的消息：按 (batch, turn) 收集 distinct 坐标，收集满 max_turns 后遇到新坐标停止
-/// - `turn = None` 的消息：无条件保留（system 消息 / 本轮新注入的 user 输入，属于最新上下文）
-/// - 首条 system 消息始终保留
-///
-/// `max_turns == 0` 表示不裁剪（与 `SessionConfig.max_turns = 0` 无限制的既有约定一致）。
-pub(crate) fn trim_to_window(msgs: &mut Vec<Message>, max_turns: usize) {
-    // 空历史 / max_turns == 0 → 直接返回（0 视为不裁剪）
-    if msgs.is_empty() || max_turns == 0 {
-        return;
-    }
-
-    // 1. 从尾到头扫描，收集 distinct (batch, turn) 坐标；None 消息不计数但视为"要保留"
-    //    keep_from = 第一个需要保留的消息 index
-    let mut seen_coords = HashSet::new();
-    let mut keep_from = 0usize;
-    for (i, msg) in msgs.iter().enumerate().rev() {
-        match msg.turn {
-            None => {
-                // None 消息（system / 本轮新注入的 user 输入）无条件保留
-                keep_from = i;
-            }
-            Some(t) => {
-                let coord = (msg.batch, t);
-                if seen_coords.len() < max_turns {
-                    seen_coords.insert(coord);
-                    keep_from = i;
-                } else if seen_coords.contains(&coord) {
-                    // 窗口内已含该坐标，其余消息同坐标保留
-                    keep_from = i;
-                } else {
-                    // 已收集足够的 distinct 坐标，且遇到更早的坐标 → 停止
-                    break;
-                }
-            }
-        }
-    }
-
-    // 2. 首条是 System → 无条件保留（若 keep_from > 0，system 在窗口外需单独拼回）
-    let keep_system = msgs
-        .first()
-        .map(|m| matches!(m.role, MessageRole::System))
-        .unwrap_or(false);
-
-    // 3. drain(..keep_from) 丢弃窗口外消息（仅内存视图，不影响 DB）
-    if keep_system && keep_from > 0 {
-        let mut new_msgs: Vec<Message> = Vec::with_capacity(1 + msgs.len() - keep_from);
-        new_msgs.push(msgs[0].clone());
-        new_msgs.extend_from_slice(&msgs[keep_from..]);
-        *msgs = new_msgs;
-    } else if keep_from > 0 {
-        msgs.drain(..keep_from);
-    }
 }
