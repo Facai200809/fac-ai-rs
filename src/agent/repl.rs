@@ -65,7 +65,9 @@ impl AgentSession {
         provider: Box<dyn LlmProvider>,
     ) -> anyhow::Result<Self> {
         // 纯内存模式：不注入 DB（记忆工具降级为空读/跳过）
-        let registry = build_registry(cfg, None);
+        let mut registry = build_registry(cfg, None);
+        // 技能装配（启用时注册 activate_skill；失败不阻断）
+        let skills = crate::agent::build_skills(cfg, &mut registry, None, 1).await?;
         let hooks = build_hooks();
 
         let session_config = session_config(cfg);
@@ -75,7 +77,9 @@ impl AgentSession {
         // 纯内存模式用 NoopSink——丢弃所有流式事件
         let sink = Arc::new(NoopSink);
 
-        let engine = LoopEngine::new(provider, registry, hooks, None, sink, ctx_config(cfg));
+        let mut ctx_cfg = ctx_config(cfg);
+        ctx_cfg.skills = skills;
+        let engine = LoopEngine::new(provider, registry, hooks, None, sink, ctx_cfg);
         Ok(Self {
             engine,
             session,
@@ -93,9 +97,11 @@ impl AgentSession {
         let hooks = build_hooks();
 
         let db = crate::shared::db::connector::connect(&cfg.database).await?;
-        // 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
-        let registry = build_registry(cfg, Some(db.clone()));
         let ctx = crate::agent::store::ConversationContext::new(db.clone(), conversation_id).await?;
+        // 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
+        let mut registry = build_registry(cfg, Some(db.clone()));
+        // 技能装配（持久化模式合并租户技能；失败不阻断）
+        let skills = crate::agent::build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?;
 
         let session = Session::new(
             session_config(cfg),
@@ -113,13 +119,15 @@ impl AgentSession {
             session.id.clone(),
         ));
 
+        let mut ctx_cfg = ctx_config(cfg);
+        ctx_cfg.skills = skills;
         let engine = LoopEngine::new(
             provider,
             registry,
             hooks,
             Some(ctx),
             sink,
-            ctx_config(cfg),
+            ctx_cfg,
         );
         Ok(Self {
             engine,
@@ -226,5 +234,6 @@ fn ctx_config(cfg: &AppConfig) -> ContextConfig {
         max_context_window: cfg.agent.max_context_window,
         max_warm_records: cfg.agent.max_warm_records,
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
+        skills: None, // 调用处经 build_skills 覆盖（plan 08）
     }
 }

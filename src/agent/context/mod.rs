@@ -31,6 +31,8 @@ pub struct ContextConfig {
     pub max_warm_records: usize,
     /// 单次工具输出最大字节数，超出截断 + 落盘，默认 51200（50KB）
     pub tool_output_max_bytes: usize,
+    /// skill 管理器（None = 未启用技能，plan 08 决策 D5；LoopEngine 签名不变）
+    pub skills: Option<std::sync::Arc<crate::agent::external::skill::SkillManager>>,
 }
 
 impl Default for ContextConfig {
@@ -40,6 +42,7 @@ impl Default for ContextConfig {
             max_context_window: 20,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
+            skills: None,
         }
     }
 }

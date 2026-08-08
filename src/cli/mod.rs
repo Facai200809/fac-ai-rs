@@ -8,6 +8,7 @@ mod gateway;
 mod migration;
 /// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
 pub(crate) mod repl;
+mod skill;
 mod test;
 mod worker;
 
@@ -43,6 +44,11 @@ enum Commands {
         #[command(subcommand)]
         command: test::TestCommand,
     },
+    /// Skill 管理（list / install / remove / audit）
+    Skill {
+        #[command(subcommand)]
+        command: skill::SkillSubCommand,
+    },
 }
 
 /// 解析命令行参数并分发到对应模块。
@@ -59,6 +65,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Admin { command } => admin::run(command, &cfg),
         Commands::Serve => serve(&cfg),
         Commands::Test { command } => test::run(command),
+        Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
     }
 }
 

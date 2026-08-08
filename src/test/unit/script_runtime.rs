@@ -169,6 +169,7 @@ fn make_ctx() -> ToolContext {
         workspace: PathBuf::from("/tmp/workspace"),
         batch: 0,
         turn: 0,
+        skills: None,
     }
 }
 

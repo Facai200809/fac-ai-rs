@@ -470,6 +470,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式跳过写入 |
 | `finish` | control | ✗ | ✓ | 终止循环 |
 | `ask_user` | control | ✗ | ✗ | 挂起循环，等待用户决策（见"工具挂起信号"） |
+| `activate_skill` | skill | ✓ | | catalog 非空时注册；`name` 参数 schema 用 enum 枚举全部技能名（防幻觉）；激活幂等只读 |
 
 ### 终止工具行为
 
@@ -485,6 +486,43 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 - `db` 为 `Some`（持久化模式）时记忆工具注入 DB 连接读写 `mem_hot`；`None`（纯内存模式）时降级为空读/跳过。
 - 后续 MCP / A2A 工具 **MUST** 在内置工具之后追加注册。
 
+### Skill 扩展（ADR-008 / plan 08）
+
+技能遵循 Agent Skills 开放标准（agentskills.io）：`{skills_root}/**/SKILL.md` frontmatter 解析（name / description 必需，宽松校验：结构性缺失跳过、风格问题 warn 照常加载），catalog 三级渐进式披露。
+
+#### 供给与信任
+
+- 三来源供给：内置（`{workspace}/skills/builtin/`，种子常量幂等落盘，trust=High）、租户（`{workspace}/skills/tenant-{id}/` + `agent_skills` 表，trust=Medium）、远程（Git URL 安装，trust=Low）；workspace 内 `.agents/skills/` 经 `skill-trust-workspace` 显式信任后按 trust=Low 加载（默认关闭）。
+- 来源与信任级 **MUST** 由供给方注入（loader 按目录注入），技能文件自身 **MUST NOT** 声明信任（防伪造）。
+- 同名合并按来源分层（低 → 高）：内置 < 租户 < 远程（workspace 内技能与远程安装同属 remote 层）；**同层冲突 DB 记录胜出**（启用状态以 DB 为准），低层 DB 记录不覆盖高层目录扫描（租户目录覆盖内置、workspace 覆盖租户的 shadow 语义保持）。
+- `agent_skills` 属管理路径读写（CLI / 上传）；LoopEngine 运行时不写技能表（激活不产生 DB 写，不触碰 checkpoint 唯一写入口红线）。
+
+#### catalog 与激活
+
+- `skill_enable == false` 时 **MUST NOT** 注入 catalog 段、**MUST NOT** 注册 `activate_skill`（行为与无技能完全一致）。
+- catalog 为空时不注册 `activate_skill`（决策 D7：不向模型展示空能力目录）；catalog 超 `skill-max-catalog` 时截断（超限 warn）。
+- system prompt 段落顺序 **MUST** 为：base → skill catalog 段（静态）→ 工具清单 → 冷记忆 → 温记忆 → 已激活技能正文段（每轮刷新）→ 任务锚点。
+- 已激活技能正文 **MUST** 经 system prompt 注入而非 tool_result（免疫滑动窗口裁剪、跨 batch 保持）；激活状态存 `SkillManager`（会话内 Mutex 集合），checkpoint 恢复后丢失可接受（模型可重新激活）。
+- `activate_skill` 激活成功返回结构化包装（`<skill_content>`：正文 + 技能目录 + `<skill_resources>` 资源相对路径清单）；二次激活返回"已加载"提示（`newly_activated = false`，去重不重复注入全文）。
+- 低信任（trust=Low）技能激活时，工具执行审计记录（`agent_tool_executions.args`）**MUST** 追加 `trust: "low"` 标记（报表区分来源信任级，不改工具行为）。
+
+#### 用户显式激活（ADR-008 决策 3 辅路径）
+
+- 用户输入以 `/技能名`（catalog 内技能名）开头时，`LoopEngine::run` 入口 **MUST** 拦截并直接激活该技能（不进 LLM 决策），技能正文经 system prompt 注入，剩余文本作为用户消息；剩余为空时以技能名作为用户消息。
+- 技能名不在 catalog / 输入不以 `/` 开头 → 按普通输入处理；激活失败（如文件缺失）→ `warn!` 并按普通输入处理，不阻断。
+
+#### allowed-tools 执行期校验（设计文档决策 5）
+
+- 技能 frontmatter 声明 `allowed-tools`（空格分隔工具名）时，激活期间工具调用 **MUST** 按该清单校验；未声明的按默认策略（全部只读工具 + `run_script`）。
+- 校验时机：DISPATCH 执行前（与 PreToolUse hook 同层，hook 放行后校验）；不通过 **MUST** 返回 `ToolResult::error`（不执行工具、不 panic、loop 继续让模型自我修正）。
+- 多技能同时激活时取**交集**：任一已激活技能禁止即拦截。
+- 豁免：`activate_skill` 与循环控制工具（`finish` / `ask_user`）不受白名单限制；无已激活技能时不校验（行为与现状一致）。
+
+#### 装配容错
+
+- 技能装配（种子落盘 / 扫描 / DB 合并）失败 **MUST NOT** 阻断 agent 启动：仅 `warn!` 并按未启用技能处理（`skills = None`）。
+- 目录扫描规则：深度 1（`root/*/SKILL.md`），跳过 `.git` / `node_modules`，子目录上限 2000；同名技能保留后扫描到的（shadow，warn）。
+
 ---
 
 ## 10. CLI 运行模式
@@ -499,6 +537,18 @@ Commands:
   run     启动 master loop 执行任务
   resume  恢复挂起的 run（提交决策）
   demo    Provider 验证 demo（保留）
+```
+
+```
+mas skill <COMMAND>        （顶层命令，平台级操作，需 DB 连接）
+
+Commands:
+  list                  列出可用技能（名称/来源/信任/启用/版本；内置种子幂等登记后展示）
+  install <source>      安装技能：本地目录（trust=Medium）或 Git URL（trust=Low）
+                        --tenant-id N（默认 0 = 平台级）  --yes（低信任跳过交互确认）
+                        --skill-name <name>（技能集合仓库消歧）
+  remove <name>         软删除技能元数据（沙箱目录保留供审计追溯）
+  audit <name>          静态审计（frontmatter + 捆绑脚本 + 指令外链）
 ```
 
 ### run 子命令
@@ -531,6 +581,15 @@ Commands:
 - 目标 conversation 非 `waiting` 状态（无挂起可恢复）时 **MUST** 报错退出。
 - 恢复模式 `pass_to_tool` 本期未实现时 **MUST** 明确报"未支持"，不得静默降级。
 
+### skill 子命令运行保证
+
+- `mas skill list` **MUST** 先幂等登记内置种子（落盘 + 扫描 + upsert tenant=0），再列出 DB 记录——内置技能在 DB 模式下可见。
+- `mas skill install <git-url>` **MUST** 受 `skill-remote-enabled` 硬门禁（默认 false，未开启明确报错）；仅允许 https / git@ 协议（拒绝 file:// 等本地协议，防路径穿越）。
+- 低信任（Remote / workspace）安装前 **MUST** 展示内容摘要并交互确认；`--yes` 跳过交互但审计留痕（warn 日志"未经确认安装"）。
+- 捆绑脚本存在违规（Deno 进程创建 / 端口监听 / 动态 import / eval / 环境变量 / 越权路径 / 未授权依赖）时 **MUST** 拒绝安装（`--yes` 不能越过硬性危险项）。
+- `mas skill remove` **MUST** 软删除元数据（`agent_skills.deleted_at`），沙箱目录保留供审计追溯；重装同名技能由 upsert 覆盖元数据。
+- `mas skill audit` 输出 frontmatter 告警 + 脚本静态检查（复用 run_script 校验管线）+ 指令外链提示；危险项同样拒绝（`check_installable`）。
+
 ---
 
 ## 11. 配置依赖
@@ -545,6 +604,10 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `max-cost-usd` | f64 | 全局默认成本上限（美元） |
 | `tool-timeout-secs` | u64 | 单次工具执行超时（秒） |
 | `search-api-key` | Option&lt;String&gt; | 搜索服务 API key（未配置则不注册 `web_search` 工具） |
+| `skill-enable` | bool | skill 扩展层总闸（false = 不注入 catalog、不注册 `activate_skill`，行为与无技能一致） |
+| `skill-remote-enabled` | bool | 远程 Git URL 安装开关（安全默认关，硬门禁） |
+| `skill-max-catalog` | usize | catalog 注入上限（默认 50；0 = 不限制，豁免数值校验） |
+| `skill-trust-workspace` | bool | 是否信任 workspace 内 `.agents/skills/`（安全默认关，开启后按 trust=low 审计加载） |
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|

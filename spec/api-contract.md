@@ -238,6 +238,11 @@ HTTP Request
 
 > `{zone}` 取值：`cold` / `warm` / `hot`
 
+### 技能管理（`/skill`）
+
+- 技能管理当前 **无 HTTP 端点**——仅 CLI 命令 `mas skill`（list / install / remove / audit，见 [agent-contract.md](./agent-contract.md) §10）。
+- 共享 DTO（`shared/schema/skill.rs` 的 `SkillMeta` / `SkillSource` / `SkillTrustLevel`）为 CLI 与 agent 运行时内部使用，**MUST NOT** 作为 HTTP 请求/响应体对外暴露；未来开放网关端点时再登记本契约。
+
 ---
 
 ## 6. 响应格式

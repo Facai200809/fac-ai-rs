@@ -295,6 +295,7 @@ impl Session {
             workspace: self.workspace.clone(),
             batch: self.budget.batch,
             turn: self.budget.turns,
+            skills: None,
         }
     }
 

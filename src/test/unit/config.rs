@@ -32,6 +32,9 @@ fn valid_config() -> AppConfig {
         agent: AgentConfig {
             mcp_enable: true,
             skill_enable: true,
+            skill_remote_enabled: false,
+            skill_max_catalog: 50,
+            skill_trust_workspace: false,
             a2a_enable: true,
             workspace: "./workspace".into(),
             deno_path: "deno".into(),
@@ -391,4 +394,143 @@ fn 三个新字段为零时收集错误() {
         cfg.collect_errors(),
         vec!["agent.tool-output-max-bytes 必须大于 0"]
     );
+}
+
+// ────────────────────────────────────────────────────────────────────
+// plan 08：skill 配置项（kebab-case 映射 + 默认值 + 豁免）
+// ────────────────────────────────────────────────────────────────────
+
+/// 构造一份不含 skill 新字段的完整 TOML（模拟既有配置文件，向后兼容）
+fn toml_without_skill_fields() -> &'static str {
+    r#"
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1
+mode = "dev"
+
+[gateway]
+host = "0.0.0.0"
+port = 8080
+jwt-secret = "s"
+jwt-exp-hours = 24
+
+[agent]
+mcp-enable = true
+skill-enable = true
+a2a-enable = true
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-usd = 5.0
+tool-timeout-secs = 30
+max-context-window = 20
+max-warm-records = 10
+tool-output-max-bytes = 51200
+
+[agent.llm]
+base-url = "http://localhost:11434"
+provider = "openai"
+api-key = "sk"
+model = "gpt-4"
+
+[worker]
+max-concurrency = 10
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "mas"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
+"#
+}
+
+#[test]
+fn toml解析_无skill新字段时使用默认值() {
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_without_skill_fields())
+        .unwrap();
+    // 向后兼容：既有配置文件缺省时取安全默认（远程安装关、catalog 上限 50、workspace 不信任）
+    assert!(!cfg.agent.skill_remote_enabled);
+    assert_eq!(cfg.agent.skill_max_catalog, 50);
+    assert!(!cfg.agent.skill_trust_workspace);
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn toml解析_含skill新字段_kebab_case映射正确() {
+    let toml_str = r#"
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1
+mode = "dev"
+
+[gateway]
+host = "0.0.0.0"
+port = 8080
+jwt-secret = "s"
+jwt-exp-hours = 24
+
+[agent]
+mcp-enable = true
+skill-enable = true
+skill-remote-enabled = true
+skill-max-catalog = 100
+skill-trust-workspace = true
+a2a-enable = true
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-usd = 5.0
+tool-timeout-secs = 30
+max-context-window = 20
+max-warm-records = 10
+tool-output-max-bytes = 51200
+
+[agent.llm]
+base-url = "http://localhost:11434"
+provider = "openai"
+api-key = "sk"
+model = "gpt-4"
+
+[worker]
+max-concurrency = 10
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "mas"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
+"#;
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
+    assert!(cfg.agent.skill_remote_enabled);
+    assert_eq!(cfg.agent.skill_max_catalog, 100);
+    assert!(cfg.agent.skill_trust_workspace);
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn skill_max_catalog为零时豁免校验() {
+    let mut cfg = valid_config();
+    // 0 = 不限制 catalog 上限（豁免名单，不参与"必须大于 0"校验）
+    cfg.agent.skill_max_catalog = 0;
+    assert!(cfg.collect_errors().is_empty());
 }

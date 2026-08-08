@@ -180,7 +180,7 @@ fn memory_injector_温记忆超限截断条数() {
 
 #[test]
 fn context_builder_apply_组装system含全部段落且顺序固定() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20);
+    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
     let mut session = make_session();
     // 追加带 turn 的 user 消息作为任务锚点来源
     session.history.append(Message::user("请帮我完成报表").with_turn(1));
@@ -190,7 +190,7 @@ fn context_builder_apply_组装system含全部段落且顺序固定() {
         warm_section: Some("## 近期记忆\n\n- 近期: 分析中".into()),
     };
     let mut req = make_req();
-    builder.apply(&session, &mut req, &injection);
+    builder.apply(&session, &mut req, &injection, "");
 
     // 首条 system 被替换
     let sys = &req.history.messages[0];
@@ -220,10 +220,10 @@ fn context_builder_apply_组装system含全部段落且顺序固定() {
 
 #[test]
 fn context_builder_apply_无记忆时不含记忆段() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20);
+    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
     let session = make_session(); // 无 user 消息
     let mut req = make_req();
-    builder.apply(&session, &mut req, &MemoryInjection::default());
+    builder.apply(&session, &mut req, &MemoryInjection::default(), "");
 
     let text = extract_text(&req.history.messages[0]);
     assert!(!text.contains("## 长期记忆"));
@@ -235,13 +235,13 @@ fn context_builder_apply_无记忆时不含记忆段() {
 
 #[test]
 fn context_builder_apply_首条非system时插入() {
-    let builder = ContextBuilder::new("你是测试助手".into(), 20);
+    let builder = ContextBuilder::new("你是测试助手".into(), 20, String::new());
     let session = make_session();
     let mut req = InferenceRequest {
         history: ConversationHistory::default(), // 空历史
         tools: make_tool_specs(),
     };
-    builder.apply(&session, &mut req, &MemoryInjection::default());
+    builder.apply(&session, &mut req, &MemoryInjection::default(), "");
 
     assert_eq!(req.history.messages.len(), 1);
     assert!(matches!(req.history.messages[0].role, MessageRole::System));

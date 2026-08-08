@@ -35,6 +35,7 @@ fn make_ctx(workspace: PathBuf) -> ToolContext {
         workspace,
         batch: 0,
         turn: 1,
+        skills: None,
     }
 }
 

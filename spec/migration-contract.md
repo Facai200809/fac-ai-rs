@@ -64,6 +64,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260806_000002 | `m20260806_000002_resume_decisions.rs` | 增量：`agent_resume_decisions` 建表（挂起恢复决策）+ 索引 |
 | m20260807_000001 | `m20260807_000001_unlimited_turns_default.rs` | 增量：`chat_conversations.max_turns` 列默认值 50 → 0（ADR-005 默认无限制） |
 | m20260807_000002 | `m20260807_000002_batch_turn_counting.rs` | 增量：batch 轮次计数（ADR-006）——三表加 batch 列、快照加 total_turns、工具审计复合索引调整 |
+| m20260807_000003 | `m20260807_000003_agent_skills.rs` | 增量：`agent_skills` 建表（多租户技能元数据，plan 08 / ADR-008）+ 2 条索引（含部分唯一索引） |
 
 ### 初始迁移（m000001）覆盖范围
 
@@ -129,6 +130,17 @@ batch 轮次计数（ADR-006）——三表加 batch 相关列 + 索引调整，
 - `chat_messages` 既有 `conversation_id` 索引不变（查询先按 conversation_id 过滤）
 
 > 与 `database-contract.md` §5/§6（表与索引清单）、`agent-contract.md` §5/§7（batch 语义与 checkpoint 载荷）保持一致。
+
+### 增量迁移（m20260807_000003）
+
+`agent_skills` 建表（多租户技能元数据，plan 08 / ADR-008），`entity_base_with_tenant!` 范式：
+
+- 业务字段：`name` VARCHAR(64) / `description` TEXT / `base_dir` VARCHAR(512) / `source` VARCHAR(16)（builtin / tenant / remote）/ `trust_level` VARCHAR(16)（high / medium / low）/ `version` VARCHAR(32) / `author` VARCHAR(128) / `enabled` BOOLEAN
+- 索引：`idx_agent_skills_tenant_enabled`（`tenant_id` + `enabled`）
+- 部分唯一索引 `uk_agent_skills_tenant_name`：`(tenant_id, name) WHERE deleted_at IS NULL`（sea-query 无 condition 方法，用原生 SQL `execute_unprepared` 创建）
+- `down` 对称：drop 表（索引随表删除）
+
+> 与 `database-contract.md` §5/§6（表与索引清单）、`agent-contract.md` §9（Skill 扩展）保持一致。
 
 ---
 

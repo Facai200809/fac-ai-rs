@@ -90,6 +90,8 @@ pub struct LoopEngine {
     memory_injector: MemoryInjector,
     /// 工具输出截断器（阈值 + 落盘）
     output_truncator: OutputTruncator,
+    /// skill 管理器（None = 未启用技能；plan 08，经 ContextConfig.skills 注入）
+    skills: Option<Arc<crate::agent::external::skill::SkillManager>>,
 }
 
 impl LoopEngine {
@@ -107,15 +109,25 @@ impl LoopEngine {
         event_sink: Arc<dyn StreamEventSink>,
         ctx_cfg: ContextConfig,
     ) -> Self {
+        let skill_catalog = ctx_cfg
+            .skills
+            .as_ref()
+            .map(|s| s.catalog_section())
+            .unwrap_or_default();
         Self {
             provider,
             registry,
             hooks,
             store,
             event_sink,
-            context_builder: ContextBuilder::new(ctx_cfg.base_prompt, ctx_cfg.max_context_window),
+            context_builder: ContextBuilder::new(
+                ctx_cfg.base_prompt,
+                ctx_cfg.max_context_window,
+                skill_catalog,
+            ),
             memory_injector: MemoryInjector::new(ctx_cfg.max_warm_records),
             output_truncator: OutputTruncator::new(ctx_cfg.tool_output_max_bytes),
+            skills: ctx_cfg.skills,
         }
     }
 
@@ -154,6 +166,26 @@ impl LoopEngine {
         session: &mut Session,
         user_input: &str,
     ) -> anyhow::Result<LoopOutcome> {
+        // ── 用户显式激活（ADR-008 决策 3 辅路径）──
+        // 输入以 `/技能名` 开头 → 入口层拦截直接激活，不进 LLM 决策；
+        // 激活成功则剩余文本作为用户消息（激活正文经 system prompt 注入）。
+        let mut effective_input = user_input.to_string();
+        if let Some(manager) = &self.skills {
+            if let Some((name, rest)) =
+                crate::agent::external::skill::user_activation(manager, user_input)
+            {
+                match manager.activate(&name) {
+                    Ok(_) => {
+                        tracing::info!(skill = %name, "用户显式激活技能（/skill-name）");
+                        effective_input = rest;
+                    }
+                    Err(e) => {
+                        tracing::warn!(skill = %name, "用户显式激活失败，按普通输入处理：{e}");
+                    }
+                }
+            }
+        }
+
         // ── INIT ──
         // 持久化模式：从最新 checkpoint 恢复执行现场（Budget / 状态 / 消息窗口）
         if let Some(ref store) = self.store {
@@ -164,7 +196,7 @@ impl LoopEngine {
         // ── batch 边界（ADR-006 唯二触发点）──
         // 非空用户输入 = 新输入；Waiting = 恢复流程将消费 ask_user 决策（用户回复 = 新输入）。
         // start_batch 必须在 checkpoint 恢复之后：先恢复快照值，再开启新批次（batch +1、turn 归 0）。
-        let has_input = !user_input.is_empty();
+        let has_input = !effective_input.is_empty();
         if has_input || session.run_status == RunStatus::Waiting {
             session.start_batch();
         }
@@ -186,7 +218,7 @@ impl LoopEngine {
         // 追加用户输入（resume 等恢复入口传空串 → 跳过，避免写入空用户消息）
         let mut seed_messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         if has_input {
-            let user_msg = Message::user(user_input);
+            let user_msg = Message::user(&effective_input);
             session.append(user_msg.clone());
             seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
         }
@@ -318,7 +350,9 @@ impl LoopEngine {
         // 进入时 run() 已 start_batch（batch +1、turn 归 0），replay 轮次 = 新 batch 内 0 起
         let batch = session.budget.batch;
         let turn = session.budget.turns as i32;
-        let ctx = session.tool_context();
+        let mut ctx = session.tool_context();
+        // skill 管理器注入（与 run_inner 的 dispatch 路径对齐，plan 08 决策 D3）
+        ctx.skills = self.skills.clone();
 
         let mut messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         let mut execs: Vec<ToolExecRecord> = Vec::new();
@@ -448,7 +482,14 @@ impl LoopEngine {
                 MemoryInjection::default()
             };
             // 组装 system_prompt + 替换 system 消息 + 窗口裁剪（作用于 req 视图，不触碰 Session）
-            self.context_builder.apply(session, &mut req, &injection);
+            // skill_section：已激活技能正文段（每轮刷新，plan 08 决策 D4）
+            let skill_section = self
+                .skills
+                .as_ref()
+                .map(|s| s.activated_section())
+                .unwrap_or_default();
+            self.context_builder
+                .apply(session, &mut req, &injection, &skill_section);
 
             // 既有 hook 相位（仍可继续修改 req 视图，向后兼容）
             let _ = self.hooks.run_before_inference(&hook_ctx, &mut req).await;
@@ -519,7 +560,9 @@ impl LoopEngine {
             }
 
             // ── PLAN + DISPATCH + FEEDBACK ──
-            let ctx = session.tool_context();
+            let mut ctx = session.tool_context();
+            // skill 管理器注入（activate_skill 工具需要；决策 D3，Session 默认 None）
+            ctx.skills = self.skills.clone();
             let (tool_results, execs) =
                 self.dispatch_tools(&response.tool_calls, &ctx, batch, turn).await?;
             delta_execs.extend(execs);
@@ -705,7 +748,18 @@ impl LoopEngine {
         let (mut result, denied_by_hook) = match hooks.pre_tool_use(call, &hook_ctx).await {
             HookDecision::Allow => {
                 let result = match registry.get(&call.name) {
-                    Some(tool) => tool.call(call.args.clone(), ctx).await,
+                    Some(tool) => {
+                        match ctx.skills.as_ref() {
+                            Some(skills) => {
+                                // allowed-tools 从严（设计文档决策 5）：已激活技能白名单校验
+                                match skills.check_tool_allowed(&call.name, tool.read_only()) {
+                                    Ok(()) => tool.call(call.args.clone(), ctx).await,
+                                    Err(reason) => ToolResult::error(&call.id, reason),
+                                }
+                            }
+                            None => tool.call(call.args.clone(), ctx).await,
+                        }
+                    }
                     None => ToolResult::error(&call.id, format!("未知工具：{}", call.name)),
                 };
                 (result, None)
@@ -727,7 +781,18 @@ impl LoopEngine {
             }
             HookDecision::Modify { new_args } => {
                 let result = match registry.get(&call.name) {
-                    Some(tool) => tool.call(new_args, ctx).await,
+                    Some(tool) => {
+                        match ctx.skills.as_ref() {
+                            Some(skills) => {
+                                // allowed-tools 从严（与 Allow 分支同规则）
+                                match skills.check_tool_allowed(&call.name, tool.read_only()) {
+                                    Ok(()) => tool.call(new_args, ctx).await,
+                                    Err(reason) => ToolResult::error(&call.id, reason),
+                                }
+                            }
+                            None => tool.call(new_args, ctx).await,
+                        }
+                    }
                     None => ToolResult::error(&call.id, format!("未知工具：{}", call.name)),
                 };
                 (result, None)
@@ -744,12 +809,17 @@ impl LoopEngine {
         hooks.post_tool_use(call, &result, &hook_ctx).await;
 
         // ── 工具执行审计记录（截断由 checkpoint 内统一处理，不在此落盘）──
+        // 低信任技能激活追加 trust 标记（plan 08 步骤 8：审计载荷区分来源信任级）
         let exec = ToolExecRecord {
             batch: batch as i32,
             turn: turn as i32,
             tool_name: call.name.clone(),
             tool_use_id: Some(call.id.clone()),
-            args: call.args.clone(),
+            args: crate::agent::external::skill::audit_marked_args(
+                ctx.skills.as_ref(),
+                &call.name,
+                &call.args,
+            ),
             result_summary: result.content.clone(),
             is_error: result.is_error,
             denied_by_hook: denied_by_hook.map(String::from),

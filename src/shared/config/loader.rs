@@ -46,6 +46,15 @@ pub struct AgentConfig {
     pub mcp_enable: bool,
     #[serde(rename = "skill-enable")]
     pub skill_enable: bool,
+    /// 是否允许远程安装技能（安全默认关，serde default 兼容既有配置文件）
+    #[serde(rename = "skill-remote-enabled", default)]
+    pub skill_remote_enabled: bool,
+    /// catalog 注入上限（防技能目录膨胀），默认 50
+    #[serde(rename = "skill-max-catalog", default = "default_skill_max_catalog")]
+    pub skill_max_catalog: usize,
+    /// 是否信任 workspace 内 .agents/skills/ 目录（安全默认关，plan 08 步骤 9）
+    #[serde(rename = "skill-trust-workspace", default)]
+    pub skill_trust_workspace: bool,
     #[serde(rename = "a2a-enable")]
     pub a2a_enable: bool,
     pub llm: LlmConfig,
@@ -88,6 +97,11 @@ pub struct AgentConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub search_api_key: Option<String>,
+}
+
+/// skill catalog 注入上限的默认值（50）
+fn default_skill_max_catalog() -> usize {
+    50
 }
 
 /// LLM Provider 配置
@@ -234,9 +248,10 @@ impl AppConfig {
     ///
     /// 这些字段允许取"空"值（空字符串或 0），不参与通用语义校验。
     const EXEMPT_FIELDS: &[&str] = &[
-        "database.password", // 密码可能为空（本地无密码开发环境）
-        "redis.password",    // 同上
-        "redis.db",          // db 编号 0 是合法默认值
+        "database.password",        // 密码可能为空（本地无密码开发环境）
+        "redis.password",           // 同上
+        "redis.db",                 // db 编号 0 是合法默认值
+        "agent.skill-max-catalog",  // 0 = 不限制 catalog 上限
     ];
 
     /// 递归遍历配置 JSON，按字段类型收集空字符串 / 零值错误。

@@ -1,0 +1,57 @@
+//! Skill 共享类型——catalog 元数据与 DB 持久化的统一结构。
+//!
+//! 对齐 Agent Skills 开放标准（agentskills.io）的 frontmatter 字段语义：
+//! `name` / `description` 为必需元数据，其余字段为可选增强。
+//! 本模块只定义数据结构（纯数据、无 IO），解析与校验在 agent 层完成。
+
+use serde::{Deserialize, Serialize};
+
+/// skill 来源（决定供给路径与默认信任级）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    /// 随部署产物内置（种子落盘）
+    Builtin,
+    /// 租户/用户上传或安装（DB 元数据 + 沙箱文件）
+    Tenant,
+    /// 远程 Git URL / registry 拉取
+    Remote,
+}
+
+/// 信任级（低信任来源需显式确认，加载时审计留痕）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillTrustLevel {
+    /// 内置技能（平台官方维护）
+    High,
+    /// 租户上传技能
+    Medium,
+    /// 远程拉取 / workspace 内技能
+    Low,
+}
+
+/// skill 元数据（catalog 构建与激活的基础）
+///
+/// 由 loader（目录扫描）或 skill_store（DB 记录）组装，
+/// agent 层据此构建 catalog、生成 system prompt 段落与激活入口。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillMeta {
+    /// 技能名（1-64 字符，小写字母数字+连字符，与目录名一致）
+    pub name: String,
+    /// 描述（1-1024 字符，含触发关键词，catalog 披露依赖它）
+    pub description: String,
+    /// SKILL.md 绝对路径（激活时读取正文）
+    pub location: String,
+    /// 技能根目录（解析正文内相对路径引用用）
+    pub base_dir: String,
+    /// 来源
+    pub source: SkillSource,
+    /// 信任级
+    pub trust: SkillTrustLevel,
+    /// 是否启用（catalog 构建时过滤）
+    pub enabled: bool,
+    /// 版本（frontmatter metadata.version，缺省 "0.0.0"）
+    pub version: String,
+    /// 作者（frontmatter metadata.author，缺省 "unknown"）
+    pub author: String,
+}

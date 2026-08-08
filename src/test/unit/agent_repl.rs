@@ -47,6 +47,9 @@ fn test_config() -> AppConfig {
         agent: AgentConfig {
             mcp_enable: false,
             skill_enable: false,
+            skill_remote_enabled: false,
+            skill_max_catalog: 50,
+            skill_trust_workspace: false,
             a2a_enable: false,
             workspace: ws,
             deno_path: "deno".into(),

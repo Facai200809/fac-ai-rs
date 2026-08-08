@@ -81,6 +81,7 @@ fn mock_ctx() -> ToolContext {
         workspace: PathBuf::from("/tmp/ws"),
         batch: 0,
         turn: 1,
+        skills: None,
     }
 }
 

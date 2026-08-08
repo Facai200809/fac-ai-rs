@@ -21,7 +21,7 @@ use super::memory_injector::MemoryInjection;
 /// 上下文组装器——BeforeInference 相位处理器（非 HookEngine 注册项，由 LoopEngine 显式调用）
 ///
 /// 职责（每轮推理前执行一次）：
-/// 1. 组装完整 system_prompt（base + 工具清单 + 冷/温记忆 + 任务锚点）
+/// 1. 组装完整 system_prompt（base + 技能目录 + 工具清单 + 冷/温记忆 + 已激活技能 + 任务锚点）
 /// 2. 替换推理请求视图中的 system 消息
 /// 3. 对视图做滑动窗口裁剪（trim_to_window）
 ///
@@ -31,14 +31,19 @@ pub struct ContextBuilder {
     base_prompt: String,
     /// 滑动窗口大小（热区保留的最大轮次坐标数（distinct (batch, turn)））
     max_context_window: usize,
+    /// skill catalog 段（构建时由 SkillManager 生成，静态；空 = 未启用技能）
+    skill_catalog: String,
 }
 
 impl ContextBuilder {
     /// 创建组装器（由 ContextConfig 构造，见 `agent/mod.rs` 接线处）
-    pub fn new(base_prompt: String, max_context_window: usize) -> Self {
+    ///
+    /// `skill_catalog`：技能目录段文本（SkillManager::catalog_section()，空串不生成段落）。
+    pub fn new(base_prompt: String, max_context_window: usize, skill_catalog: String) -> Self {
         Self {
             base_prompt,
             max_context_window,
+            skill_catalog,
         }
     }
 
@@ -46,12 +51,21 @@ impl ContextBuilder {
     ///
     /// 修改 `req.history` / `req.tools`（与 BeforeInference hook 同语义，不触碰 Session）；
     /// 任务锚点取 `session.last_user_message()`（最近一条 user 消息）。
-    pub fn apply(&self, session: &Session, req: &mut InferenceRequest, memory: &MemoryInjection) {
-        // 1. 组装 system_prompt = base_prompt + 工具清单段 + 冷记忆段 + 温记忆段 + 任务锚点段
+    /// `skill_section`：已激活技能正文段（SkillManager::activated_section()，每轮刷新）。
+    pub fn apply(
+        &self,
+        session: &Session,
+        req: &mut InferenceRequest,
+        memory: &MemoryInjection,
+        skill_section: &str,
+    ) {
+        // 1. 组装 system_prompt = base_prompt + 技能目录段 + 工具清单段 + 冷记忆段 + 温记忆段
+        //    + 已激活技能段 + 任务锚点段
         let prompt = self.build_system_prompt(
             &req.tools,
             memory.cold_section.as_deref(),
             memory.warm_section.as_deref(),
+            skill_section,
             session.last_user_message(),
         );
 
@@ -75,16 +89,21 @@ impl ContextBuilder {
 
     /// 组装完整 system_prompt（按优先级顺序拼接，段落间空行分隔）
     ///
-    /// 段落顺序固定：base → 工具清单 → 冷记忆 → 温记忆 → 任务锚点（尾部锚点
-    /// 让 LLM 在推理最末端仍能看到原始目标，不容易被后续 tool_result 淹没）。
+    /// 段落顺序固定：base → 技能目录 → 工具清单 → 冷记忆 → 温记忆 → 已激活技能 → 任务锚点
+    /// （catalog 放工具清单前：先知道"有什么技能"，再看"有什么工具"；
+    ///  激活段放记忆后、锚点前：详细指令接近推理末端，不易被中间内容淹没）
     fn build_system_prompt(
         &self,
         tools: &[ToolSpec],
         cold_section: Option<&str>,
         warm_section: Option<&str>,
+        skill_section: &str,
         task_anchor: &str,
     ) -> String {
         let mut parts = vec![self.base_prompt.clone()];
+        if !self.skill_catalog.is_empty() {
+            parts.push(self.skill_catalog.clone());
+        }
         let tool_section = build_tool_section(tools);
         if !tool_section.is_empty() {
             parts.push(tool_section);
@@ -94,6 +113,9 @@ impl ContextBuilder {
         }
         if let Some(s) = warm_section {
             parts.push(s.to_string());
+        }
+        if !skill_section.is_empty() {
+            parts.push(skill_section.to_string());
         }
         if !task_anchor.is_empty() {
             parts.push(format!(

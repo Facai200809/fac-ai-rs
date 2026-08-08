@@ -23,6 +23,8 @@
 | 005 | [取消轮次预算限制](./005-cancel-turn-budget-limit.md) | Accepted | 2026-08-07 | 轮次上限默认无限制，机制保留，成本上限仍作终止条件 |
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
 | 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷从自研格式切换为 AG-UI 事件 JSON，sink 边界编码 |
+| 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Accepted | 2026-08-07 | Skill 扩展层遵循 Agent Skills 开放标准，三来源供给、专用激活工具、渐进式披露 |
+| 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
 
 ## 历史决策前身（docs/design/，不迁移）
 
@@ -35,6 +37,8 @@
 | [agent-context-management.md](../docs/design/agent-context-management.md) | Agent 上下文管理设计 |
 | [方案对比.md](../docs/design/方案对比.md) | 方案对比分析 |
 | [origin-idea.md](../docs/design/origin-idea.md) | 原始构想 |
+| [skill-扩展层-方案设计.md](../docs/design/skill-扩展层-方案设计.md) | Skill 扩展层方案设计（调研 + 设计，ADR-008 依据） |
+| [mcp-扩展层-方案设计.md](../docs/design/mcp-扩展层-方案设计.md) | MCP 扩展层方案设计（调研 + 设计，ADR-009 依据） |
 
 ## 如何新增 / 更新决策
 

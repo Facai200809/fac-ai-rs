@@ -38,6 +38,12 @@ pub struct ToolContext {
 
     /// 当前轮次号（batch 内相对轮次，用于预算追踪）
     pub turn: usize,
+
+    /// skill 管理器引用（activate_skill 工具使用；LoopEngine dispatch 前补充）
+    ///
+    /// `Session::tool_context()` 默认 None（既有调用方零改动），
+    /// LoopEngine 在调度工具前统一注入（plan 08 决策 D3）。
+    pub skills: Option<std::sync::Arc<crate::agent::external::skill::SkillManager>>,
 }
 
 /// 统一工具接口——内置工具、MCP 工具、A2A agent 都实现此 trait

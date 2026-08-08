@@ -23,6 +23,7 @@
 //! - [`repl_stream`]：REPL 流式事件渲染（cli/repl.rs 的 render_stream_event）。
 //! - [`agui_schema`]：AG-UI wire 类型（shared/schema/agui.rs 序列化/信封）。
 //! - [`agui_sink`]：AG-UI 翻译层（stream_sink.rs 的 RunState::on_event）。
+//! - [`skill`]：skill 扩展层（共享类型 / frontmatter 解析 / 目录扫描 / SkillManager / activate_skill）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -52,3 +53,4 @@ pub mod user_role;
 pub mod db_reader;
 pub mod jwt_auth;
 pub mod role_auth;
+pub mod skill;

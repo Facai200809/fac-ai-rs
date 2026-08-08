@@ -25,6 +25,8 @@ pub mod provider;
 pub mod loop_engine;
 /// 上下文管理（plan 03，依据 ADR-002 重构）：ContextBuilder / MemoryInjector / OutputTruncator
 pub mod context;
+/// 外部扩展（plan 08）：Skill 扩展层（MCP / A2A 后续计划接入）
+pub mod external;
 /// 可复用会话（交互式验证 REPL / 多轮对话）：AgentSession
 pub mod repl;
 
@@ -96,13 +98,16 @@ pub async fn run_loop(
         }
         None => {
             // ── 纯内存模式（不连 DB，不持久化） ──
-            let registry = build_registry(cfg, None);
+            let mut registry = build_registry(cfg, None);
+            // 技能装配（启用时：内置种子落盘 + 扫描 + 注册 activate_skill；失败不阻断）
+            let skills = build_skills(cfg, &mut registry, None, 1).await?;
             // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
             let ctx_cfg = context::ContextConfig {
                 base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
                 max_context_window: cfg.agent.max_context_window,
                 max_warm_records: cfg.agent.max_warm_records,
                 tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
+                skills,
             };
             let session_config = session::SessionConfig {
                 system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
@@ -146,8 +151,10 @@ async fn build_persistent_engine(
     mark_running: bool,
 ) -> anyhow::Result<(loop_engine::LoopEngine, session::Session)> {
     let db = crate::shared::db::connector::connect(&cfg.database).await?;
-    let registry = build_registry(cfg, Some(db.clone()));
-    let ctx = crate::agent::store::ConversationContext::new(db, conversation_id).await?;
+    let ctx = crate::agent::store::ConversationContext::new(db.clone(), conversation_id).await?;
+    let mut registry = build_registry(cfg, Some(db.clone()));
+    // 技能装配（持久化模式合并租户技能；失败不阻断）
+    let skills = build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?;
     if mark_running {
         ctx.update_status("running", 0, 0.0).await?;
     }
@@ -183,6 +190,7 @@ async fn build_persistent_engine(
         max_context_window: cfg.agent.max_context_window,
         max_warm_records: cfg.agent.max_warm_records,
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
+        skills,
     };
     let engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink, ctx_cfg);
     Ok((engine, session))
@@ -227,6 +235,41 @@ fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::Tool
         cfg.agent.search_api_key.as_deref(),
     );
     registry
+}
+
+/// 装配技能组件（plan 08 步骤 6）
+///
+/// - `skill_enable == false` → 返回 None（行为与现状一致，不注入 catalog、不注册工具）
+/// - 启用时：内置种子幂等落盘 → 汇总技能（目录 + DB 租户）→ 注册 activate_skill 工具
+/// - 装配失败仅 warn 并返回 None（技能是增强能力，不阻断 agent 启动）
+pub(crate) async fn build_skills(
+    cfg: &AppConfig,
+    registry: &mut tool::ToolRegistry,
+    db: Option<&sea_orm::DatabaseConnection>,
+    tenant_id: i64,
+) -> anyhow::Result<Option<Arc<external::skill::SkillManager>>> {
+    if !cfg.agent.skill_enable {
+        return Ok(None);
+    }
+    let skills_root = PathBuf::from(&cfg.agent.workspace).join("skills");
+    match external::skill::build_manager(
+        db,
+        tenant_id,
+        &skills_root,
+        cfg.agent.skill_max_catalog,
+        cfg.agent.skill_trust_workspace,
+    )
+    .await
+    {
+        Ok(manager) => {
+            manager.register_activator(registry);
+            Ok(Some(manager))
+        }
+        Err(e) => {
+            tracing::warn!("技能装配失败，跳过（{e}）");
+            Ok(None)
+        }
+    }
 }
 
 /// 构造 Hook 引擎（审计 + 死循环检测）

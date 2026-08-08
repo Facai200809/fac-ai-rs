@@ -112,3 +112,36 @@ pub mod run_snapshot {
         Tenant,
     }
 }
+
+/// 多租户技能元数据表（plan 08 步骤 7）
+///
+/// 记录技能的 catalog 元数据与启用状态；技能资源文件落在沙箱文件系统
+/// （`base_dir` 指向资源根目录），DB 只存元数据。
+/// `tenant_id = 0` 表示平台级（内置/远程安装的公共技能）。
+pub mod agent_skill {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_skills", {
+        name: String,
+        description: String,
+        /// 技能资源根目录绝对路径（SKILL.md 位于 base_dir/SKILL.md）
+        base_dir: String,
+        /// 来源：builtin / tenant / remote
+        source: String,
+        /// 信任级：high / medium / low
+        trust_level: String,
+        version: String,
+        author: String,
+        enabled: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}

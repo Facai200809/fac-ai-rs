@@ -69,3 +69,5 @@ rpassword = "7"
 
 # ── 交互式 REPL ──
 rustyline = "15"
+serde_yml = "0.0.13"
+git2 = "0.21.0"

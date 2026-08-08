@@ -27,6 +27,7 @@ pub mod m20260806_000001_run_snapshots;
 pub mod m20260806_000002_resume_decisions;
 pub mod m20260807_000001_unlimited_turns_default;
 pub mod m20260807_000002_batch_turn_counting;
+pub mod m20260807_000003_agent_skills;
 
 use sea_orm_migration::prelude::*;
 
@@ -48,6 +49,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260806_000002_resume_decisions::Migration),
             Box::new(m20260807_000001_unlimited_turns_default::Migration),
             Box::new(m20260807_000002_batch_turn_counting::Migration),
+            Box::new(m20260807_000003_agent_skills::Migration),
         ]
     }
 }

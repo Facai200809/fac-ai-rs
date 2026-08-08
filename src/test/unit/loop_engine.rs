@@ -19,7 +19,7 @@ use crate::agent::session::{RunStatus, Session, SessionConfig, SuspendedCall};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
-use crate::shared::schema::chat::{ConversationHistory, Message, MessageRole, ToolCall, ToolResult};
+use crate::shared::schema::chat::{ConversationHistory, MessageRole, ToolCall, ToolResult};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
