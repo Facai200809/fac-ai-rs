@@ -25,6 +25,7 @@
 | 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷从自研格式切换为 AG-UI 事件 JSON，sink 边界编码 |
 | 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Accepted | 2026-08-07 | Skill 扩展层遵循 Agent Skills 开放标准，三来源供给、专用激活工具、渐进式披露 |
 | 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
+| 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

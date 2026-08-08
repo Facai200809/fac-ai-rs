@@ -41,7 +41,16 @@ pub async fn connect(cfg: &DatabaseConfig) -> anyhow::Result<DatabaseConnection>
         .min_connections(2) // 保持常驻连接：避免高频建连（远程网络 RTT 高时尤其重要）
         .acquire_timeout(Duration::from_secs(10)) // 池忙时快速失败，不无限等待
         .connect_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(300));
+        // idle_timeout 须短于典型 NAT/防火墙断连时间（60~120s），
+        // 否则空闲连接在被回收前就已被网络设备静默断开，沦为僵尸连接。
+        .idle_timeout(Some(Duration::from_secs(120)))
+        // max_lifetime 强制连接定期重建，是僵尸连接的最终兜底——
+        // 无论是否空闲，存活超过此值的连接一律销毁重建。
+        // 不设则连接永不过期，远程网络下半开 TCP 连接会无限堆积，
+        // 最终池中全是僵尸导致 acquire_timeout 超时。
+        .max_lifetime(Some(Duration::from_secs(300)))
+        // 获取连接前执行 SELECT 1 健康检查，僵尸连接在此被淘汰。
+        .test_before_acquire(true);
 
     let db = Database::connect(opt).await?;
     // 仅记录 host:port，不泄露含密码的完整连接串（coding-rule.md §4）。
