@@ -118,6 +118,15 @@ pub enum AguiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         code: Option<String>,
     },
+
+    /// 透传外部/自定义事件（对应 AG-UI RAW；ArtifactSink 产物事件走此变体）
+    Raw {
+        /// 事件载荷（自由 JSON，包含自定义 type 字段）
+        event: serde_json::Value,
+        /// 来源标识（ArtifactSink 固定 "artifact"）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
 }
 
 /// RUN_FINISHED 的结果类型（官方 outcome 判别）

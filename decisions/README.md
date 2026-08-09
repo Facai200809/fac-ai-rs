@@ -26,6 +26,9 @@
 | 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Accepted | 2026-08-07 | Skill 扩展层遵循 Agent Skills 开放标准，三来源供给、专用激活工具、渐进式披露 |
 | 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
 | 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
+| 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
+| 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展与 chat 改造 MUST 遵循 AG-UI 标准事件名与语义定义 |
+| 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Accepted | 2026-08-09 | 装饰器旁路监听 ToolCall，DSL 匹配转译为 RAW 产物事件 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

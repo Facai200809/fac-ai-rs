@@ -316,3 +316,55 @@ fn 完整序列_事件类型顺序与映射一致() {
     let seqs: Vec<u64> = all.iter().map(|e| e.sequence).collect();
     assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
 }
+
+// ── Custom → RAW 翻译（plan 10 ArtifactSink 专用） ──
+
+#[test]
+fn custom事件_翻译为raw且source为artifact() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let customs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Custom {
+            event_type: "artifact-class-plan-start".into(),
+            payload: serde_json::json!({ "artifactId": "artifact_abc123" }),
+        },
+    );
+
+    assert_eq!(customs.len(), 1);
+    match &customs[0].event {
+        AguiEvent::Raw { event, source } => {
+            assert_eq!(event["type"], "artifact-class-plan-start");
+            assert_eq!(event["artifactId"], "artifact_abc123");
+            assert_eq!(source.as_deref(), Some("artifact"));
+        }
+        other => panic!("期望 RAW，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn custom事件_content合并payload字段到raw_event() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let customs = run.on_event(
+        &meta(2),
+        &AgentStreamEvent::Custom {
+            event_type: "artifact-class-plan-content".into(),
+            payload: serde_json::json!({
+                "artifactId": "artifact_abc123",
+                "delta": "<html>"
+            }),
+        },
+    );
+
+    assert_eq!(customs.len(), 1);
+    match &customs[0].event {
+        AguiEvent::Raw { event, .. } => {
+            assert_eq!(event["type"], "artifact-class-plan-content");
+            assert_eq!(event["delta"], "<html>");
+        }
+        _ => panic!("期望 RAW"),
+    }
+}

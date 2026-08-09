@@ -320,6 +320,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | end | `TextEnd { message_id, whole }` | `ReasonEnd { message_id }` | `ToolEnd { message_id }` |
 
 外加流级别事件（无 message_id）：`StreamStart` / `StreamEnd { stop_reason }` / `StreamError { error }`。
+外加自定义产物事件：`Custom { event_type, payload }`（ArtifactSink 产出，翻译为 AG-UI RAW）。
 
 - `message_id`：text/reason 用 UUID，tool 用 `tool_call_id`。
 - `meta`：TextStart 的可选信封头，当前始终 `None`，后续扩展占位。
@@ -350,6 +351,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | `ToolEnd { message_id }` | `TOOL_CALL_END { toolCallId }` | — |
 | `StreamEnd { stop_reason }` | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | stopReason 为扩展字段 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
+| `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
 
 契约规则：
 
@@ -357,6 +359,19 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 - run 状态仅存在于 sink 内存（`Mutex<Option<RunState>>`）：`StreamStart` 重建、`StreamError` 清空、`StreamEnd` 保留供下轮血缘；进程崩溃后下轮自然重建（redis 无状态）。
 - wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
 - 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
+
+### ArtifactSink 产物流拦截（ADR-013）
+
+持久化模式下，若 tenant 配置了 `agent_artifact_rules` 规则，RedisStreamSink 会被 ArtifactSink 装饰器包装：
+
+- **装饰器模式**：ArtifactSink 包装 RedisStreamSink（inner），主流原样透传，旁路通过 mpsc channel 异步处理。redis 发布出口仍只有 inner sink。
+- **不阻塞主流**：emit 只多一个 `sender.send()`（非阻塞），旁路的 JSON 增量解析、状态机全在独立 tokio task 里跑。
+- **DSL 驱动**：规则从 DB 按 tenant_id 加载（启动时一次），匹配 `tool_name` + `args` 键值，输出自定义事件前缀 + 流式字段。
+- **保守匹配**：ToolStart 入跟踪列表（Pending）→ ToolDelta 累积 20 次才尝试解析 → args 匹配则进入 Active 状态发 start → 后续 delta 提取 stream_field 增量发 content → ToolEnd 解压完整 args 发 end。
+- **独立 artifact_id**：匹配成功后分配独立 UUID（`artifact_{uuid}`），不复用 tool_call_id。
+- **source 固定 `"artifact"`**：产物 RAW 事件的 source 字段固定为 `"artifact"`（本链路专用）。
+- **规则为空不装配**：tenant 无规则时 RedisStreamSink 直接使用，零开销。
+- **规则加载失败降级**：DB 查询失败时 warn 并降级为 RedisStreamSink（不阻断 agent 启动）。
 
 ### StopReason 枚举
 

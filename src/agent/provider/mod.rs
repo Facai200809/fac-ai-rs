@@ -24,6 +24,14 @@ pub mod extra;
 pub mod demo;
 /// 流式事件 sink 实现（NoopSink / RedisStreamSink）
 pub mod stream_sink;
+/// JSON 增量字段提取器（ArtifactSink 专用）
+pub mod json_extractor;
+/// 产物流跟踪状态机（ArtifactSink 专用）
+pub mod artifact_processor;
+/// 产物流拦截装饰器（ArtifactSink）
+pub mod artifact_sink;
+/// 产物拦截规则查询（agent 层 entity-specific reader）
+pub mod artifact_rule;
 
 pub use provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
 pub use stream_sink::{NoopSink, RedisStreamSink};

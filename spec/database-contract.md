@@ -129,6 +129,8 @@
 >
 > `agent_mcp_servers` 属管理路径（CLI）+ 诊断写（装配回写 status / last_error / last_synced_at），LoopEngine 首 turn 读取启用 server 列表进行装配（ADR-009）。
 
+| `agent_artifact_rules` | 多租户 | `match_tool_name`（匹配工具名）, `match_args`（JSONB，匹配 args 键值对）, `event_prefix`（自定义事件 type 前缀）, `stream_field`（流式输出字段名，可空）, `enabled` —— ArtifactSink DSL 规则（ADR-013）；agent 启动时按 tenant_id 加载一次，不热更新 |
+
 ### memory 模块
 
 | 表名 | 类型 | 业务字段 |

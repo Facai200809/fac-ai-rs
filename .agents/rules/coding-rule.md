@@ -202,3 +202,41 @@ ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q
 # §行为契约同步 由 selfcheck.sh 自动检测（含自动修补），无需手工命令
 bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast
 ```
+
+## 13. AG-UI 协议合规（红线）
+
+> 决策依据：[ADR-012](../../decisions/012-ag-ui-protocol-compliance.md)；协议说明书：[docs/research/ag-ui-协议说明书.md](../../docs/research/ag-ui-协议说明书.md)。
+> 项目使用 AG-UI 协议构建智能体流式输出体系，所有事件扩展与 chat 相关接口改造 **MUST** 严格遵循 AG-UI 标准协议规范。
+
+### 13.1 强制约束（MUST）
+
+- 流式事件 `type` 字段 **MUST** 使用官方 `SCREAMING_SNAKE_CASE` 事件名（如 `TEXT_MESSAGE_CONTENT`、`RUN_STARTED`、`TOOL_CALL_END`），**禁止自创事件名**。
+- 事件字段 **MUST** 遵循官方 schema：字段名 camelCase、含义与可选/必选对齐官方定义。
+- 事件适用场景 **MUST** 遵循官方语义：
+  - 三段式流（`*_START` → `*_CONTENT`/`*_ARGS` → `*_END`）用于文本消息、工具调用、推理消息；
+  - 快照-增量（`*_SNAPSHOT` / `*_DELTA`）用于状态与活动同步；
+  - `RUN_STARTED` / `RUN_FINISHED` / `RUN_ERROR` 是必发边界事件。
+- 新增能力 **MUST** 优先映射到官方已有事件类型（含 Draft 事件）；仅当官方协议确实无对应类型时，方可使用 `CUSTOM` 事件扩展，并在 commit / ADR 中说明依据。
+- 所有 wire 事件类型定义 **MUST** 集中在 `shared/schema/agui.rs`，翻译逻辑在 `agent/provider/stream_sink.rs`。
+
+### 13.2 禁止项（MUST NOT）
+
+- **MUST NOT** 自创事件 type 名（如 `TEXT_DELTA`、`STREAM_CHUNK` 等非官方值）。
+- **MUST NOT** 篡改标准字段的语义（如把 `messageId` 用于非消息标识用途）。
+- **MUST NOT** 使用已废弃事件（`THINKING_*` 系列，1.0.0 将移除），**MUST** 使用 `REASONING_*` 替代。
+- **MUST NOT** 在 `shared/schema/agui.rs` 之外的地方定义新的 wire 事件 type。
+
+### 13.3 扩展字段规则
+
+- AG-UI schema 带 `passthrough`，允许自定义扩展字段（如 `sequence`、`sessionId`、`turn`、`stopReason`）。
+- 扩展字段 **MUST** 以 camelCase 命名，**MUST NOT** 与标准字段重名。
+- 扩展字段是可选的补充信息，消费端可忽略；标准字段不得被省略或语义覆盖。
+
+### 13.4 自检命令
+
+```bash
+# 检查 agui.rs 中事件 type 是否均为官方 SCREAMING_SNAKE_CASE（人工核对协议说明书）
+grep -n 'SCREAMING_SNAKE_CASE' src/shared/schema/agui.rs
+# 检查是否存在已废弃的 THINKING_* 事件（应无输出）
+grep -rni 'thinking_' src/shared/schema/agui.rs src/agent/provider/stream_sink.rs
+```

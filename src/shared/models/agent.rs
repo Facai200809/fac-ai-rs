@@ -181,3 +181,33 @@ pub mod agent_mcp_server {
         Tenant,
     }
 }
+
+/// 多租户产物拦截规则表（plan 10）
+///
+/// 记录 ArtifactSink 的 DSL 匹配规则；agent 启动时按 tenant_id 加载一次。
+/// `match_args` 存储为 JSONB，包含需精确匹配的 args 键值对。
+pub mod agent_artifact_rule {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_artifact_rules", {
+        /// 匹配的工具名称
+        match_tool_name: String,
+        /// 匹配的 args 键值对（JSONB）
+        match_args: Json,
+        /// 自定义事件 type 前缀
+        event_prefix: String,
+        /// 流式输出字段名（可空）
+        stream_field: Option<String>,
+        enabled: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}

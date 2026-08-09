@@ -113,11 +113,33 @@ impl AgentSession {
 
         // 持久化模式用 RedisStreamSink——流式事件发布到 redis pub/sub
         let redis_pool = crate::shared::redis::connector::create_pool(&cfg.redis)?;
-        let sink = Arc::new(RedisStreamSink::new(
+        let redis_sink = Arc::new(RedisStreamSink::new(
             redis_pool,
             conversation_id,
             session.id.clone(),
         ));
+
+        // 查询 artifact 规则，有规则则包装 ArtifactSink
+        let sink: Arc<dyn crate::agent::provider::StreamEventSink> = {
+            let rules = crate::agent::provider::artifact_rule::list_enabled_by_tenant(
+                &db,
+                ctx.tenant_id(),
+            )
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "artifact 规则加载失败，跳过产物拦截");
+                vec![]
+            });
+            if rules.is_empty() {
+                redis_sink // 无规则——直接用 RedisStreamSink（零开销）
+            } else {
+                tracing::info!(rule_count = rules.len(), "装配 ArtifactSink 产物拦截器");
+                Arc::new(crate::agent::provider::artifact_sink::ArtifactSink::new(
+                    redis_sink,
+                    rules,
+                ))
+            }
+        };
 
         let mut ctx_cfg = ctx_config(cfg);
         ctx_cfg.skills = skills;

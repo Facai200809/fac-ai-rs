@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod agui;
+pub mod artifact;
 pub mod common;
 pub mod chat;
 pub mod memory;

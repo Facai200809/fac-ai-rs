@@ -684,6 +684,8 @@ pub(crate) fn render_stream_event(event: &AguiEvent) -> String {
         } => format!("\n{ANSI_CYAN}[工具] {tool_call_name}{ANSI_RESET} "),
         AguiEvent::ToolCallArgs { delta, .. } => format!("{ANSI_CYAN}{delta}{ANSI_RESET}"),
         AguiEvent::ToolCallEnd { .. } => "\n".into(),
+        // RAW 事件（产物事件）——REPL 终端不渲染，前端自行解析
+        AguiEvent::Raw { .. } => String::new(),
     }
 }
 
