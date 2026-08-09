@@ -77,6 +77,8 @@ pub struct SystemInfo {
 /// 租户（根实体，无 tenant_id）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Tenant {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
     pub name: String,
     pub status: String,
@@ -90,13 +92,19 @@ model_dto!(Tenant, crate::shared::models::system::tenant::Model, {
 /// 用户（不含 password_hash）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct User {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
     pub username: String,
     pub role: UserRole,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
+    #[schema(value_type = Option<String>)]
     pub group_id: Option<i64>,
     pub status: String,
     pub created_at: i64,
@@ -144,7 +152,11 @@ pub struct LoginResponse {
 /// 用户组（用于群体记忆，如家庭 / 班级 / 开发小组）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Group {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
     pub name: String,
     pub description: Option<String>,
@@ -158,8 +170,14 @@ model_dto!(Group, crate::shared::models::system::group::Model, {
 /// 访问日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AccessLog {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub user_id: i64,
     pub method: String,
     pub path: String,
@@ -176,8 +194,14 @@ model_dto!(AccessLog, crate::shared::models::system::access_log::Model, {
 /// 智能体日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AgentLog {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub conversation_id: i64,
     pub level: String,
     pub module: String,
@@ -245,9 +269,10 @@ pub struct UpdateGroupRequest {
 }
 
 /// 创建访问日志请求
+///
+/// 不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAccessLogRequest {
-    pub user_id: i64,
     pub method: String,
     pub path: String,
     pub status_code: i32,

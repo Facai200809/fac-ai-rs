@@ -26,6 +26,7 @@
 //! - [`skill`]：skill 扩展层（共享类型 / frontmatter 解析 / 目录扫描 / SkillManager / activate_skill）。
 //! - [`mcp`]：MCP 扩展层（schema 序列化 / 类型转换）。
 //! - [`mcp_store`]：MCP store 密钥加解密（AES-256-GCM 往返 / 边界条件）。
+//! - [`snowflake_serde`]：雪花 ID 序列化为 string（ADR-015，响应 DTO ID 字段类型）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -63,3 +64,4 @@ pub mod mcp_store;
 pub mod chat_handler;
 pub mod sse_bridge;
 pub mod worker_job;
+pub mod snowflake_serde;

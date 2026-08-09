@@ -51,20 +51,30 @@ pub enum MemoryZone {
 /// - hot：当前会话临时态（`conversation_id` 绑定当前对话）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MemoryRecord {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
     pub zone: MemoryZone,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub entity_id: i64,
     pub entity_type: String,
     pub key: String,
     pub value: String,
     /// cold / warm 的来源溯源
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
+    #[schema(value_type = Option<String>)]
     pub source_conversation_id: Option<i64>,
     /// cold 的置信度（warm / hot 为 None）
     pub confidence: Option<f64>,
     /// warm 的过期时间（cold / hot 为 None）
     pub expires_at: Option<i64>,
     /// hot 的当前会话绑定（cold / warm 为 None）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
+    #[schema(value_type = Option<String>)]
     pub conversation_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,

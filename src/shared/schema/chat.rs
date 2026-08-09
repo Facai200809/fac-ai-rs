@@ -272,8 +272,14 @@ pub enum ConversationStatus {
 /// 对话
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Conversation {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub user_id: i64,
     pub title: String,
     pub model: String,
@@ -296,8 +302,14 @@ model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
 /// `content` 为 `Vec<ContentBlock>`，通过 serde 序列化为 JSONB 存储。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MessageRecord {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub conversation_id: i64,
     pub role: String,
     pub content: Vec<ContentBlock>,
@@ -350,9 +362,10 @@ pub struct UpdateMessageRequest {
 }
 
 /// 创建对话请求
+///
+/// 不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateConversationRequest {
-    pub user_id: i64,
     pub title: String,
     pub model: String,
     pub system_prompt: Option<String>,

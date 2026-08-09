@@ -14,8 +14,14 @@ use crate::shared::schema::model_dto;
 /// 是否被 Hook 拦截、执行耗时等。支持按 conversation 回放执行轨迹。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ToolExecutionRecord {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub tenant_id: i64,
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub conversation_id: i64,
     pub turn: i32,
     pub tool_name: String,

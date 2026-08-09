@@ -10,6 +10,7 @@ pub mod common;
 pub mod chat;
 pub mod memory;
 pub mod mcp;
+pub mod serde_helpers;
 pub mod skill;
 pub mod stream;
 pub mod system;

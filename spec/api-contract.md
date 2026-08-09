@@ -110,6 +110,7 @@ HTTP Request
 - `make_active` 闭包接收 `(&AppState, &AuthUser, &RequestBody)`，返回 `ActiveModel`。
 - **MUST** 调用 `req.auth()` 获取认证用户（无有效 token → 401）。
 - 多租户表 **MUST** 从 `AuthUser.tenant_id` 填充 `tenant_id`，**MUST NOT** 从请求体读取。
+- 绑定用户归属的资源（如 conversation）**MUST** 从 `AuthUser.user_id` 填充 `user_id`，**MUST NOT** 从请求体读取（ADR-016）。
 - 成功返回 `200` + DTO（含自动生成的 `id` / 时间戳）。
 
 ### Update 端点行为
@@ -171,6 +172,8 @@ HTTP Request
 | PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
+> **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model` / `system_prompt`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
+>
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
@@ -320,6 +323,16 @@ Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），�
 - 所有对外 DTO **MUST NOT** 包含 `deleted_at`（内部软删字段）。
 - `User` DTO **MUST NOT** 包含 `password_hash`（敏感信息）。
 - DTO 与 Entity 之间的转换通过 `model_dto!` 宏显式声明字段映射。
+
+### 雪花 ID 序列化保证（ADR-015）
+
+- 所有响应 DTO 中的**雪花 ID 字段**（主键与外键，量级超 2^53）**MUST** 序列化为 JSON **string**，不得以数字形式返回前端。
+  - 约束根源：JavaScript `Number.MAX_SAFE_INTEGER`（2^53−1）无法精确表示 19 位雪花 ID（~10^18），数字传输会精度截断。
+  - 涉及字段示例：`id` / `tenant_id` / `user_id` / `conversation_id` / `entity_id` / `group_id` / `source_conversation_id` 等。
+- **时间戳字段**（`created_at` / `updated_at` / `expires_at`，毫秒级 i64）与**小整数字段**（`turn` / `batch` / `token_count` / `status_code` / `expires_in` 等）**MUST NOT** 转为 string，保持数字类型。
+- 序列化转换发生在 JSON 边界：Rust DTO 字段类型保持 `i64`，`model_dto!` 宏与 `From<Model>` 实现不受影响；仅序列化输出为 string。
+- OpenAPI schema 生成时，雪花 ID 字段 **MUST** 标注为 `value_type = String`，确保 Swagger 文档类型正确。
+- **SSE 流（`/chat`）例外**：gateway SSE 桥接原样转发 redis 上的 AG-UI wire 事件（`AguiEnvelope`），其 ID 类字段（`threadId` / `runId` / `messageId`）天然为 String，**无需额外处理**；agent 内部信封 `StreamEventEnvelope`（含 i64 `conversation_id`）在 PUBLISH 前已被翻译，不到前端。
 
 ---
 
