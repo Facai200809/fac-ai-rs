@@ -289,6 +289,65 @@ impl LoopEngine {
             session.restore_from_snapshot(restore);
         }
 
+        // ── StreamStart：确保 RUN_STARTED 是 SSE 流的第一个事件 ──
+        // AG-UI 协议要求每个 run 以 RUN_STARTED 开头；后续 MESSAGES_SNAPSHOT /
+        // Suspended 等事件必须在 RUN_STARTED 之后。
+        // stream_sink 首次收到 StreamStart 时分配 runId 并发 RUN_STARTED；
+        // provider.chat_stream 内部的后续 StreamStart 被抑制（run_id 已非空）。
+        let _ = self.event_sink.emit(AgentStreamEvent::StreamStart).await;
+
+        // ── 闭环兜底：run_core 出错时补发 StreamError 确保流正常关闭 ──
+        // StreamStart 已发（RUN_STARTED），如果后续 consume_and_replay /
+        // MCP 装配 / run_inner 内部非 LLM 异常导致 Err，SSE 流将无终态事件。
+        // 此处统一 catch，补发 StreamError + 持久化 failed + 返回 Failed。
+        let outcome = match self.run_core(session, &effective_input).await {
+            Ok(o) => o,
+            Err(e) => {
+                let reason = format!("{e:#}");
+                tracing::error!(error = %reason, "run_core 出错，补发 StreamError 闭环");
+                let _ = self
+                    .event_sink
+                    .emit(AgentStreamEvent::StreamError {
+                        error: reason.clone(),
+                    })
+                    .await;
+                // 持久化 failed 状态（best-effort，失败仅 warn）
+                if let Some(ref store) = self.store {
+                    let _ = store
+                        .checkpoint(&CheckpointDelta {
+                            messages: Vec::new(),
+                            tool_executions: Vec::new(),
+                            status: "failed".into(),
+                            batch: session.budget.batch as i32,
+                            turn: session.budget.turns as i32,
+                            total_turns: session.budget.total_turns as i32,
+                            cost_usd: session.budget.cost_usd,
+                            state: None,
+                        })
+                        .await;
+                }
+                LoopOutcome::Failed {
+                    reason,
+                    turns: session.budget.turns,
+                    cost_usd: session.budget.cost_usd,
+                    partial: None,
+                }
+            }
+        };
+
+        Ok(outcome)
+    }
+
+    /// run 主流程核心逻辑（StreamStart 之后的部分）
+    ///
+    /// 从 P2-04 历史消息快照到最终 checkpoint 落盘，包含所有业务逻辑。
+    /// 调用方（`run`）负责在调用前发 StreamStart，并在本方法返回 Err 时
+    /// 补发 StreamError 确保流闭环。
+    async fn run_core(
+        &self,
+        session: &mut Session,
+        effective_input: &str,
+    ) -> anyhow::Result<LoopOutcome> {
         // ── P2-04: 推送历史消息快照 ──
         // 持久化模式 + 非恢复路径（非 Waiting 状态）+ 有历史消息时推送 MESSAGES_SNAPSHOT。
         // resume 场景（Waiting 状态）前端已有历史，不重复推送。
@@ -321,7 +380,7 @@ impl LoopEngine {
         // 追加用户输入（resume 等恢复入口传空串 → 跳过，避免写入空用户消息）
         let mut seed_messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         if has_input {
-            let user_msg = Message::user(&effective_input);
+            let user_msg = Message::user(effective_input);
             session.append(user_msg.clone());
             seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
         }

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { CopilotKit } from "@copilotkit/react-core";
+import { useInterrupt } from "@copilotkit/react-core/v2";
 import { CopilotChat } from "@copilotkit/react-ui";
 
 // ── 常量 ────────────────────────────────────────────────
@@ -128,6 +129,145 @@ function LoginForm({ onLogin }: { onLogin: (auth: AuthState) => void }) {
   );
 }
 
+// ── ask_user 中断卡片（自动渲染在 CopilotChat 内部） ────
+
+/**
+ * 后端 ask_user 工具挂起后，sink 发 RUN_FINISHED { outcome: interrupt }，
+ * interrupt.metadata 包含原始工具参数：{ question, type, options }。
+ * useInterrupt 自动捕获并在聊天流中渲染卡片。
+ */
+function AskUserInterrupt() {
+  useInterrupt({
+    render: ({ interrupt, resolve, cancel }) => {
+      const meta = interrupt?.metadata as
+        | { question?: string; type?: string; options?: string[] }
+        | undefined;
+      const question =
+        meta?.question || interrupt?.message || "等待输入…";
+      const type = meta?.type || "text";
+      const options = meta?.options || [];
+
+      return (
+        <AskUserCard
+          question={question}
+          type={type}
+          options={options}
+          onResolve={(answer) => resolve(answer)}
+          onCancel={() => cancel()}
+        />
+      );
+    },
+  });
+
+  return null;
+}
+
+/** 提问卡片——支持单选 / 多选 / 简答三种类型 */
+function AskUserCard({
+  question,
+  type,
+  options,
+  onResolve,
+  onCancel,
+}: {
+  question: string;
+  type: string;
+  options: string[];
+  onResolve: (answer: string | string[]) => void;
+  onCancel: () => void;
+}) {
+  const [textValue, setTextValue] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const handleSubmit = () => {
+    if (type === "multi_select") {
+      onResolve(selected);
+    } else {
+      // single_select: selected[0]; text: textValue
+      onResolve(type === "text" ? textValue : selected[0]);
+    }
+  };
+
+  const toggleOption = (opt: string) => {
+    if (type === "single_select") {
+      setSelected([opt]);
+    } else {
+      setSelected((prev) =>
+        prev.includes(opt) ? prev.filter((o) => o !== opt) : [...prev, opt],
+      );
+    }
+  };
+
+  const canSubmit =
+    type === "text" ? textValue.trim().length > 0 : selected.length > 0;
+
+  return (
+    <div className="my-3 rounded-xl border border-sky-500/40 bg-gradient-to-br from-sky-950/60 to-slate-900 p-4 shadow-lg">
+      {/* 问题 */}
+      <div className="mb-3 flex items-start gap-2">
+        <span className="mt-0.5 text-lg">❓</span>
+        <p className="flex-1 text-sm text-slate-100">{question}</p>
+      </div>
+
+      {/* 选项区 */}
+      {type === "text" && (
+        <textarea
+          value={textValue}
+          onChange={(e) => setTextValue(e.target.value)}
+          className="mb-3 w-full rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          placeholder="输入你的回答…"
+          rows={2}
+          autoFocus
+        />
+      )}
+
+      {(type === "single_select" || type === "multi_select") && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {options.map((opt) => {
+            const active = selected.includes(opt);
+            return (
+              <button
+                key={opt}
+                onClick={() => toggleOption(opt)}
+                className={`rounded-lg border px-3 py-1.5 text-sm transition-colors ${
+                  active
+                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                    : "border-slate-600 bg-slate-800 text-slate-300 hover:border-slate-500"
+                }`}
+              >
+                {type === "single_select" && (
+                  <span className="mr-1.5">{active ? "◉" : "○"}</span>
+                )}
+                {type === "multi_select" && (
+                  <span className="mr-1.5">{active ? "☑" : "☐"}</span>
+                )}
+                {opt}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 操作按钮 */}
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={onCancel}
+          className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-400 hover:bg-slate-700"
+        >
+          取消
+        </button>
+        <button
+          onClick={handleSubmit}
+          disabled={!canSubmit}
+          className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-slate-700"
+        >
+          提交
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── 聊天视图（在 CopilotKit context 内） ──────────────────
 
 function ChatView({
@@ -143,6 +283,8 @@ function ChatView({
 }) {
   return (
     <div className="flex flex-col h-screen bg-slate-900">
+      {/* ask_user 中断卡片 hook（自动渲染到 CopilotChat 内部） */}
+      <AskUserInterrupt />
       {/* 顶栏 */}
       <header className="flex items-center justify-between border-b border-slate-700 px-4 py-3 bg-slate-800">
         <div className="flex items-center gap-3">

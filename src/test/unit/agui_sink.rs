@@ -561,7 +561,7 @@ fn interrupt_的_id_等于_tool_use_id() {
         &AgentStreamEvent::Suspended {
             suspended_calls: vec![SuspendedCallData {
                 tool_use_id: "call_xyz".into(),
-                tool_name: "ask_user".into(),
+                tool_name: "dangerous_action".into(),
                 args: serde_json::json!({}),
             }],
         },
@@ -580,7 +580,38 @@ fn interrupt_的_id_等于_tool_use_id() {
 }
 
 #[test]
-fn interrupt_的_reason_固定为_tool_call() {
+fn ask_user的input_required不设置tool_call_id() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "call_abc".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({"question": "?"}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        // AG-UI 官方语义：input_required 不绑定工具审计链路，toolCallId 应为 None
+        assert_eq!(interrupts[0].reason, "input_required");
+        assert!(interrupts[0].tool_call_id.is_none());
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+// ── AG-UI Reason taxonomy 分类测试 ──
+
+#[test]
+fn ask_user的interrupt_reason为input_required() {
     let mut run = RunState::new();
     run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
 
@@ -590,6 +621,33 @@ fn interrupt_的_reason_固定为_tool_call() {
             suspended_calls: vec![SuspendedCallData {
                 tool_use_id: "c1".into(),
                 tool_name: "ask_user".into(),
+                args: serde_json::json!({"question": "?"}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        assert_eq!(interrupts[0].reason, "input_required");
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn 非ask_user工具的interrupt_reason为tool_call() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "dangerous_action".into(),
                 args: serde_json::json!({}),
             }],
         },
@@ -601,6 +659,181 @@ fn interrupt_的_reason_固定为_tool_call() {
     } = &evs[0].event
     {
         assert_eq!(interrupts[0].reason, "tool_call");
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+// ── metadata 透传 + responseSchema 生成测试 ──
+
+#[test]
+fn ask_user的interrupt透传metadata() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({
+                    "question": "选择部署环境",
+                    "type": "single_select",
+                    "options": ["dev", "prod"]
+                }),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        let meta = interrupts[0]
+            .metadata
+            .as_ref()
+            .expect("interrupt 应通过 metadata 透传工具参数");
+        assert_eq!(meta["type"], "single_select");
+        assert_eq!(meta["options"], serde_json::json!(["dev", "prod"]));
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn ask_user单选题生成enum_response_schema() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({
+                    "question": "选环境",
+                    "type": "single_select",
+                    "options": ["dev", "staging", "prod"]
+                }),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        let schema = interrupts[0]
+            .response_schema
+            .as_ref()
+            .expect("单选题应生成 responseSchema");
+        assert_eq!(schema["type"], "string");
+        assert_eq!(
+            schema["enum"],
+            serde_json::json!(["dev", "staging", "prod"])
+        );
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn ask_user多选题生成array_enum_response_schema() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({
+                    "question": "选模块",
+                    "type": "multi_select",
+                    "options": ["auth", "payment"]
+                }),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        let schema = interrupts[0]
+            .response_schema
+            .as_ref()
+            .expect("多选题应生成 responseSchema");
+        assert_eq!(schema["type"], "array");
+        assert_eq!(schema["items"]["type"], "string");
+        assert_eq!(
+            schema["items"]["enum"],
+            serde_json::json!(["auth", "payment"])
+        );
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn ask_user简答题生成string_response_schema() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({"question": "请输入用户名"}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        let schema = interrupts[0]
+            .response_schema
+            .as_ref()
+            .expect("简答题应生成 responseSchema");
+        assert_eq!(schema["type"], "string");
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn ask_user的interrupt_message为question() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({"question": "请提供用户名"}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        assert_eq!(interrupts[0].message.as_deref(), Some("请提供用户名"));
     } else {
         panic!("期望 Interrupt outcome");
     }

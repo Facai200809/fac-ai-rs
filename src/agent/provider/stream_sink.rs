@@ -235,17 +235,14 @@ impl RunState {
             // ── Phase 2 事件（P2-01~P2-04）──
 
             // P2-01: Suspended → RUN_FINISHED { outcome: Interrupt }
+            //
+            // AG-UI 协议 reason 分类（官方 Reason taxonomy）：
+            // - `input_required`：agent 需要用户输入才能继续（ask_user）
+            // - `tool_call`：绑定到特定工具调用，等待审批决策（Hook Suspend 等）
             AgentStreamEvent::Suspended { suspended_calls } => {
                 let interrupts: Vec<AguiInterrupt> = suspended_calls
                     .iter()
-                    .map(|c| AguiInterrupt {
-                        id: c.tool_use_id.clone(),
-                        reason: "tool_call".into(),
-                        message: Some(format!("工具「{}」等待审批", c.tool_name)),
-                        tool_call_id: Some(c.tool_use_id.clone()),
-                        response_schema: None,
-                        expires_at: None,
-                    })
+                    .map(|c| build_interrupt(c))
                     .collect();
                 let finished_run_id = std::mem::take(&mut self.run_id);
                 vec![wrap(AguiEvent::RunFinished {
@@ -492,5 +489,78 @@ impl StreamEventSink for RedisStreamSink {
             .store(batch, std::sync::atomic::Ordering::Relaxed);
         self.turn
             .store(turn, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Interrupt 翻译辅助函数
+// ════════════════════════════════════════════════════════════════
+
+/// 将 [`SuspendedCallData`] 翻译为 [`AguiInterrupt`]。
+///
+/// 按 AG-UI 官方 Reason taxonomy 分类：
+/// - `ask_user` → `input_required`（agent 需要用户输入才能继续）。
+///   官方语义下 `input_required` **不应**设置 `toolCallId`（该字段语义为绑定
+///   tool_call 中断的审计链路——恢复时跳过 ToolCallStart/Args/End 直发
+///   ToolCallResult；ask_user 不属于此场景）。
+///   message = question 文本，responseSchema 由 [`build_ask_user_response_schema`] 按类型生成。
+/// - 其他工具 → `tool_call`（绑定到特定工具调用，等待审批决策），`toolCallId` must be set。
+///
+/// 所有中断均通过官方标准字段 `metadata` 透传工具原始参数。
+fn build_interrupt(c: &crate::shared::schema::stream::SuspendedCallData) -> AguiInterrupt {
+    if c.tool_name == "ask_user" {
+        let question = c
+            .args
+            .get("question")
+            .and_then(|v| v.as_str())
+            .unwrap_or("等待用户输入");
+        AguiInterrupt {
+            id: c.tool_use_id.clone(),
+            reason: "input_required".into(),
+            message: Some(question.to_string()),
+            tool_call_id: None, // input_required 不绑定工具审计链路
+            response_schema: Some(build_ask_user_response_schema(&c.args)),
+            metadata: Some(c.args.clone()),
+            expires_at: None,
+        }
+    } else {
+        AguiInterrupt {
+            id: c.tool_use_id.clone(),
+            reason: "tool_call".into(),
+            message: Some(format!("工具「{}」等待审批", c.tool_name)),
+            tool_call_id: Some(c.tool_use_id.clone()),
+            response_schema: None,
+            metadata: Some(c.args.clone()),
+            expires_at: None,
+        }
+    }
+}
+
+/// 根据 `ask_user` 工具参数生成 `responseSchema`（AG-UI 官方标准字段）。
+///
+/// 提问类型与 schema 映射：
+/// - `single_select`：`{ type: "string", enum: [...] }`——单选
+/// - `multi_select`：`{ type: "array", items: { type: "string", enum: [...] } }`——多选
+/// - `text`（默认）：`{ type: "string" }`——简答
+fn build_ask_user_response_schema(args: &serde_json::Value) -> serde_json::Value {
+    let options: Vec<&serde_json::Value> = args["options"]
+        .as_array()
+        .filter(|o| !o.is_empty())
+        .map(|o| o.iter().collect())
+        .unwrap_or_default();
+
+    match args["type"].as_str().unwrap_or("text") {
+        "single_select" if !options.is_empty() => {
+            serde_json::json!({ "type": "string", "enum": options })
+        }
+        "multi_select" if !options.is_empty() => {
+            serde_json::json!({
+                "type": "array",
+                "items": { "type": "string", "enum": options }
+            })
+        }
+        _ => {
+            serde_json::json!({ "type": "string" })
+        }
     }
 }

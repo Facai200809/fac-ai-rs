@@ -228,6 +228,7 @@ fn interrupt_outcome_展示等待提示() {
                 message: Some("工具「ask_user」等待审批".into()),
                 tool_call_id: Some("call_1".into()),
                 response_schema: None,
+                metadata: None,
                 expires_at: None,
             }],
         },

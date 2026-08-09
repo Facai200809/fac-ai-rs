@@ -371,13 +371,13 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
 | `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
-| **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01） |
+| **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
-| **（Phase 2 已实现）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | Worker 在 RUN_STARTED 前推送历史消息（P2-04） |
+| **（Phase 2 已实现）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | `run()` 在 StreamStart（→ `RUN_STARTED`）之后、P2-04 `emit_messages_snapshot` 推送历史消息；非 resume 路径（非 Waiting 状态）才推送（P2-04） |
 
 契约规则：
 
-- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 SSE 流首事件（MESSAGES_SNAPSHOT / Suspended 等后续事件均在其后）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
 - tool_use 轮次的 `StreamEnd` 被抑制（不发 `RUN_FINISHED`），loop 继续下一轮推理。Loop 引擎在 `run()` 返回后补发一次 `StreamEnd`（sink 内置去重：run_id 已空时抑制），确保所有结束路径都产出终态事件。
 - run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
 - wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。

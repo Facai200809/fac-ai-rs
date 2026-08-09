@@ -198,9 +198,15 @@ pub struct AguiInterrupt {
     /// 绑定的工具调用 ID（关联之前的 TOOL_CALL_* 序列）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// 期望 resume.payload 的 JSON Schema（可选，本期不消费）
+    /// 期望 resume.payload 的 JSON Schema（AG-UI 官方标准字段）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<serde_json::Value>,
+    /// 框架自定义数据（AG-UI 官方标准字段，`Record<string, any>`）
+    ///
+    /// MAS 透传工具调用原始参数（`SuspendedCallData.args`），前端可读取
+    /// question / type / options 等字段，用于渲染单选/多选/简答 UI。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
     /// TTL（ISO-8601，过期 resume 触发 RUN_ERROR；可选）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,

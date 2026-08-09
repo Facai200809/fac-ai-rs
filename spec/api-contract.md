@@ -286,6 +286,22 @@ Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），�
 > - keep_alive：15s 间隔发送 SSE comment 防代理超时
 > - idle 超时：120s 无事件则发送 `RUN_ERROR` 并关闭（worker 未启动 / 崩溃兜底）
 > - 客户端断开 → 后台 redis 订阅自动取消
+>
+> **Interrupt 出参 schema**（`RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }`）：
+>
+> 每个 interrupt 对象遵循 AG-UI 官方 Interrupt schema，按 Reason taxonomy 分类：
+>
+> | reason | 触发场景 | toolCallId | responseSchema | metadata |
+> |--------|----------|------------|----------------|----------|
+> | `input_required` | `ask_user` 工具——agent 需要用户输入才能继续 | None | 按提问类型生成（见下） | 透传工具原始参数（question / type / options） |
+> | `tool_call` | 其他工具的 Hook Suspend——绑定特定工具调用，等待审批 | must be set | None | 透传工具原始参数 |
+>
+> responseSchema 提问类型映射：
+> - `single_select`：`{ type: "string", enum: [...] }`
+> - `multi_select`：`{ type: "array", items: { type: "string", enum: [...] } }`
+> - `text`（默认）：`{ type: "string" }`
+>
+> 客户端在新 run 的 `RunAgentInput.resume` 中回复（见 agent-contract.md §6 流式事件映射表）。
 
 ### Worker 消费行为
 

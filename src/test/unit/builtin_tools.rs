@@ -510,6 +510,103 @@ async fn ask_user_tool缺少question() {
     assert!(result.content.contains("question"));
 }
 
+#[tokio::test]
+async fn ask_user_tool默认text类型只传question() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(json!({"question": "请输入用户名"}), &ctx)
+        .await;
+
+    assert!(!result.is_error, "默认 text 应通过");
+    assert!(result.suspended);
+    assert_eq!(result.content, "请输入用户名");
+}
+
+#[tokio::test]
+async fn ask_user_tool单选题带options() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(
+            json!({
+                "question": "选择部署环境",
+                "type": "single_select",
+                "options": ["dev", "staging", "prod"]
+            }),
+            &ctx,
+        )
+        .await;
+
+    assert!(!result.is_error, "单选题应通过");
+    assert!(result.suspended);
+    assert_eq!(result.content, "选择部署环境");
+}
+
+#[tokio::test]
+async fn ask_user_tool多选题带options() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(
+            json!({
+                "question": "选择需要的模块",
+                "type": "multi_select",
+                "options": ["auth", "payment", "notification"]
+            }),
+            &ctx,
+        )
+        .await;
+
+    assert!(!result.is_error, "多选题应通过");
+    assert!(result.suspended);
+}
+
+#[tokio::test]
+async fn ask_user_tool选择题缺少options报错() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(json!({"question": "选一个", "type": "single_select"}), &ctx)
+        .await;
+
+    assert!(result.is_error);
+    assert!(result.content.contains("options"));
+}
+
+#[tokio::test]
+async fn ask_user_tool选择题options为空报错() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(
+            json!({"question": "选几个", "type": "multi_select", "options": []}),
+            &ctx,
+        )
+        .await;
+
+    assert!(result.is_error);
+    assert!(result.content.contains("options"));
+}
+
+#[tokio::test]
+async fn ask_user_tool非法type报错() {
+    let tool = AskUserTool;
+    let ctx = make_ctx(PathBuf::from("/tmp"));
+
+    let result = tool
+        .call(json!({"question": "?", "type": "boolean"}), &ctx)
+        .await;
+
+    assert!(result.is_error);
+    assert!(result.content.contains("type"));
+}
+
 // ════════════════════════════════════════════════════════════════
 // 普通工具 is_terminal 默认值测试
 // ════════════════════════════════════════════════════════════════
