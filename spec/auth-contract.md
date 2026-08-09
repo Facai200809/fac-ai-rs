@@ -131,6 +131,13 @@ pub struct AuthUser {
 - `active_from_body_tenant!` 宏 **MUST** 在构造 `ActiveModel` 时设置 `tenant_id = auth.tenant_id`。
 - 客户端请求体 **MUST NOT** 包含 `tenant_id` 字段（DTO 定义中不含此字段）。
 
+### 用户身份写入（ADR-016）
+
+- 绑定资源归属的 `user_id` **MUST** 从 `AuthUser.user_id` 填充，**MUST NOT** 从请求体读取。
+- Create 请求 DTO（`CreateXxxRequest`）**MUST NOT** 包含 `user_id` 字段。
+- handler 构造 ActiveModel 时 **MUST** 使用 `auth.user_id`，与 `tenant_id` 处理方式完全对齐。
+- 此约束适用于所有「资源属于某用户」的 Create 端点（如 `POST /conversation/create`）。
+
 ### 数据读取
 
 - `View::List` 和 `View::All` **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤条件。

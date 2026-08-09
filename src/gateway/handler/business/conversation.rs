@@ -6,7 +6,7 @@
 
 use sea_orm::Set;
 
-use crate::gateway::handler::view::{active_from_body_tenant, Create, Delete, Detail, List, Update};
+use crate::gateway::handler::view::{Create, Delete, Detail, List, Update};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::chat::conversation;
@@ -24,12 +24,15 @@ pub fn group() -> Namespace<AppState> {
     let create =
         Create::<conversation::Entity, CreateConversationRequest, Conversation>::new(
             |_state, auth, body| {
-                active_from_body_tenant!(
-                    conversation,
-                    body,
-                    auth,
-                    { user_id, title, model, system_prompt }
-                )
+                // user_id 由 auth.user_id 填充（ADR-016），不从 body 取
+                conversation::ActiveModel {
+                    tenant_id: Set(auth.tenant_id),
+                    user_id: Set(auth.user_id),
+                    title: Set(body.title.clone()),
+                    model: Set(body.model.clone()),
+                    system_prompt: Set(body.system_prompt.clone()),
+                    ..Default::default()
+                }
             },
         )
         .description("创建对话");

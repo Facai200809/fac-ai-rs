@@ -30,6 +30,8 @@
 | 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展与 chat 改造 MUST 遵循 AG-UI 标准事件名与语义定义 |
 | 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Accepted | 2026-08-09 | 装饰器旁路监听 ToolCall，DSL 匹配转译为 RAW 产物事件 |
 | 014 | [Gateway Chat 异步调度架构](./014-gateway-chat-async-dispatch.md) | Accepted | 2026-08-09 | PG 队列 + Worker 消费 + Redis SSE 桥接，gateway 与 agent 解耦 |
+| 015 | [Gateway 响应雪花 ID 序列化为 String](./015-snowflake-id-string-serialization.md) | Accepted | 2026-08-09 | 响应 DTO 雪花 ID 统一输出 JSON string，根治前端 i64 精度丢失 |
+| 016 | [Create 端点 user_id 从 AuthUser 取](./016-user-id-from-auth.md) | Accepted | 2026-08-09 | Create 请求 DTO 删 user_id，handler 统一从 auth 取，杜绝越权伪造 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
