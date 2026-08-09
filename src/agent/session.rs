@@ -278,9 +278,13 @@ impl Session {
         }
     }
 
-    /// 确保隔离 workspace 目录存在（Session 创建后调用一次）
-    pub async fn ensure_workspace(&self) -> anyhow::Result<()> {
+    /// 确保隔离 workspace 目录存在，并规范化为绝对路径（Session 创建后调用一次）
+    ///
+    /// canonicalize 保证 workspace 为绝对路径——避免 Deno 等外部进程在
+    /// `current_dir(ws) + 相对 script_path` 时产生路径重复拼接。
+    pub async fn ensure_workspace(&mut self) -> anyhow::Result<()> {
         tokio::fs::create_dir_all(&self.workspace).await?;
+        self.workspace = tokio::fs::canonicalize(&self.workspace).await?;
         Ok(())
     }
 

@@ -169,7 +169,7 @@ async fn build_persistent_engine(
         compaction_threshold: cfg.agent.compaction_threshold,
         ..Default::default()
     };
-    let session = session::Session::new(
+    let mut session = session::Session::new(
         session_config,
         conversation_id,
         ctx.tenant_id(),

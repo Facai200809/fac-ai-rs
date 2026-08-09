@@ -182,6 +182,43 @@ fn Session_new派生隔离workspace路径() {
     );
 }
 
+// ── ensure_workspace（canonicalize 回归测试）──
+
+/// 回归测试：相对路径 workspace_root 经 ensure_workspace 后必须变为绝对路径。
+///
+/// Bug 背景：config.toml 中 `workspace = "./workspace"` 为相对路径，
+/// `derive_workspace` 派生出 `./workspace/conv-{id}` 仍为相对路径。
+/// DenoRunner 同时设置 `current_dir(ws)` 和传相对 `script_path` 参数，
+/// 导致 Deno 解析为 `CWD/ws/ws/...`（路径重复）→ Module not found。
+/// `ensure_workspace` 中 canonicalize 从源头消除此问题。
+#[tokio::test]
+async fn ensure_workspace将相对路径规范化为绝对路径() {
+    let cfg = SessionConfig {
+        system_prompt: "测试".into(),
+        workspace_root: PathBuf::from("./tmp-ws-canonical-test"),
+        max_turns: 5,
+        max_cost_usd: 1.0,
+        tool_timeout_secs: 10,
+        compaction_threshold: 400_000,
+    };
+    let mut session = Session::new(cfg, 999, 1, 1);
+
+    // 调用前：workspace 应为相对路径（./tmp-ws-canonical-test/conv-999）
+    assert!(!session.workspace.is_absolute(),
+        "调用前 workspace 应为相对路径，实际：{}", session.workspace.display());
+
+    session.ensure_workspace().await.unwrap();
+
+    // 调用后：workspace 必须为绝对路径（canonicalize 生效）
+    assert!(session.workspace.is_absolute(),
+        "调用后 workspace 应为绝对路径，实际：{}", session.workspace.display());
+
+    // 清理临时目录
+    let _ = tokio::fs::remove_dir_all(&session.workspace).await;
+    // 清理 workspace_root（canonicalize 只改了 session.workspace，root 临时目录在 parent）
+    let _ = tokio::fs::remove_dir_all("./tmp-ws-canonical-test").await;
+}
+
 #[test]
 fn Session_append追加消息到历史() {
     let mut session = Session::new(test_config(), 100, 1, 1);

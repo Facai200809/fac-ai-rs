@@ -71,7 +71,7 @@ impl AgentSession {
         let hooks = build_hooks();
 
         let session_config = session_config(cfg);
-        let session = Session::new_in_memory(session_config, 1, 1);
+        let mut session = Session::new_in_memory(session_config, 1, 1);
         session.ensure_workspace().await?;
 
         // 纯内存模式用 NoopSink——丢弃所有流式事件
@@ -103,7 +103,7 @@ impl AgentSession {
         // 技能装配（持久化模式合并租户技能；失败不阻断）
         let skills = crate::agent::build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?;
 
-        let session = Session::new(
+        let mut session = Session::new(
             session_config(cfg),
             conversation_id,
             ctx.tenant_id(),
