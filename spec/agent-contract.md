@@ -371,6 +371,9 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
 | `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
+| **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01） |
+| **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
+| **（Phase 2 已实现）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | Worker 在 RUN_STARTED 前推送历史消息（P2-04） |
 
 契约规则：
 
@@ -379,6 +382,14 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 - run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
 - wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
 - 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
+
+### Phase 2 范围与不做声明（ADR-007 修订）
+
+Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/ag-ui-phase2-总纲设计.md`。
+
+- **Phase 2 纳入（4 项）**：Interrupt/Resume（P2-01）、TOOL_CALL_RESULT（P2-02）、STATE_SNAPSHOT/DELTA（P2-03）、MESSAGES_SNAPSHOT（P2-04）。
+- **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件（3 种）、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五。
+- `RUN_FINISHED` 当前仅 `outcome: success`；interrupt 变体（P2-01）实现后将扩展为 `outcome: { type: "interrupt", interrupts: [...] }`。
 
 ### ArtifactSink 产物流拦截（ADR-013）
 
