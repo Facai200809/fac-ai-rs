@@ -2,7 +2,7 @@
 //!
 //! 定义 redis 通道上的 AG-UI 事件载荷（官方协议格式，字段 camelCase）：
 //! - [`AguiEvent`]：事件枚举（tagged `type`，SCREAMING_SNAKE_CASE）
-//! - [`AguiOutcome`]：RUN_FINISHED 的结果枚举（本期仅 success）
+//! - [`AguiOutcome`]：RUN_FINISHED 的结果枚举（success / interrupt）
 //! - [`AguiEnvelope`]：事件信封（flatten 事件 + AG-UI passthrough 扩展字段）
 //!
 //! 本模块是纯 DTO（叶子），不引用 `stream.rs` 等任何同层模块；
@@ -106,7 +106,7 @@ pub enum AguiEvent {
         thread_id: String,
         /// run ID（与 RUN_STARTED 的 runId 一致）
         run_id: String,
-        /// 运行结果（本期仅 success；interrupt 为 Phase 2 预留）
+        /// 运行结果（success = 正常完成；interrupt = 人机协同中断）
         outcome: AguiOutcome,
         /// 停止原因（MAS 内部语义，扩展字段保留原名）
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,16 +133,77 @@ pub enum AguiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<String>,
     },
+
+    /// 工具执行结果（P2-02，一次性完整送达）
+    ToolCallResult {
+        /// 消息 ID（复用 toolCallId）
+        message_id: String,
+        /// 工具调用 ID（关联之前的 TOOL_CALL_* 序列）
+        tool_call_id: String,
+        /// 执行结果文本
+        content: String,
+        /// 角色（固定 "tool"）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
+
+    /// 消息历史快照（P2-04，完整对话历史一次性推送）
+    MessagesSnapshot {
+        /// 完整对话历史（AG-UI Message JSON 数组）
+        messages: Vec<serde_json::Value>,
+    },
+
+    /// 状态快照（P2-03，完整状态替换）
+    StateSnapshot {
+        /// 完整状态
+        snapshot: serde_json::Value,
+    },
+
+    /// 状态增量（P2-03，RFC 6902 JSON Patch）
+    StateDelta {
+        /// JSON Patch 操作列表
+        delta: Vec<serde_json::Value>,
+    },
 }
 
 /// RUN_FINISHED 的结果类型（官方 outcome 判别）
 ///
-/// 本期仅 success；interrupt 为 Phase 2（Interrupt 审批）预留。
+/// success = 正常完成；interrupt = 人机协同中断（AG-UI §4.3，P2-01）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AguiOutcome {
     /// 正常完成
     Success,
+    /// 中断——等待用户决策（AG-UI §4.3 Interrupt）
+    Interrupt {
+        /// 中断描述列表（一个 run 可含多个并行中断）
+        interrupts: Vec<AguiInterrupt>,
+    },
+}
+
+/// AG-UI 中断描述（对应官方 Interrupt schema）
+///
+/// 当 agent 需要用户审批 / 补充输入时，`RUN_FINISHED { outcome: Interrupt }`
+/// 携带此结构声明中断原因，客户端在新 run 的 `resume` 中回复。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AguiInterrupt {
+    /// 关联键（MAS 内部 = tool_use_id，跨中断/恢复/幂等/审计）
+    pub id: String,
+    /// 中断原因：`"tool_call"` | `"input_required"` | `"confirmation"`
+    pub reason: String,
+    /// 人类可读提示（前端兜底展示）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 绑定的工具调用 ID（关联之前的 TOOL_CALL_* 序列）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// 期望 resume.payload 的 JSON Schema（可选，本期不消费）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<serde_json::Value>,
+    /// TTL（ISO-8601，过期 resume 触发 RUN_ERROR；可选）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 /// AG-UI 事件信封——事件 + 扩展字段（AG-UI `passthrough` 宽松兼容）

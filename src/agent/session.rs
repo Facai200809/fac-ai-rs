@@ -46,6 +46,20 @@ pub struct SuspendedCall {
     pub args: serde_json::Value,
 }
 
+/// `SuspendedCall` → `SuspendedCallData`（shared 层 DTO）值拷贝转换
+///
+/// LoopEngine 在 emit `AgentStreamEvent::Suspended` 前调用此转换，
+/// 使事件携带 shared 层类型而非 agent 层类型（ARCHITECTURE.md 依赖方向红线）。
+impl From<SuspendedCall> for crate::shared::schema::stream::SuspendedCallData {
+    fn from(call: SuspendedCall) -> Self {
+        Self {
+            tool_use_id: call.tool_use_id,
+            tool_name: call.tool_name,
+            args: call.args,
+        }
+    }
+}
+
 // ════════════════════════════════════════════════════════════════
 // SessionConfig（会话配置）
 // ════════════════════════════════════════════════════════════════

@@ -7,8 +7,8 @@
 //! - sequence / sessionId / turn 扩展字段随事件携带
 
 use crate::agent::provider::stream_sink::{EnvelopeMeta, RunState};
-use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome};
-use crate::shared::schema::stream::AgentStreamEvent;
+use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiInterrupt, AguiOutcome};
+use crate::shared::schema::stream::{AgentStreamEvent, SuspendedCallData};
 
 /// 构造翻译上下文（conversation_id = 42，session = "session-uuid"）
 fn meta(sequence: u64) -> EnvelopeMeta {
@@ -509,5 +509,229 @@ fn custom事件_content合并payload字段到raw_event() {
             assert_eq!(event["delta"], "<html>");
         }
         _ => panic!("期望 RAW"),
+    }
+}
+
+// ── Phase 2 事件翻译测试（P2-01~P2-04） ────────────────────
+
+// ── P2-01: Interrupt ──
+
+#[test]
+fn 挂起事件_翻译为_run_finished_interrupt() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "call_01J".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({"question": "确认?"}),
+            }],
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::RunFinished {
+            outcome,
+            stop_reason,
+            ..
+        } => {
+            assert_eq!(stop_reason.as_deref(), Some("interrupt"));
+            match outcome {
+                AguiOutcome::Interrupt { interrupts } => {
+                    assert_eq!(interrupts.len(), 1);
+                }
+                _ => panic!("期望 Interrupt outcome"),
+            }
+        }
+        other => panic!("期望 RUN_FINISHED，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn interrupt_的_id_等于_tool_use_id() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "call_xyz".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        assert_eq!(interrupts[0].id, "call_xyz");
+        assert_eq!(interrupts[0].tool_call_id.as_deref(), Some("call_xyz"));
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn interrupt_的_reason_固定为_tool_call() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({}),
+            }],
+        },
+    );
+
+    if let AguiEvent::RunFinished {
+        outcome: AguiOutcome::Interrupt { interrupts },
+        ..
+    } = &evs[0].event
+    {
+        assert_eq!(interrupts[0].reason, "tool_call");
+    } else {
+        panic!("期望 Interrupt outcome");
+    }
+}
+
+#[test]
+fn interrupt_后_run_id_清空_确保下次_run_started() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+    run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Suspended {
+            suspended_calls: vec![SuspendedCallData {
+                tool_use_id: "c1".into(),
+                tool_name: "ask_user".into(),
+                args: serde_json::json!({}),
+            }],
+        },
+    );
+
+    // run_id 已清空 → 新 StreamStart 应触发 RUN_STARTED
+    let evs = run.on_event(&meta(10), &AgentStreamEvent::StreamStart);
+    assert_eq!(evs.len(), 1, "新 StreamStart 应触发 RUN_STARTED");
+    assert!(matches!(run_started(&evs[0]), AguiEvent::RunStarted { .. }));
+}
+
+// ── P2-02: TOOL_CALL_RESULT ──
+
+#[test]
+fn 工具结果_翻译为_tool_call_result() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::ToolResult {
+            tool_call_id: "call_01J".into(),
+            content: "执行成功".into(),
+            is_error: false,
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::ToolCallResult {
+            message_id,
+            tool_call_id,
+            content,
+            role,
+        } => {
+            assert_eq!(message_id, "call_01J");
+            assert_eq!(tool_call_id, "call_01J");
+            assert_eq!(content, "执行成功");
+            assert_eq!(role.as_deref(), Some("tool"));
+        }
+        other => panic!("期望 TOOL_CALL_RESULT，实际 {other:?}"),
+    }
+}
+
+// ── P2-04: MESSAGES_SNAPSHOT ──
+
+#[test]
+fn 消息快照_翻译为_messages_snapshot() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let msgs = vec![
+        serde_json::json!({"id": "m1", "role": "user", "content": "你好"}),
+        serde_json::json!({"id": "m2", "role": "assistant", "content": "世界"}),
+    ];
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::MessagesSnapshot {
+            messages: msgs.clone(),
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::MessagesSnapshot { messages } => {
+            assert_eq!(messages, &msgs);
+        }
+        other => panic!("期望 MESSAGES_SNAPSHOT，实际 {other:?}"),
+    }
+}
+
+// ── P2-03: STATE_SNAPSHOT / STATE_DELTA ──
+
+#[test]
+fn 状态快照_翻译为_state_snapshot() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let snapshot = serde_json::json!({"key": "value"});
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::StateSnapshot {
+            snapshot: snapshot.clone(),
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::StateSnapshot { snapshot: s } => {
+            assert_eq!(s, &snapshot);
+        }
+        other => panic!("期望 STATE_SNAPSHOT，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn 状态增量_翻译为_state_delta() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let delta = vec![serde_json::json!({"op": "replace", "path": "/key", "value": "new"})];
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::StateDelta {
+            delta: delta.clone(),
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::StateDelta { delta: d } => {
+            assert_eq!(d, &delta);
+        }
+        other => panic!("期望 STATE_DELTA，实际 {other:?}"),
     }
 }

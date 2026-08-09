@@ -35,7 +35,7 @@ use crate::shared::models::agent::run_snapshot;
 use crate::shared::models::chat::conversation;
 use crate::shared::models::system::user;
 use crate::shared::redis::publisher;
-use crate::shared::schema::agui::{AguiEnvelope, AguiEvent};
+use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome};
 use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
@@ -666,8 +666,25 @@ const ANSI_RED: &str = "\x1b[31m";
 pub(crate) fn render_stream_event(event: &AguiEvent) -> String {
     match event {
         AguiEvent::RunStarted { .. } => String::new(),
-        // RunFinished 不额外输出——最终结果由 chat 返回后统一展示，避免重复换行
-        AguiEvent::RunFinished { .. } => String::new(),
+        // RunFinished：正常完成静默；中断（interrupt）展示等待提示
+        AguiEvent::RunFinished { outcome, .. } => match outcome {
+            AguiOutcome::Interrupt { interrupts } => {
+                // 优先用 message（含工具名），回退到 tool_call_id
+                let names: Vec<&str> = interrupts
+                    .iter()
+                    .map(|i| {
+                        i.message
+                            .as_deref()
+                            .unwrap_or_else(|| i.tool_call_id.as_deref().unwrap_or("未知"))
+                    })
+                    .collect();
+                format!(
+                    "{ANSI_CYAN}⏸ {}{ANSI_RESET}\n",
+                    names.join("、")
+                )
+            }
+            AguiOutcome::Success => String::new(),
+        },
         AguiEvent::RunError { message, .. } => {
             format!("{ANSI_RED}[流错误] {message}{ANSI_RESET}\n")
         }
@@ -686,6 +703,20 @@ pub(crate) fn render_stream_event(event: &AguiEvent) -> String {
         AguiEvent::ToolCallEnd { .. } => "\n".into(),
         // RAW 事件（产物事件）——REPL 终端不渲染，前端自行解析
         AguiEvent::Raw { .. } => String::new(),
+
+        // P2-02: TOOL_CALL_RESULT——工具执行结果摘要
+        AguiEvent::ToolCallResult { content, .. } => {
+            let preview: String = content.chars().take(100).collect();
+            let suffix = if content.chars().count() > 100 { "..." } else { "" };
+            format!("{ANSI_GRAY}  → {preview}{suffix}{ANSI_RESET}\n")
+        }
+
+        // P2-04: MESSAGES_SNAPSHOT——历史快照不在终端渲染
+        AguiEvent::MessagesSnapshot { .. } => String::new(),
+
+        // P2-03: STATE_SNAPSHOT / STATE_DELTA——状态同步不在终端渲染
+        AguiEvent::StateSnapshot { .. } => String::new(),
+        AguiEvent::StateDelta { .. } => String::new(),
     }
 }
 

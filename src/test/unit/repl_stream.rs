@@ -213,3 +213,49 @@ fn 组合渲染_反序列化agui载荷后渲染与直接构造一致() {
     assert_eq!(rendered, direct, "反序列化路径渲染应与直接构造一致");
     assert_eq!(rendered, "你好，世界");
 }
+
+// ── Phase 2 渲染测试（P2-01 Interrupt + P2-02 TOOL_CALL_RESULT） ───
+
+#[test]
+fn interrupt_outcome_展示等待提示() {
+    let out = render_stream_event(&AguiEvent::RunFinished {
+        thread_id: "42".into(),
+        run_id: "run_1".into(),
+        outcome: AguiOutcome::Interrupt {
+            interrupts: vec![crate::shared::schema::agui::AguiInterrupt {
+                id: "call_1".into(),
+                reason: "tool_call".into(),
+                message: Some("工具「ask_user」等待审批".into()),
+                tool_call_id: Some("call_1".into()),
+                response_schema: None,
+                expires_at: None,
+            }],
+        },
+        stop_reason: Some("interrupt".into()),
+    });
+    assert!(out.contains("等待审批"), "中断应展示等待提示: {out}");
+    assert!(out.contains("ask_user"), "中断应含工具名: {out}");
+}
+
+#[test]
+fn success_outcome_保持静默() {
+    let out = render_stream_event(&AguiEvent::RunFinished {
+        thread_id: "42".into(),
+        run_id: "run_1".into(),
+        outcome: AguiOutcome::Success,
+        stop_reason: Some("end_turn".into()),
+    });
+    assert!(out.is_empty(), "Success outcome 应静默: {out}");
+}
+
+#[test]
+fn tool_call_result_展示工具输出() {
+    let out = render_stream_event(&AguiEvent::ToolCallResult {
+        message_id: "call_1".into(),
+        tool_call_id: "call_1".into(),
+        content: "执行成功".into(),
+        role: Some("tool".into()),
+    });
+    assert!(out.contains("执行成功"), "工具结果应含内容: {out}");
+    assert!(out.contains("→"), "工具结果应带箭头前缀: {out}");
+}

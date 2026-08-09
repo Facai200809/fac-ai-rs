@@ -24,7 +24,7 @@ use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{Message, ToolCall, ToolResult};
-use crate::shared::schema::stream::AgentStreamEvent;
+use crate::shared::schema::stream::{AgentStreamEvent, SuspendedCallData};
 
 // ════════════════════════════════════════════════════════════════
 // LoopOutcome（循环结果）
@@ -159,6 +159,61 @@ impl LoopEngine {
         }
     }
 
+    /// 经 sink 发布一个流式事件（P2-04 MESSAGES_SNAPSHOT 等非 Provider 事件入口）
+    ///
+    /// AgentSession 的 `emit_messages_snapshot` 等方法通过此入口发布事件，
+    /// 避免暴露 `event_sink` Arc 给外部。
+    pub async fn emit_stream_event(&self, event: AgentStreamEvent) {
+        let _ = self.event_sink.emit(event).await;
+    }
+
+    /// 推送历史消息快照（P2-04 MESSAGES_SNAPSHOT）
+    ///
+    /// 从 session.history 加载消息，转换为 AG-UI Message 格式后经 sink 发布。
+    /// 在 run() 内部 checkpoint 恢复后调用，确保 history 已加载完整。
+    async fn emit_messages_snapshot(&self, session: &Session) {
+        use crate::shared::schema::chat::{ContentBlock, MessageRole};
+
+        let messages: Vec<serde_json::Value> = session
+            .history
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !matches!(m.role, MessageRole::System))
+            .map(|(idx, m)| {
+                let role = match m.role {
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                    MessageRole::System => "system",
+                    MessageRole::Tool => "tool",
+                };
+                let content: String = m
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                serde_json::json!({
+                    "id": format!("msg_{idx}"),
+                    "role": role,
+                    "content": content,
+                })
+            })
+            .collect();
+
+        if messages.is_empty() {
+            return;
+        }
+
+        let _ = self
+            .event_sink
+            .emit(AgentStreamEvent::MessagesSnapshot { messages })
+            .await;
+    }
+
     /// 工具注册表清单：(名称, 是否只读, 是否终止) 按名称排序
     ///
     /// 诊断 / 展示用（如 REPL 的 `tools` 命令），不参与执行调度。
@@ -234,6 +289,13 @@ impl LoopEngine {
             session.restore_from_snapshot(restore);
         }
 
+        // ── P2-04: 推送历史消息快照 ──
+        // 持久化模式 + 非恢复路径（非 Waiting 状态）+ 有历史消息时推送 MESSAGES_SNAPSHOT。
+        // resume 场景（Waiting 状态）前端已有历史，不重复推送。
+        if self.store.is_some() && session.run_status != RunStatus::Waiting {
+            self.emit_messages_snapshot(session).await;
+        }
+
         // ── batch 边界（ADR-006 唯二触发点）──
         // 非空用户输入 = 新输入；Waiting = 恢复流程将消费 ask_user 决策（用户回复 = 新输入）。
         // start_batch 必须在 checkpoint 恢复之后：先恢复快照值，再开启新批次（batch +1、turn 归 0）。
@@ -287,18 +349,34 @@ impl LoopEngine {
         let outcome = self.run_inner(session, seed_messages).await?;
 
         // ── 补发终态事件（确保 SSE 连接正常关闭）──
-        // sink 对 StreamEnd 有去重机制：run_id 已空时抑制（见 stream_sink.rs）。
-        // - end_turn 正常结束：sink 已在 per-turn StreamEnd 发送 RUN_FINISHED 并清空 run_id
-        //   → 补偿事件被 sink 抑制（无重复）
-        // - tool_use 后结束（预算耗尽 / 终止工具 / 挂起）：run_id 仍在 → 补偿事件发出 RUN_FINISHED
-        // - Failed：run_inner 内已推 StreamError → RUN_ERROR，此处跳过
-        if !matches!(outcome, LoopOutcome::Failed { .. }) {
-            let _ = self
-                .event_sink
-                .emit(AgentStreamEvent::StreamEnd {
-                    stop_reason: "end_turn".into(),
-                })
-                .await;
+        // 按 outcome 类型分三种终态事件路径：
+        // - Failed：StreamError 已在 run_inner 内发送（→ RUN_ERROR），跳过
+        // - Suspended：发 Suspended 事件（sink 翻译为 RUN_FINISHED { outcome: Interrupt }）
+        // - 其他：补发 StreamEnd（sink 去重：run_id 已空时抑制，仍在时发 RUN_FINISHED { outcome: Success }）
+        match &outcome {
+            LoopOutcome::Failed { .. } => {}
+
+            // P2-01: 挂起 → Suspended 事件 → RUN_FINISHED { outcome: Interrupt }
+            LoopOutcome::Suspended { suspended_calls, .. } => {
+                let calls: Vec<SuspendedCallData> =
+                    suspended_calls.iter().map(|c| c.clone().into()).collect();
+                let _ = self
+                    .event_sink
+                    .emit(AgentStreamEvent::Suspended {
+                        suspended_calls: calls,
+                    })
+                    .await;
+            }
+
+            // 正常结束 / 预算耗尽 → 补发 StreamEnd
+            _ => {
+                let _ = self
+                    .event_sink
+                    .emit(AgentStreamEvent::StreamEnd {
+                        stop_reason: "end_turn".into(),
+                    })
+                    .await;
+            }
         }
 
         // ── 最终状态落盘（checkpoint 唯一写入口）──
@@ -785,6 +863,16 @@ impl LoopEngine {
                 let truncated = self
                     .output_truncator
                     .truncate(tool_name, &result.content, &session.workspace);
+
+                // P2-02: 发布 TOOL_CALL_RESULT（截断后文本）
+                let _ = self
+                    .event_sink
+                    .emit(AgentStreamEvent::ToolResult {
+                        tool_call_id: result.tool_use_id.clone(),
+                        content: truncated.text.clone(),
+                        is_error: result.is_error,
+                    })
+                    .await;
 
                 // 用截断后文本构造 tool_result 消息，并标记所属坐标（窗口裁剪依据）
                 let msg = Message::tool_result_with_content(

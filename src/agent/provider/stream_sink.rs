@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::agent::provider::StreamEventSink;
 use crate::shared::redis::publisher;
-use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome};
+use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiInterrupt, AguiOutcome};
 use crate::shared::schema::stream::AgentStreamEvent;
 
 /// 空事件 sink——丢弃所有事件（测试 / 纯内存模式使用）
@@ -231,8 +231,115 @@ impl RunState {
                     source: Some("artifact".into()),
                 })]
             }
+
+            // ── Phase 2 事件（P2-01~P2-04）──
+
+            // P2-01: Suspended → RUN_FINISHED { outcome: Interrupt }
+            AgentStreamEvent::Suspended { suspended_calls } => {
+                let interrupts: Vec<AguiInterrupt> = suspended_calls
+                    .iter()
+                    .map(|c| AguiInterrupt {
+                        id: c.tool_use_id.clone(),
+                        reason: "tool_call".into(),
+                        message: Some(format!("工具「{}」等待审批", c.tool_name)),
+                        tool_call_id: Some(c.tool_use_id.clone()),
+                        response_schema: None,
+                        expires_at: None,
+                    })
+                    .collect();
+                let finished_run_id = std::mem::take(&mut self.run_id);
+                vec![wrap(AguiEvent::RunFinished {
+                    thread_id,
+                    run_id: finished_run_id,
+                    outcome: AguiOutcome::Interrupt { interrupts },
+                    stop_reason: Some("interrupt".into()),
+                })]
+            }
+
+            // P2-02: ToolResult → TOOL_CALL_RESULT
+            AgentStreamEvent::ToolResult {
+                tool_call_id,
+                content,
+                is_error: _,
+            } => {
+                vec![wrap(AguiEvent::ToolCallResult {
+                    message_id: tool_call_id.clone(),
+                    tool_call_id: tool_call_id.clone(),
+                    content: content.clone(),
+                    role: Some("tool".into()),
+                })]
+            }
+
+            // P2-04: MessagesSnapshot → MESSAGES_SNAPSHOT
+            AgentStreamEvent::MessagesSnapshot { messages } => {
+                vec![wrap(AguiEvent::MessagesSnapshot {
+                    messages: messages.clone(),
+                })]
+            }
+
+            // P2-03: StateSnapshot → STATE_SNAPSHOT
+            AgentStreamEvent::StateSnapshot { snapshot } => {
+                vec![wrap(AguiEvent::StateSnapshot {
+                    snapshot: snapshot.clone(),
+                })]
+            }
+
+            // P2-03: StateDelta → STATE_DELTA
+            AgentStreamEvent::StateDelta { delta } => {
+                vec![wrap(AguiEvent::StateDelta {
+                    delta: delta.clone(),
+                })]
+            }
         }
     }
+}
+
+impl RunState {
+    /// 翻译不依赖 RunState 的事件（MessagesSnapshot / StateSnapshot / StateDelta）
+    ///
+    /// 这些事件不需要 runId / run 状态，可以在 RUN_STARTED 之前发出。
+    pub(crate) fn translate_run_independent(
+        meta: &EnvelopeMeta,
+        event: &AgentStreamEvent,
+    ) -> Vec<AguiEnvelope> {
+        let wrap = |event: AguiEvent| AguiEnvelope {
+            event,
+            sequence: meta.sequence,
+            session_id: Some(meta.session_id.clone()),
+            turn: Some(meta.turn),
+        };
+        match event {
+            AgentStreamEvent::MessagesSnapshot { messages } => {
+                vec![wrap(AguiEvent::MessagesSnapshot {
+                    messages: messages.clone(),
+                })]
+            }
+            AgentStreamEvent::StateSnapshot { snapshot } => {
+                vec![wrap(AguiEvent::StateSnapshot {
+                    snapshot: snapshot.clone(),
+                })]
+            }
+            AgentStreamEvent::StateDelta { delta } => {
+                vec![wrap(AguiEvent::StateDelta {
+                    delta: delta.clone(),
+                })]
+            }
+            _ => unreachable!("translate_run_independent 仅处理 run-independent 事件"),
+        }
+    }
+}
+
+/// 判断事件是否不依赖 RunState（非 run 生命周期事件）
+///
+/// MessagesSnapshot / StateSnapshot / StateDelta 可以在 RUN_STARTED 之前发出，
+/// 不需要 runId / run 状态参与。
+fn is_run_independent_event(event: &AgentStreamEvent) -> bool {
+    matches!(
+        event,
+        AgentStreamEvent::MessagesSnapshot { .. }
+            | AgentStreamEvent::StateSnapshot { .. }
+            | AgentStreamEvent::StateDelta { .. }
+    )
 }
 
 /// 会话线程 ID = conversation_id 的十进制字符串（同一会话所有轮次共享）
@@ -305,17 +412,23 @@ impl RedisStreamSink {
             if run.is_none() && matches!(event, AgentStreamEvent::StreamStart) {
                 *run = Some(RunState::new());
             }
-            let out = match run.as_mut() {
-                Some(r) => r.on_event(&meta, event),
-                None => {
-                    tracing::warn!(sequence = seq, "流式事件缺少 run 状态，跳过 AG-UI 翻译");
-                    Vec::new()
+            // 非 run 生命周期事件（MessagesSnapshot / StateSnapshot / StateDelta）
+            // 不依赖 RunState，直接翻译发布
+            if is_run_independent_event(event) {
+                RunState::translate_run_independent(&meta, event)
+            } else {
+                let out = match run.as_mut() {
+                    Some(r) => r.on_event(&meta, event),
+                    None => {
+                        tracing::warn!(sequence = seq, "流式事件缺少 run 状态，跳过 AG-UI 翻译");
+                        Vec::new()
+                    }
+                };
+                if matches!(event, AgentStreamEvent::StreamError { .. }) {
+                    *run = None;
                 }
-            };
-            if matches!(event, AgentStreamEvent::StreamError { .. }) {
-                *run = None;
+                out
             }
-            out
         };
 
         let channel = publisher::stream_channel(self.conversation_id);

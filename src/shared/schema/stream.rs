@@ -143,6 +143,68 @@ pub enum AgentStreamEvent {
         /// 事件载荷（start 带 artifact_id；content 带 artifact_id + delta；end 带完整 args）
         payload: Value,
     },
+
+    // ── Phase 2 事件（P2-01~P2-04）──
+
+    /// run 挂起（等待外部决策）—— Interrupt/Resume 人机协同（P2-01）
+    ///
+    /// 由 LoopEngine 在 outcome == Suspended 时发出，
+    /// stream_sink 翻译为 `RUN_FINISHED { outcome: Interrupt }`。
+    Suspended {
+        /// 挂起的工具调用清单（shared 层 DTO，由 agent 层 SuspendedCall 转换）
+        suspended_calls: Vec<SuspendedCallData>,
+    },
+
+    /// 工具执行结果（P2-02）
+    ///
+    /// LoopEngine 在 dispatch_tools 后经 sink 发布，
+    /// stream_sink 翻译为 `TOOL_CALL_RESULT`。
+    ToolResult {
+        /// 工具调用 ID
+        tool_call_id: String,
+        /// 执行结果文本（截断后）
+        content: String,
+        /// 是否为错误
+        is_error: bool,
+    },
+
+    /// 消息历史快照（P2-04）
+    ///
+    /// Worker 在 RUN_STARTED 前推送一次完整对话历史，
+    /// stream_sink 翻译为 `MESSAGES_SNAPSHOT`。
+    MessagesSnapshot {
+        /// 完整对话历史（AG-UI Message JSON 数组）
+        messages: Vec<Value>,
+    },
+
+    /// 状态快照（P2-03）
+    StateSnapshot {
+        /// 完整状态
+        snapshot: Value,
+    },
+
+    /// 状态增量（P2-03）
+    StateDelta {
+        /// RFC 6902 JSON Patch 操作列表
+        delta: Vec<Value>,
+    },
+}
+
+/// 挂起工具调用的传输 DTO（shared 层，不依赖 agent 层）
+///
+/// 与 `agent::session::SuspendedCall` 字段一一对应，
+/// LoopEngine 在 emit 前做值拷贝转换（`SuspendedCall.into()`）。
+///
+/// 单独定义是因为 `stream.rs` 在 `shared/schema/`（叶子模块），
+/// **MUST NOT** 引用 `agent` 层类型（ARCHITECTURE.md §3.2 红线）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SuspendedCallData {
+    /// 对应 LLM 分配的调用 ID
+    pub tool_use_id: String,
+    /// 工具名称
+    pub tool_name: String,
+    /// 调用参数
+    pub args: Value,
 }
 
 // ════════════════════════════════════════════════════════════════
