@@ -130,7 +130,7 @@
 > `agent_mcp_servers` 属管理路径（CLI）+ 诊断写（装配回写 status / last_error / last_synced_at），LoopEngine 首 turn 读取启用 server 列表进行装配（ADR-009）。
 
 | `agent_artifact_rules` | 多租户 | `match_tool_name`（匹配工具名）, `match_args`（JSONB，匹配 args 键值对）, `event_prefix`（自定义事件 type 前缀）, `stream_field`（流式输出字段名，可空）, `enabled` —— ArtifactSink DSL 规则（ADR-013）；agent 启动时按 tenant_id 加载一次，不热更新 |
-| `agent_run_jobs` | 多租户 | `conversation_id`, `user_id`, `job_type`（run / resume）, `input_text`（run 模式用户输入）, `resume_payload`（JSONB，resume 模式恢复决策）, `run_id_hint`（客户端传入 runId 提示）, `extra`（JSONB，forwardedProps / tools / context 等透传字段）, `status`（pending / claimed / completed / failed）, `error_message`, `claimed_at`, `completed_at` —— Gateway chat 端点 PG 队列，独立 Worker 消费执行 LoopEngine |
+| `agent_run_jobs` | 多租户 | `conversation_id`, `user_id`, `job_type`（run / resume）, `input_text`（run 模式用户输入）, `resume_payload`（JSONB，resume 模式恢复决策）, `run_id_hint`（客户端传入 runId 提示）, `extra`（JSONB，forwardedProps / tools / context 等透传字段）, `status`（pending / claimed / completed / failed）, `error_message`, `claimed_at`, `completed_at` —— Gateway chat 端点 PG 队列，独立 Worker 消费执行 LoopEngine。status 流转：pending → claimed（worker 领取）→ completed / failed。stale 恢复：claimed 超过 30 分钟（worker 崩溃）→ failed |
 
 ### memory 模块
 

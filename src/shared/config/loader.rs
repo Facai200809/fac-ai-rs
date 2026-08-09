@@ -141,6 +141,15 @@ pub struct LlmConfig {
 pub struct WorkerConfig {
     #[serde(rename = "max-concurrency")]
     pub max_concurrency: usize,
+
+    /// PG 队列轮询间隔（秒），默认 2
+    #[serde(rename = "poll-interval", default = "default_poll_interval")]
+    pub poll_interval: u64,
+}
+
+/// poll-interval 默认值（2 秒）
+fn default_poll_interval() -> u64 {
+    2
 }
 
 /// 数据库配置

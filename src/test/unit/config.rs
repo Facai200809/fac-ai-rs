@@ -56,6 +56,7 @@ fn valid_config() -> AppConfig {
         },
         worker: WorkerConfig {
             max_concurrency: 10,
+            poll_interval: 2,
         },
         database: DatabaseConfig {
             driver: "postgres".into(),

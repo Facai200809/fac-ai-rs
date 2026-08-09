@@ -10,3 +10,6 @@ pub mod checkpoint_smoke;
 
 #[cfg(test)]
 pub mod chat_sse_smoke;
+
+#[cfg(test)]
+pub mod worker_smoke;

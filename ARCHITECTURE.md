@@ -47,7 +47,7 @@
 |------|------|----------|
 | `agent/` | Agent 核心运行时：master loop 状态机、Tool trait + Registry、LLM Provider 适配、Session 管理、**事务性 checkpoint 持久化（唯一写入口）、run 挂起/恢复状态机（HITL）** | `shared` |
 | `gateway/` | HTTP 网关：axum 路由、JWT 中间件、Swagger、声明式路由框架、业务 handler 直连 DB | `shared` |
-| `worker/` | 后台任务（占位）：未来从队列消费任务、调用 agent 执行长任务、结果写 DB | `shared` |
+| `worker/` | PG 队列消费：轮询 `agent_run_jobs` 表，claim pending job → 调用 agent 执行 LoopEngine → 标记 job 完成/失败 | `shared`, `agent`(仅接口) |
 | `migration/` | 数据库迁移：基于 sea-orm-migration 的版本化建表/改表，由 cli 触发执行 | 无内部依赖（仅 sea-orm-migration 外部 crate） |
 
 ### 共享层（`shared/`）
@@ -75,7 +75,7 @@ main.rs            → cli, shared(config / logger / models)
 cli                → agent, gateway, worker, migration, shared
 agent              → shared
 gateway            → shared
-worker             → shared
+worker             → shared, agent(仅接口)
 migration          → （无内部依赖，仅 sea-orm-migration）
 
 shared::db         → shared::config, shared::schema

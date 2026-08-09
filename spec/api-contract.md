@@ -284,6 +284,17 @@ Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），�
 > - idle 超时：120s 无事件则发送 `RUN_ERROR` 并关闭（worker 未启动 / 崩溃兜底）
 > - 客户端断开 → 后台 redis 订阅自动取消
 
+### Worker 消费行为
+
+- Worker 进程（`mas worker`）轮询 `agent_run_jobs` 表，claim pending job 后执行。
+- claim 使用 `FOR UPDATE SKIP LOCKED`，多 worker 实例安全。
+- `job_type = "run"` → 调用 `AgentSession::chat(input_text)`。
+- `job_type = "resume"` → 解析 `resume_payload`（AG-UI ResumeEntry）→ 调用 `AgentSession::resume(decisions)`。
+- LoopEngine 通过 RedisStreamSink 自动发布 AG-UI 事件到 `agent:stream:{conversation_id}`。
+- 完成后标记 job `completed`（含 Suspended）；失败标记 `failed` + error_message。
+- 启动时自动重置 stale 状态：claimed job 超过 30 分钟标记 failed；running conversation 超过 30 分钟重置为 active。
+- SIGINT 优雅退出：停止轮询，等待所有 in-flight job 完成后退出。
+
 ---
 
 ## 6. 响应格式

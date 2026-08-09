@@ -50,6 +50,7 @@ model = ""
 
 [worker]
 max-concurrency = 100
+poll-interval = 2
 
 [database]
 driver = "postgres"
