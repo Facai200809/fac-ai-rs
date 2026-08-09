@@ -260,6 +260,20 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 - `start_batch()` **MUST** 在 checkpoint 恢复之后执行（先恢复快照值，再开启新批次，避免恢复值被错误累加）。
 - `resume()` 自身不做计数，避免与 `run()` 双重触发。
 
+### 概念层级对照（MAS ↔ AG-UI 协议）
+
+MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一一对应**，但命名不同，是历史 BUG 的常见根源（如误将 MAS turn 映射为 AG-UI run）。
+
+| MAS 概念 | AG-UI 协议概念 | 层级语义 | wire 事件边界 |
+|----------|---------------|----------|-------------|
+| `conversation_id` | `threadId` | 会话级——跨多次输入共享同一会话上下文 | 无（贯穿整个会话） |
+| **batch** | **run** | 输入级——一次用户输入的完整处理（含多轮工具调用循环） | `RUN_STARTED` … `RUN_FINISHED` / `RUN_ERROR`（一个 batch 一对边界） |
+| **turn** | **step**（`STEP_STARTED` / `STEP_FINISHED`） | 推理级——batch 内的一轮 LLM 推理（reason → tool → feedback） | 可选；当前未发 STEP_*，多轮 turn 的事件直接在 run 内平铺 |
+
+> **关键约束**：AG-UI 的 "run" = MAS 的 "batch"，**不是** MAS 的 "turn"。一个 batch 内可能经历多次 turn（tool_use 循环），但整个 batch 只发一次 `RUN_STARTED` + 一次 `RUN_FINISHED`。误将每个 turn 当作独立 run（发多对 `RUN_STARTED` / `RUN_FINISHED`）会导致前端报 "run still active" 错误或 SSE 提前关闭。
+>
+> 未来如需给前端更细粒度的进度展示，可映射 MAS turn → AG-UI `STEP_STARTED` / `STEP_FINISHED`（协议中可选，当前未实现不违规）。
+
 ### Budget 预算追踪
 
 | 字段 | 语义 | 熔断条件 |
@@ -337,9 +351,12 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 内部语义事件（`AgentStreamEvent`）经 sink 翻译为 AG-UI 事件，映射表：
 
+> **AG-UI run 生命周期 = 整个 loop 执行**（从首个 StreamStart 到末轮 StreamEnd），不是每轮 LLM 调用。一个 loop 内仅发一次 RUN_STARTED + 一次 RUN_FINISHED/RUN_ERROR。
+
 | 内部事件 | AG-UI 事件 | 处理说明 |
 |----------|------------|----------|
-| `StreamStart` | `RUN_STARTED { threadId, runId, parentRunId? }` | threadId = conversation_id 十进制串；runId = `run_{uuid}`，每轮一个 run；parentRunId = 上一轮 runId |
+| `StreamStart`（首轮，run_id 为空） | `RUN_STARTED { threadId, runId, parentRunId? }` | threadId = conversation_id 十进制串；runId = `run_{uuid}`，每个 loop 一个；parentRunId 恒为 None（血缘指针预留） |
+| `StreamStart`（后续轮，run_id 非空） | 抑制（不产事件） | 同一 run 内不发重复 RUN_STARTED；tool_use 循环继续 |
 | `TextStart { message_id, meta }` | `TEXT_MESSAGE_START { messageId, role: "assistant" }` | meta 丢弃（当前恒 None） |
 | `TextDelta { message_id, delta }` | `TEXT_MESSAGE_CONTENT { messageId, delta }` | delta 原样 |
 | `TextEnd { message_id, whole }` | `TEXT_MESSAGE_END { messageId }` | whole 不发布（客户端自聚合） |
@@ -349,14 +366,17 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 | `ToolStart { message_id, tool_name }` | `TOOL_CALL_START { toolCallId, toolCallName }` | toolCallId = message_id |
 | `ToolDelta { message_id, delta }` | `TOOL_CALL_ARGS { toolCallId, delta }` | JSON 片段原样，不聚合 |
 | `ToolEnd { message_id }` | `TOOL_CALL_END { toolCallId }` | — |
-| `StreamEnd { stop_reason }` | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | stopReason 为扩展字段 |
+| `StreamEnd { stop_reason }`（tool_use） | 抑制（不产事件） | loop 继续，run 仍 active |
+| `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段 |
+| `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
 | `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
 
 契约规则：
 
-- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每轮必发边界；`RUN_ERROR` 后本轮不再有更多事件。
-- run 状态仅存在于 sink 内存（`Mutex<Option<RunState>>`）：`StreamStart` 重建、`StreamError` 清空、`StreamEnd` 保留供下轮血缘；进程崩溃后下轮自然重建（redis 无状态）。
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。
+- tool_use 轮次的 `StreamEnd` 被抑制（不发 `RUN_FINISHED`），loop 继续下一轮推理。Loop 引擎在 `run()` 返回后补发一次 `StreamEnd`（sink 内置去重：run_id 已空时抑制），确保所有结束路径都产出终态事件。
+- run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
 - wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
 - 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
 
