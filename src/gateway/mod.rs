@@ -39,6 +39,8 @@ pub struct AppState {
     pub jwt_secret: String,
     /// JWT 有效期（小时）
     pub jwt_exp_hours: i64,
+    /// Redis 连接 URL（SSE bridge 创建 pub/sub 专用连接用）
+    pub redis_url: String,
 }
 
 /// Gateway 服务启动入口。
@@ -52,10 +54,12 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let db = connector::connect(&cfg.database).await?;
+        let redis_url = cfg.redis.url();
         let state = AppState {
             db,
             jwt_secret: cfg.gateway.jwt_secret.clone(),
             jwt_exp_hours: cfg.gateway.jwt_exp_hours,
+            redis_url,
         };
         let app = crate::gateway::router::build_router(state);
 

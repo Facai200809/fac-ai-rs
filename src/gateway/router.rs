@@ -12,7 +12,7 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::gateway::handler::business::{auth, conversation, group, log, memory, message, tenant, user};
+use crate::gateway::handler::business::{auth, chat, conversation, group, log, memory, message, tenant, user};
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
@@ -45,6 +45,13 @@ pub fn build_router(state: AppState) -> Router {
     for ns in namespaces {
         router = ns.initialize(router);
     }
+
+    // chat 端点（SSE 流式响应，不经过 Namespace/Endpoint 框架）
+    // POST /chat：AG-UI 协议入口——写 PG 队列 + 返回 SSE 流
+    // GET /chat/health：chat 端点可用性探测
+    router = router
+        .route("/chat", axum::routing::post(chat::chat_run))
+        .route("/chat/health", axum::routing::get(chat::chat_health));
 
     // Swagger UI 文档界面（/swagger-ui）+ OpenAPI JSON（/api-docs/openapi.json）
     let swagger = SwaggerUi::new("/swagger-ui")

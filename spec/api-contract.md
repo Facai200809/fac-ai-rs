@@ -243,6 +243,47 @@ HTTP Request
 - 技能管理当前 **无 HTTP 端点**——仅 CLI 命令 `mas skill`（list / install / remove / audit，见 [agent-contract.md](./agent-contract.md) §10）。
 - 共享 DTO（`shared/schema/skill.rs` 的 `SkillMeta` / `SkillSource` / `SkillTrustLevel`）为 CLI 与 agent 运行时内部使用，**MUST NOT** 作为 HTTP 请求/响应体对外暴露；未来开放网关端点时再登记本契约。
 
+### 智能体对话（`/chat`）
+
+Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），直接注册为 axum handler。
+
+| 方法 | 路径 | 认证 | Content-Type | 响应 |
+|------|------|------|-------------|------|
+| POST | `/chat` | 需要 | application/json | `text/event-stream` (SSE) |
+| GET | `/chat/health` | 需要 | — | `200 {"status":"ok"}` |
+
+**POST /chat 请求体**：AG-UI `RunAgentInput`
+
+```json
+{
+  "threadId": "42",
+  "runId": "run_abc (optional)",
+  "messages": [{"role": "user", "content": "你好"}],
+  "resume": [{"interruptId": "xxx", "status": "resolved", "payload": "..."}] (optional)
+}
+```
+
+**响应**：`text/event-stream`——每行 `data: {AG-UI 事件 JSON}\n\n`
+
+> **流程**：
+> 1. Gateway 鉴权后校验 conversation 归属（tenant + user）与状态（`status != "running"`）
+> 2. 任务写入 `agent_run_jobs` PG 队列表（`status = pending`）
+> 3. 返回 SSE 流桥接 Redis `agent:stream:{conversation_id}` 事件
+> 4. SSE 流在收到 `RUN_FINISHED` / `RUN_ERROR` 后自动关闭
+> 5. Worker 进程（未来实现）消费 PG 队列执行 LoopEngine 并通过 Redis pub/sub 发布 AG-UI 事件
+>
+> **字段映射**：
+> - `threadId` = conversation_id 十进制字符串
+> - `messages` 末条 user 消息 content → `input_text`（完整历史从 DB 加载）
+> - `resume` 存在 → `job_type = "resume"`（走挂起恢复流程）
+> - `tools` / `state` / `context` / `forwardedProps` → 接收并存储到 `job.extra`，当前不消费
+> - `runId` / `parentRunId` → 存储为 `run_id_hint`（agent 实际 runId 由 sink 分配）
+>
+> **SSE 保护**：
+> - keep_alive：15s 间隔发送 SSE comment 防代理超时
+> - idle 超时：120s 无事件则发送 `RUN_ERROR` 并关闭（worker 未启动 / 崩溃兜底）
+> - 客户端断开 → 后台 redis 订阅自动取消
+
 ---
 
 ## 6. 响应格式

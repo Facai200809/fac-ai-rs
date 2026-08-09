@@ -182,6 +182,51 @@ pub mod agent_mcp_server {
     }
 }
 
+/// agent run 任务队列表（Gateway chat 端点 → PG 队列）
+///
+/// Gateway 将 POST /chat 请求映射为一行 job 写入此表，
+/// 独立 Worker 进程消费 pending job 执行 LoopEngine 并通过 Redis pub/sub 发布 AG-UI 事件。
+/// `job_type` 为 run / resume，决定消费侧走 run_loop 还是 resume_loop。
+pub mod run_job {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_run_jobs", {
+        conversation_id: i64,
+        user_id: i64,
+        /// 任务类型：run / resume
+        job_type: String,
+        /// run 模式：用户输入文本
+        input_text: Option<String>,
+        /// resume 模式：恢复决策载荷
+        resume_payload: Option<Json>,
+        /// 客户端传入的 runId 提示（agent 实际 runId 由 sink 分配）
+        run_id_hint: Option<String>,
+        /// 扩展透传字段（forwardedProps / tools / context 等，原样存储）
+        extra: Option<Json>,
+        /// 队列状态：pending / claimed / completed / failed
+        status: String,
+        error_message: Option<String>,
+        claimed_at: Option<i64>,
+        completed_at: Option<i64>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::chat::conversation::Entity",
+            from = "Column::ConversationId",
+            to = "crate::shared::models::chat::conversation::Column::Id"
+        )]
+        Conversation,
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
 /// 多租户产物拦截规则表（plan 10）
 ///
 /// 记录 ArtifactSink 的 DSL 匹配规则；agent 启动时按 tenant_id 加载一次。

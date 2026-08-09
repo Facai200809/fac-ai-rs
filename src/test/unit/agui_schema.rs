@@ -7,7 +7,7 @@
 //! - `skip_serializing_if`：可选字段为 None 时不出现
 //! - 反序列化 round-trip 与序列化形状一致
 
-use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome};
+use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome, RunAgentInput};
 
 // ── 事件 type 与字段命名验证 ──
 
@@ -295,4 +295,136 @@ fn 信封_run_error_round_trip() {
     let json = serde_json::to_string(&envelope).unwrap();
     let decoded: AguiEnvelope = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded.event, envelope.event);
+}
+
+// ── RunAgentInput 输入契约测试 ──
+
+#[test]
+fn 输入契约_最简run请求反序列化() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [{"role": "user", "content": "你好"}]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.thread_id, "42");
+    assert!(input.run_id.is_none());
+    assert!(input.resume.is_none());
+    assert_eq!(input.messages.len(), 1);
+    assert_eq!(input.messages[0].role, "user");
+    assert_eq!(input.messages[0].content.as_deref(), Some("你好"));
+}
+
+#[test]
+fn 输入契约_完整字段反序列化() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "runId": "run_abc",
+        "parentRunId": "run_parent",
+        "state": {"key": "value"},
+        "messages": [{"role": "user", "content": "测试"}],
+        "tools": [{"name": "frontend_tool"}],
+        "context": [{"type": "page"}],
+        "forwardedProps": {"theme": "dark"}
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.thread_id, "42");
+    assert_eq!(input.run_id.as_deref(), Some("run_abc"));
+    assert_eq!(input.parent_run_id.as_deref(), Some("run_parent"));
+    assert!(input.state.is_some());
+    assert!(input.tools.is_some());
+    assert!(input.context.is_some());
+    assert!(input.forwarded_props.is_some());
+}
+
+#[test]
+fn 输入契约_resume场景反序列化() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [],
+        "resume": [{
+            "interruptId": "tool_use_xxx",
+            "status": "resolved",
+            "payload": "用户回复内容"
+        }]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    assert!(input.resume.is_some());
+    let resume = input.resume.unwrap();
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0].interrupt_id, "tool_use_xxx");
+    assert_eq!(resume[0].status, "resolved");
+    assert_eq!(resume[0].payload, Some(serde_json::json!("用户回复内容")));
+}
+
+#[test]
+fn 输入契约_缺thread_id报错() {
+    let json = serde_json::json!({
+        "messages": [{"role": "user", "content": "缺threadId"}]
+    });
+    let result: Result<RunAgentInput, _> = serde_json::from_value(json);
+    assert!(result.is_err());
+}
+
+#[test]
+fn 输入契约_缺messages报错() {
+    let json = serde_json::json!({
+        "threadId": "42"
+    });
+    let result: Result<RunAgentInput, _> = serde_json::from_value(json);
+    assert!(result.is_err());
+}
+
+#[test]
+fn 输入契约_消息content可空() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [{"role": "assistant"}]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.messages[0].role, "assistant");
+    assert!(input.messages[0].content.is_none());
+}
+
+#[test]
+fn 输入契约_从末条user消息提取文本() {
+    use crate::shared::schema::agui::AguiMessage;
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: Some("第一轮".into()) },
+        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+        AguiMessage { role: "user".into(), content: Some("第二轮".into()) },
+    ];
+    // extract_input_text 在 chat handler 中是私有函数，这里验证 messages 逆序查找逻辑
+    let text = messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.clone());
+    assert_eq!(text.as_deref(), Some("第二轮"));
+}
+
+#[test]
+fn 输入契约_无user消息时返回none() {
+    use crate::shared::schema::agui::AguiMessage;
+    let messages = vec![
+        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+    ];
+    let text = messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.clone());
+    assert!(text.is_none());
+}
+
+#[test]
+fn 输入契约_resume存在判定job_type() {
+    // 验证 resume 字段存在性判定逻辑
+    let json_with_resume = serde_json::json!({
+        "threadId": "42",
+        "messages": [],
+        "resume": [{"interruptId": "x", "status": "resolved"}]
+    });
+    let input: RunAgentInput = serde_json::from_value(json_with_resume).unwrap();
+    let job_type = if input.resume.is_some() { "resume" } else { "run" };
+    assert_eq!(job_type, "resume");
+
+    let json_without_resume = serde_json::json!({
+        "threadId": "42",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let input2: RunAgentInput = serde_json::from_value(json_without_resume).unwrap();
+    let job_type2 = if input2.resume.is_some() { "resume" } else { "run" };
+    assert_eq!(job_type2, "run");
 }

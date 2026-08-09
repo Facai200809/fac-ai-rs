@@ -60,3 +60,5 @@ pub mod role_auth;
 pub mod skill;
 pub mod mcp;
 pub mod mcp_store;
+pub mod chat_handler;
+pub mod sse_bridge;

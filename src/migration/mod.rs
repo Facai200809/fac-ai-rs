@@ -30,6 +30,7 @@ pub mod m20260807_000002_batch_turn_counting;
 pub mod m20260807_000003_agent_skills;
 pub mod m20260807_000004_agent_mcp_servers;
 pub mod m20260809_000001_agent_artifact_rules;
+pub mod m20260809_000002_agent_run_jobs;
 
 use sea_orm_migration::prelude::*;
 
@@ -54,6 +55,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260807_000003_agent_skills::Migration),
             Box::new(m20260807_000004_agent_mcp_servers::Migration),
             Box::new(m20260809_000001_agent_artifact_rules::Migration),
+            Box::new(m20260809_000002_agent_run_jobs::Migration),
         ]
     }
 }

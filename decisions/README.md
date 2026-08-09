@@ -29,6 +29,7 @@
 | 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
 | 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展与 chat 改造 MUST 遵循 AG-UI 标准事件名与语义定义 |
 | 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Accepted | 2026-08-09 | 装饰器旁路监听 ToolCall，DSL 匹配转译为 RAW 产物事件 |
+| 014 | [Gateway Chat 异步调度架构](./014-gateway-chat-async-dispatch.md) | Accepted | 2026-08-09 | PG 队列 + Worker 消费 + Redis SSE 桥接，gateway 与 agent 解耦 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

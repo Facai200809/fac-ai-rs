@@ -130,6 +130,7 @@
 > `agent_mcp_servers` 属管理路径（CLI）+ 诊断写（装配回写 status / last_error / last_synced_at），LoopEngine 首 turn 读取启用 server 列表进行装配（ADR-009）。
 
 | `agent_artifact_rules` | 多租户 | `match_tool_name`（匹配工具名）, `match_args`（JSONB，匹配 args 键值对）, `event_prefix`（自定义事件 type 前缀）, `stream_field`（流式输出字段名，可空）, `enabled` —— ArtifactSink DSL 规则（ADR-013）；agent 启动时按 tenant_id 加载一次，不热更新 |
+| `agent_run_jobs` | 多租户 | `conversation_id`, `user_id`, `job_type`（run / resume）, `input_text`（run 模式用户输入）, `resume_payload`（JSONB，resume 模式恢复决策）, `run_id_hint`（客户端传入 runId 提示）, `extra`（JSONB，forwardedProps / tools / context 等透传字段）, `status`（pending / claimed / completed / failed）, `error_message`, `claimed_at`, `completed_at` —— Gateway chat 端点 PG 队列，独立 Worker 消费执行 LoopEngine |
 
 ### memory 模块
 
@@ -178,6 +179,8 @@
 | `agent_resume_decisions` | `conversation_id`, `tool_use_id`（复合） |
 | `agent_skills` | `tenant_id`, `enabled`（复合，`idx_agent_skills_tenant_enabled`） |
 | `agent_mcp_servers` | `tenant_id`, `enabled`（复合，`idx_agent_mcp_servers_tenant_enabled`） |
+| `agent_run_jobs` | `status`, `created_at`（复合，`idx_run_jobs_pending`，worker 轮询 pending） |
+| `agent_run_jobs` | `conversation_id`（`idx_run_jobs_conv`） |
 
 > `agent_skills` 另有部分唯一索引 `uk_agent_skills_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 >

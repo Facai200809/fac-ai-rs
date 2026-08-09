@@ -164,3 +164,68 @@ pub struct AguiEnvelope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<usize>,
 }
+
+// ════════════════════════════════════════════════════════════════
+// AG-UI 输入契约（RunAgentInput）——Gateway chat 端点请求体
+// ════════════════════════════════════════════════════════════════
+
+/// AG-UI 协议输入契约（RunAgentInput）——POST /chat 请求体
+///
+/// Gateway 接收后映射：
+/// - `threadId` → conversation_id（parse i64）
+/// - `messages` 末条 user 消息 → input_text
+/// - `resume` 存在 → job_type = "resume"
+/// - `tools` / `state` / `context` / `forwardedProps` → accepted, extra JSONB 存储
+/// - `runId` / `parentRunId` → run_id_hint（agent 实际 runId 由 sink 分配）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAgentInput {
+    /// 会话线程 ID（= conversation_id 十进制字符串）
+    pub thread_id: String,
+    /// 客户端建议的 runId（agent 实际 runId 由 sink 分配，此值仅存储为 hint）
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// 上一轮 runId 血缘指针（可选，存储为 hint）
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    /// 共享状态（当前不消费，存储到 job.extra）
+    #[serde(default)]
+    pub state: Option<serde_json::Value>,
+    /// 对话历史（Gateway 仅取末条 user 消息作为 input；完整历史从 DB 加载）
+    pub messages: Vec<AguiMessage>,
+    /// 前端注册的工具（当前不消费，服务端工具注册表为准；存储到 job.extra）
+    #[serde(default)]
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// 附加上下文（当前不消费，存储到 job.extra）
+    #[serde(default)]
+    pub context: Option<Vec<serde_json::Value>>,
+    /// 自定义透传字段（存储到 job.extra，worker 按需消费）
+    #[serde(default)]
+    pub forwarded_props: Option<serde_json::Value>,
+    /// 中断恢复条目（存在时走 resume 流程）
+    #[serde(default)]
+    pub resume: Option<Vec<ResumeEntry>>,
+}
+
+/// AG-UI 消息（简化版，只需提取文本内容）
+#[derive(Debug, Clone, Deserialize)]
+pub struct AguiMessage {
+    /// 消息角色（user / assistant / system / ...）
+    pub role: String,
+    /// 文本内容（可空——assistant 可只带 toolCalls）
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// AG-UI 中断恢复条目（对应 RUN_FINISHED.outcome.interrupts 的 resume 回复）
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeEntry {
+    /// 关联的中断 ID（MAS 内部映射为 tool_use_id）
+    pub interrupt_id: String,
+    /// 恢复状态：resolved / cancelled
+    pub status: String,
+    /// 恢复载荷（resolved 时的用户决策内容）
+    #[serde(default)]
+    pub payload: Option<serde_json::Value>,
+}

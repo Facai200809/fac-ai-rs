@@ -2475,6 +2475,7 @@ dependencies = [
  "serde_yml",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "toml",
  "tower",
  "tower-http 0.7.0",

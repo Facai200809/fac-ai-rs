@@ -1,0 +1,177 @@
+//! Chat handler 辅助函数测试——extract_input_text / build_extra / job_type 判定。
+//!
+//! 测试重点：
+//! - extract_input_text：从 messages 末条 user 消息提取文本
+//! - build_extra：AG-UI 扩展字段打包逻辑（有/无 extra 场景）
+//! - job_type 判定：resume 存在 → "resume"，否则 → "run"
+
+use crate::gateway::handler::business::chat::{build_extra, extract_input_text};
+use crate::shared::schema::agui::{AguiMessage, ResumeEntry, RunAgentInput};
+
+// ── extract_input_text ──
+
+#[test]
+fn 提取输入_末条user消息文本() {
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: Some("第一轮".into()) },
+        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+        AguiMessage { role: "user".into(), content: Some("第二轮".into()) },
+    ];
+    assert_eq!(extract_input_text(&messages).as_deref(), Some("第二轮"));
+}
+
+#[test]
+fn 提取输入_无user消息返回none() {
+    let messages = vec![
+        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+    ];
+    assert!(extract_input_text(&messages).is_none());
+}
+
+#[test]
+fn 提取输入_空消息列表返回none() {
+    let messages: Vec<AguiMessage> = vec![];
+    assert!(extract_input_text(&messages).is_none());
+}
+
+#[test]
+fn 提取输入_user消息content为空时返回none() {
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: Some("".into()) },
+    ];
+    assert!(extract_input_text(&messages).is_none());
+}
+
+#[test]
+fn 提取输入_user消息content为none时返回none() {
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: None },
+    ];
+    assert!(extract_input_text(&messages).is_none());
+}
+
+#[test]
+fn 提取输入_多条user取最后一条() {
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: Some("A".into()) },
+        AguiMessage { role: "user".into(), content: Some("B".into()) },
+        AguiMessage { role: "user".into(), content: Some("C".into()) },
+    ];
+    assert_eq!(extract_input_text(&messages).as_deref(), Some("C"));
+}
+
+// ── build_extra ──
+
+#[test]
+fn 构造extra_无扩展字段返回none() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: None,
+        messages: vec![],
+        tools: None,
+        context: None,
+        forwarded_props: None,
+        resume: None,
+    };
+    assert!(build_extra(&input).is_none());
+}
+
+#[test]
+fn 构造extra_有tools时返回json() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: None,
+        messages: vec![],
+        tools: Some(vec![serde_json::json!({"name": "frontend_tool"})]),
+        context: None,
+        forwarded_props: None,
+        resume: None,
+    };
+    let extra = build_extra(&input).unwrap();
+    assert!(extra.get("tools").is_some());
+    assert!(extra.get("state").is_some());
+    assert!(extra["state"].is_null());
+}
+
+#[test]
+fn 构造extra_有forwarded_props时返回json() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: None,
+        messages: vec![],
+        tools: None,
+        context: None,
+        forwarded_props: Some(serde_json::json!({"theme": "dark"})),
+        resume: None,
+    };
+    let extra = build_extra(&input).unwrap();
+    assert_eq!(extra["forwardedProps"]["theme"], "dark");
+}
+
+#[test]
+fn 构造extra_全字段时json完整() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: Some(serde_json::json!({"key": "value"})),
+        messages: vec![],
+        tools: Some(vec![serde_json::json!({"name": "tool1"})]),
+        context: Some(vec![serde_json::json!({"type": "page"})]),
+        forwarded_props: Some(serde_json::json!({"custom": true})),
+        resume: None,
+    };
+    let extra = build_extra(&input).unwrap();
+    assert!(extra.get("tools").is_some());
+    assert!(extra.get("state").is_some());
+    assert!(extra.get("context").is_some());
+    assert!(extra.get("forwardedProps").is_some());
+    assert_eq!(extra["state"]["key"], "value");
+    assert_eq!(extra["forwardedProps"]["custom"], true);
+}
+
+// ── job_type 判定逻辑 ──
+
+#[test]
+fn job_type判定_run场景() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: None,
+        messages: vec![AguiMessage { role: "user".into(), content: Some("你好".into()) }],
+        tools: None,
+        context: None,
+        forwarded_props: None,
+        resume: None,
+    };
+    let job_type = if input.resume.is_some() { "resume" } else { "run" };
+    assert_eq!(job_type, "run");
+}
+
+#[test]
+fn job_type判定_resume场景() {
+    let input = RunAgentInput {
+        thread_id: "42".into(),
+        run_id: None,
+        parent_run_id: None,
+        state: None,
+        messages: vec![],
+        tools: None,
+        context: None,
+        forwarded_props: None,
+        resume: Some(vec![ResumeEntry {
+            interrupt_id: "tool_use_xxx".into(),
+            status: "resolved".into(),
+            payload: None,
+        }]),
+    };
+    let job_type = if input.resume.is_some() { "resume" } else { "run" };
+    assert_eq!(job_type, "resume");
+}
