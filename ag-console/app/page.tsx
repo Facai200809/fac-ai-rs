@@ -1,126 +1,335 @@
 "use client";
 
+import { useState, useEffect, useCallback } from "react";
+import { CopilotKit } from "@copilotkit/react-core";
 import { CopilotChat } from "@copilotkit/react-ui";
-import { useCopilotAction } from "@copilotkit/react-core";
 
-function WeatherCard({
-  location,
-  temperature,
-  feelsLike,
-  humidity,
-  windSpeed,
-  windGust,
-  conditions,
-  isLoading,
-}: {
-  location?: string;
-  temperature?: number;
-  feelsLike?: number;
-  humidity?: number;
-  windSpeed?: number;
-  windGust?: number;
-  conditions?: string;
-  isLoading: boolean;
-}) {
-  const tempF = temperature != null ? (temperature * 9 / 5 + 32).toFixed(1) : null;
+// ── 常量 ────────────────────────────────────────────────
+
+/** MAS gateway 代理路径（Next.js rewrites: /api/mas/* → gateway） */
+const MAS_API = "/api/mas";
+
+/** conversation.model 占位值——后端 CreateConversationRequest 必填，但 worker 实际使用的模型由全局配置 [agent.llm] 决定，此字段仅作为元数据存储，不影响推理 */
+const CONVERSATION_MODEL_PLACEHOLDER = "";
+
+/** localStorage 存储 key */
+const STORAGE_KEY = "mas_console_auth";
+
+// ── 类型 ────────────────────────────────────────────────
+
+interface MasUser {
+  id: string;
+  username: string;
+  role: string;
+}
+
+interface AuthState {
+  token: string;
+  user: MasUser;
+}
+
+interface Conversation {
+  id: string;
+  title: string;
+  model: string;
+}
+
+// ── 登录表单 ──────────────────────────────────────────────
+
+function LoginForm({ onLogin }: { onLogin: (auth: AuthState) => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch(`${MAS_API}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          data.error || data.message || `登录失败 (${res.status})`,
+        );
+      }
+
+      const data = await res.json();
+      onLogin({ token: data.token, user: data.user });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "网络错误");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <div
-      className={`rounded-lg border border-sky-300 bg-gradient-to-br from-sky-100 to-blue-100 p-4 max-w-xs shadow-md ${isLoading ? "animate-pulse" : ""}`}
-    >
-      <h3 className="text-lg font-semibold text-sky-700">
-        {location || "Loading..."}
-      </h3>
-      <p className="text-xs text-sky-500 uppercase tracking-wide mb-3">
-        {isLoading ? "Fetching weather..." : "Current Weather"}
-      </p>
+    <div className="flex items-center justify-center min-h-screen bg-gradient-to-b from-slate-800 to-slate-900">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-xl bg-slate-800/80 border border-slate-700 p-8 shadow-2xl"
+      >
+        <div className="flex flex-col items-center mb-6">
+          <img
+            src="/Robot-MS-Blue.png"
+            alt="MAS"
+            className="w-16 h-16 mb-3"
+            style={{ imageRendering: "pixelated" }}
+          />
+          <h1 className="text-xl font-bold text-slate-100">MAS Agent Console</h1>
+          <p className="text-sm text-slate-400 mt-1">登录后开始调试会话</p>
+        </div>
 
-      <div className="flex items-start justify-between mb-3">
-        <div>
-          <div className="text-4xl font-bold text-gray-800">
-            {temperature != null ? temperature : "--"}
-            <span className="text-lg text-sky-600">&deg;C</span>
-          </div>
-          {tempF && (
-            <div className="text-sm text-gray-500">{tempF}&deg;F</div>
-          )}
-        </div>
-        <div className="text-sm text-gray-500 text-right max-w-[120px]">
-          {conditions || "--"}
-        </div>
-      </div>
+        <label className="block mb-4">
+          <span className="text-sm text-slate-300">用户名</span>
+          <input
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+            placeholder="输入用户名"
+            autoFocus
+          />
+        </label>
 
-      <div className="grid grid-cols-3 gap-2 pt-3 border-t border-sky-200">
-        <div className="text-center">
-          <div className="text-[10px] text-gray-500 uppercase">Humidity</div>
-          <div className="text-sm font-mono text-gray-800">
-            {humidity != null ? `${humidity}%` : "--%"}
-          </div>
-        </div>
-        <div className="text-center">
-          <div className="text-[10px] text-gray-500 uppercase">Wind</div>
-          <div className="text-sm font-mono text-gray-800">
-            {windSpeed != null ? `${windSpeed} km/h` : "-- km/h"}
-          </div>
-        </div>
-        <div className="text-center">
-          <div className="text-[10px] text-gray-500 uppercase">Feels Like</div>
-          <div className="text-sm font-mono text-gray-800">
-            {feelsLike != null ? `${feelsLike}\u00B0` : "--\u00B0"}
-          </div>
-        </div>
-      </div>
+        <label className="block mb-6">
+          <span className="text-sm text-slate-300">密码</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+            placeholder="输入密码"
+          />
+        </label>
+
+        {error && (
+          <p className="mb-4 text-sm text-red-400 bg-red-950/50 rounded-lg px-3 py-2">
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={loading || !username || !password}
+          className="w-full rounded-lg bg-sky-600 hover:bg-sky-500 disabled:bg-slate-600 disabled:cursor-not-allowed px-4 py-2.5 font-medium text-white transition-colors"
+        >
+          {loading ? "登录中…" : "登录"}
+        </button>
+      </form>
     </div>
   );
 }
 
-export default function Home() {
-  useCopilotAction({
-    name: "get_weather",
-    description: "Get the weather for a given location.",
-    available: "disabled",
-    parameters: [
-      { name: "location", type: "string", required: true },
-    ],
-    render: ({ args, status, result }) => {
-      if (status === "complete" && result) {
-        let data = result;
-        if (typeof result === "string") {
-          try {
-            data = JSON.parse(result.replace(/'/g, '"'));
-          } catch {
-            return <div>{result}</div>;
-          }
-        }
-        return (
-          <WeatherCard
-            location={data.location}
-            temperature={data.temperature}
-            feelsLike={data.feelsLike}
-            humidity={data.humidity}
-            windSpeed={data.windSpeed}
-            windGust={data.windGust}
-            conditions={data.conditions}
-            isLoading={false}
-          />
-        );
-      }
-      return <WeatherCard location={args.location} isLoading={true} />;
-    },
-  });
+// ── 聊天视图（在 CopilotKit context 内） ──────────────────
 
+function ChatView({
+  conversation,
+  auth,
+  onNewConversation,
+  onLogout,
+}: {
+  conversation: Conversation;
+  auth: AuthState;
+  onNewConversation: () => void;
+  onLogout: () => void;
+}) {
   return (
-    <div className="flex items-center justify-center min-h-screen bg-gradient-to-b from-sky-100 to-blue-200">
-      <div className="w-full max-w-2xl h-[80vh] rounded-xl overflow-hidden shadow-2xl border border-sky-300">
+    <div className="flex flex-col h-screen bg-slate-900">
+      {/* 顶栏 */}
+      <header className="flex items-center justify-between border-b border-slate-700 px-4 py-3 bg-slate-800">
+        <div className="flex items-center gap-3">
+          <img
+            src="/Robot-MS-Blue.png"
+            alt=""
+            className="w-8 h-8"
+            style={{ imageRendering: "pixelated" }}
+          />
+          <div>
+            <span className="text-sm font-semibold text-slate-100">
+              MAS Agent
+            </span>
+            <span className="ml-2 text-xs text-slate-400">
+              conv #{conversation.id} · {conversation.model}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500">{auth.user.username}</span>
+          <button
+            onClick={onNewConversation}
+            className="rounded-md border border-slate-600 px-3 py-1 text-xs text-slate-300 hover:bg-slate-700 transition-colors"
+          >
+            新会话
+          </button>
+          <button
+            onClick={onLogout}
+            className="rounded-md border border-slate-600 px-3 py-1 text-xs text-slate-300 hover:bg-slate-700 transition-colors"
+          >
+            退出
+          </button>
+        </div>
+      </header>
+
+      {/* 聊天区 */}
+      <div className="flex-1 overflow-hidden">
         <CopilotChat
           labels={{
-            title: "AG2 Weather Agent",
-            initial: "Hi! Ask me about the weather in any city.",
-            placeholder: "Ask about the weather...",
+            title: "MAS Agent",
+            initial: "你好！我是 MAS 智能体，有什么可以帮你的？",
+            placeholder: "输入消息…",
           }}
           className="h-full"
         />
       </div>
     </div>
   );
+}
+
+// ── 聊天容器（创建 conversation + 渲染 CopilotKit） ────────
+
+function ChatShell({
+  auth,
+  onLogout,
+}: {
+  auth: AuthState;
+  onLogout: () => void;
+}) {
+  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [error, setError] = useState("");
+
+  const createConversation = useCallback(async () => {
+    setError("");
+    setConversation(null);
+
+    try {
+      const res = await fetch(`${MAS_API}/conversation/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({
+          title: `console-${new Date().toISOString().slice(0, 19)}`,
+          model: CONVERSATION_MODEL_PLACEHOLDER,
+          system_prompt: null,
+        }),
+      });
+
+      if (res.status === 401) {
+        onLogout();
+        return;
+      }
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          data.error || data.message || `创建会话失败 (${res.status})`,
+        );
+      }
+
+      const data = await res.json();
+      setConversation({
+        id: data.id,
+        title: data.title,
+        model: data.model,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "网络错误");
+    }
+  }, [auth, onLogout]);
+
+  useEffect(() => {
+    createConversation();
+  }, [createConversation]);
+
+  // 错误态
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-slate-900 gap-4">
+        <p className="text-red-400">{error}</p>
+        <div className="flex gap-3">
+          <button
+            onClick={createConversation}
+            className="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm text-white"
+          >
+            重试
+          </button>
+          <button
+            onClick={onLogout}
+            className="rounded-lg border border-slate-600 px-4 py-2 text-sm text-slate-300 hover:bg-slate-700"
+          >
+            退出登录
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 加载态
+  if (!conversation) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-slate-900">
+        <p className="text-slate-400">正在创建会话…</p>
+      </div>
+    );
+  }
+
+  // 正常态：CopilotKit provider 绑定 threadId = conversation_id
+  return (
+    <CopilotKit
+      agent="mas_agent"
+      runtimeUrl="/api/copilotkit"
+      threadId={String(conversation.id)}
+      headers={() => ({ Authorization: `Bearer ${auth.token}` })}
+    >
+      <ChatView
+        conversation={conversation}
+        auth={auth}
+        onNewConversation={createConversation}
+        onLogout={onLogout}
+      />
+    </CopilotKit>
+  );
+}
+
+// ── 根组件 ────────────────────────────────────────────────
+
+export default function Home() {
+  const [auth, setAuth] = useState<AuthState | null>(null);
+
+  // 从 localStorage 恢复登录态
+  useEffect(() => {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored) {
+      try {
+        setAuth(JSON.parse(stored));
+      } catch {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    }
+  }, []);
+
+  const handleLogin = (newAuth: AuthState) => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(newAuth));
+    setAuth(newAuth);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem(STORAGE_KEY);
+    setAuth(null);
+  };
+
+  if (!auth) {
+    return <LoginForm onLogin={handleLogin} />;
+  }
+
+  return <ChatShell auth={auth} onLogout={handleLogout} />;
 }
