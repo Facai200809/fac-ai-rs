@@ -286,6 +286,21 @@ impl LoopEngine {
         // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）
         let outcome = self.run_inner(session, seed_messages).await?;
 
+        // ── 补发终态事件（确保 SSE 连接正常关闭）──
+        // sink 对 StreamEnd 有去重机制：run_id 已空时抑制（见 stream_sink.rs）。
+        // - end_turn 正常结束：sink 已在 per-turn StreamEnd 发送 RUN_FINISHED 并清空 run_id
+        //   → 补偿事件被 sink 抑制（无重复）
+        // - tool_use 后结束（预算耗尽 / 终止工具 / 挂起）：run_id 仍在 → 补偿事件发出 RUN_FINISHED
+        // - Failed：run_inner 内已推 StreamError → RUN_ERROR，此处跳过
+        if !matches!(outcome, LoopOutcome::Failed { .. }) {
+            let _ = self
+                .event_sink
+                .emit(AgentStreamEvent::StreamEnd {
+                    stop_reason: "end_turn".into(),
+                })
+                .await;
+        }
+
         // ── 最终状态落盘（checkpoint 唯一写入口）──
         // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过
         if let Some(ref store) = self.store {

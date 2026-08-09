@@ -24,10 +24,10 @@ fn run_started(ev: &AguiEnvelope) -> &AguiEvent {
     &ev.event
 }
 
-// ── runId 血缘链 ──
+// ── AG-UI run 生命周期（整 loop 一个 run）──
 
 #[test]
-fn 首轮run_started_分配runid且无parent_run_id() {
+fn 首轮streamstart_分配runid且无parent_run_id() {
     let mut run = RunState::new();
     let evs = run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
 
@@ -47,23 +47,38 @@ fn 首轮run_started_分配runid且无parent_run_id() {
 }
 
 #[test]
-fn 第二轮run_started_parent_run_id为上一轮runid() {
+fn 多轮loop中后续streamstart被抑制不发run_started() {
+    // AG-UI 的 run = 整个 loop，后续轮次的 StreamStart 不应发新 RUN_STARTED。
+    // 模拟：首轮 StreamStart → tool_use StreamEnd → 第二轮 StreamStart（应抑制）
     let mut run = RunState::new();
-    let first = run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
-    let first_run_id = match run_started(&first[0]) {
-        AguiEvent::RunStarted { run_id, .. } => run_id.clone(),
-        _ => panic!("期望 RUN_STARTED"),
-    };
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart); // 首轮：发 RUN_STARTED
+    run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "tool_use".into(),
+    }); // tool_use：抑制
 
     let second = run.on_event(&meta(10), &AgentStreamEvent::StreamStart);
+    assert!(
+        second.is_empty(),
+        "同一 loop 内后续 StreamStart 不应产出 RUN_STARTED"
+    );
+}
+
+#[test]
+fn loop结束后新streamstart触发新run_started() {
+    // end_turn 结束后 run_id 被清空，下一次 loop 的首个 StreamStart 应触发新 RUN_STARTED
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+    let first = run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "end_turn".into(),
+    });
+    assert_eq!(first.len(), 1); // RUN_FINISHED
+
+    // 新 loop
+    let second = run.on_event(&meta(10), &AgentStreamEvent::StreamStart);
+    assert_eq!(second.len(), 1, "新 loop 首个 StreamStart 应触发 RUN_STARTED");
     match run_started(&second[0]) {
-        AguiEvent::RunStarted {
-            run_id,
-            parent_run_id,
-            ..
-        } => {
-            assert_ne!(run_id, &first_run_id, "每轮应分配新 runId");
-            assert_eq!(parent_run_id.as_deref(), Some(first_run_id.as_str()));
+        AguiEvent::RunStarted { parent_run_id, .. } => {
+            assert!(parent_run_id.is_none(), "新 loop 无血缘关系");
         }
         _ => panic!("期望 RUN_STARTED"),
     }
@@ -198,12 +213,12 @@ fn 工具三段式_映射为tool_call系列且toolcallid等于message_id() {
 // ── 流结束与错误 ──
 
 #[test]
-fn 流正常结束_映射为run_finished且outcome成功stop_reason挂扩展字段() {
+fn 流正常结束_endturn映射为run_finished且outcome成功stop_reason挂扩展字段() {
     let mut run = RunState::new();
     run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
 
     let end = run.on_event(&meta(42), &AgentStreamEvent::StreamEnd {
-        stop_reason: "tool_use".into(),
+        stop_reason: "end_turn".into(),
     });
     match run_started(&end[0]) {
         AguiEvent::RunFinished {
@@ -215,10 +230,26 @@ fn 流正常结束_映射为run_finished且outcome成功stop_reason挂扩展字�
             assert_eq!(thread_id, "42");
             assert!(run_id.starts_with("run_"));
             assert_eq!(outcome, &AguiOutcome::Success);
-            assert_eq!(stop_reason.as_deref(), Some("tool_use"));
+            assert_eq!(stop_reason.as_deref(), Some("end_turn"));
         }
         _ => panic!("期望 RUN_FINISHED"),
     }
+}
+
+#[test]
+fn 流工具调用结束_tooluse不映射为run_finished() {
+    // tool_use 表示模型请求工具调用，loop 将继续——StreamEnd 不应产出 RUN_FINISHED，
+    // 否则 SSE bridge 会在第一轮 tool_use 后提前关闭连接（历史 BUG）
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let end = run.on_event(&meta(42), &AgentStreamEvent::StreamEnd {
+        stop_reason: "tool_use".into(),
+    });
+    assert!(
+        end.is_empty(),
+        "tool_use 的 StreamEnd 不应产出任何 AG-UI 事件"
+    );
 }
 
 #[test]
@@ -315,6 +346,118 @@ fn 完整序列_事件类型顺序与映射一致() {
     // sequence 全局递增
     let seqs: Vec<u64> = all.iter().map(|e| e.sequence).collect();
     assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn 补偿streamend在run_id已空时被抑制防重复() {
+    // 模拟 loop 引擎在 end_turn 后补发 StreamEnd（去重场景）
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+    run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "end_turn".into(),
+    }); // → RUN_FINISHED，run_id 清空
+
+    // 补偿 StreamEnd（loop 引擎发出）
+    let dup = run.on_event(&meta(99), &AgentStreamEvent::StreamEnd {
+        stop_reason: "end_turn".into(),
+    });
+    assert!(dup.is_empty(), "run_id 已空时 StreamEnd 必须被抑制，防止重复 RUN_FINISHED");
+}
+
+#[test]
+fn 补偿streamend在tool_use后能正常发出run_finished() {
+    // 模拟预算耗尽 / 终止工具场景：最后是 tool_use，loop 引擎补发终态事件
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+    run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "tool_use".into(),
+    }); // 抑制，run_id 仍在
+
+    let comp = run.on_event(&meta(99), &AgentStreamEvent::StreamEnd {
+        stop_reason: "end_turn".into(),
+    });
+    assert_eq!(comp.len(), 1, "run_id 仍在时补偿 StreamEnd 应发出 RUN_FINISHED");
+    assert!(matches!(run_started(&comp[0]), AguiEvent::RunFinished { .. }));
+}
+
+#[test]
+fn 完整多轮loop事件序列() {
+    // 模拟：turn 1 (tool_use) → turn 2 (tool_use) → turn 3 (end_turn)
+    // 预期事件序列：RUN_STARTED, TEXT*, TOOL*, TEXT*, TOOL*, TEXT*, RUN_FINISHED
+    let mut run = RunState::new();
+    let mut all = vec![];
+
+    // Turn 1
+    all.extend(run.on_event(&meta(0), &AgentStreamEvent::StreamStart));
+    all.extend(run.on_event(&meta(1), &AgentStreamEvent::TextStart {
+        message_id: "t1".into(),
+        meta: None,
+    }));
+    all.extend(run.on_event(&meta(2), &AgentStreamEvent::TextEnd {
+        message_id: "t1".into(),
+        whole: None,
+    }));
+    all.extend(run.on_event(&meta(3), &AgentStreamEvent::ToolStart {
+        message_id: "c1".into(),
+        tool_name: "search".into(),
+    }));
+    all.extend(run.on_event(&meta(4), &AgentStreamEvent::ToolEnd {
+        message_id: "c1".into(),
+    }));
+    all.extend(run.on_event(&meta(5), &AgentStreamEvent::StreamEnd {
+        stop_reason: "tool_use".into(),
+    }));
+
+    // Turn 2
+    all.extend(run.on_event(&meta(6), &AgentStreamEvent::StreamStart));
+    all.extend(run.on_event(&meta(7), &AgentStreamEvent::StreamEnd {
+        stop_reason: "tool_use".into(),
+    }));
+
+    // Turn 3
+    all.extend(run.on_event(&meta(8), &AgentStreamEvent::StreamStart));
+    all.extend(run.on_event(&meta(9), &AgentStreamEvent::TextStart {
+        message_id: "t3".into(),
+        meta: None,
+    }));
+    all.extend(run.on_event(&meta(10), &AgentStreamEvent::TextEnd {
+        message_id: "t3".into(),
+        whole: None,
+    }));
+    all.extend(run.on_event(&meta(11), &AgentStreamEvent::StreamEnd {
+        stop_reason: "end_turn".into(),
+    }));
+
+    let types: Vec<&str> = all
+        .iter()
+        .map(|e| match &e.event {
+            AguiEvent::RunStarted { .. } => "RUN_STARTED",
+            AguiEvent::TextMessageStart { .. } => "TEXT_MESSAGE_START",
+            AguiEvent::TextMessageEnd { .. } => "TEXT_MESSAGE_END",
+            AguiEvent::ToolCallStart { .. } => "TOOL_CALL_START",
+            AguiEvent::ToolCallEnd { .. } => "TOOL_CALL_END",
+            AguiEvent::RunFinished { .. } => "RUN_FINISHED",
+            other => panic!("序列中出现意外事件 {other:?}"),
+        })
+        .collect();
+
+    assert_eq!(
+        types,
+        vec![
+            // Turn 1 — RUN_STARTED 仅出现一次
+            "RUN_STARTED",
+            "TEXT_MESSAGE_START",
+            "TEXT_MESSAGE_END",
+            "TOOL_CALL_START",
+            "TOOL_CALL_END",
+            // StreamEnd (tool_use) 抑制
+            // Turn 2 — StreamStart 抑制，StreamEnd (tool_use) 抑制
+            // Turn 3 — StreamStart 抑制
+            "TEXT_MESSAGE_START",
+            "TEXT_MESSAGE_END",
+            "RUN_FINISHED", // StreamEnd (end_turn) → 唯一的 RUN_FINISHED
+        ]
+    );
 }
 
 // ── Custom → RAW 翻译（plan 10 ArtifactSink 专用） ──

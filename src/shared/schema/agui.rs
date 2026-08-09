@@ -17,13 +17,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
 pub enum AguiEvent {
-    /// 一轮推理开始（StreamStart → RUN_STARTED）
+    /// run 开始（loop 首轮 StreamStart → RUN_STARTED）
+    ///
+    /// AG-UI 的 "run" = 整个 loop 执行（非每轮 LLM 调用）。
+    /// 一个 loop 生命周期内仅发一次 RUN_STARTED。
     RunStarted {
         /// 会话线程 ID（= conversation_id 十进制字符串）
         thread_id: String,
-        /// 本轮 run ID（sink 分配，每轮一个）
+        /// run ID（sink 分配，每个 loop 一个；后续轮次 StreamStart 不再分配）
         run_id: String,
-        /// 上一轮 run ID（血缘链，首轮为 None）
+        /// 上一轮 run ID（血缘指针，分支/回溯场景；当前恒为 None）
         #[serde(skip_serializing_if = "Option::is_none")]
         parent_run_id: Option<String>,
     },
@@ -94,11 +97,14 @@ pub enum AguiEvent {
         tool_call_id: String,
     },
 
-    /// 一轮推理正常结束（StreamEnd → RUN_FINISHED；stopReason 为扩展字段）
+    /// run 正常结束（loop 末轮 StreamEnd → RUN_FINISHED；stopReason 为扩展字段）
+    ///
+    /// AG-UI 的 "run" = 整个 loop 执行。一个 loop 生命周期内仅发一次 RUN_FINISHED
+    /// （tool_use 轮次的 StreamEnd 被抑制；loop 引擎在结束后补发确保终态送达）。
     RunFinished {
         /// 会话线程 ID
         thread_id: String,
-        /// 本轮 run ID
+        /// run ID（与 RUN_STARTED 的 runId 一致）
         run_id: String,
         /// 运行结果（本期仅 success；interrupt 为 Phase 2 预留）
         outcome: AguiOutcome,
@@ -107,10 +113,10 @@ pub enum AguiEvent {
         stop_reason: Option<String>,
     },
 
-    /// 一轮推理失败（StreamError → RUN_ERROR）
+    /// run 失败终止（StreamError → RUN_ERROR）
     ///
     /// 官方 schema 仅 { message, code? }，无 threadId/runId；
-    /// 如需可在 AguiEnvelope 扩展字段补充。
+    /// 如需可在 AguiEnvelope 扩展字段补充。RUN_ERROR 后不再有更多事件。
     RunError {
         /// 错误描述
         message: String,

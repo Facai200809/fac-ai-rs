@@ -74,15 +74,13 @@ impl DeltaKind {
     }
 }
 
-/// 当前 run 状态（一轮推理一个 run）
+/// 当前 run 状态（一个 loop 生命周期一个 run）
 ///
-/// - `run_id`：本轮 run ID（`run_{uuid}`），在 `on_event` 收到 StreamStart 时分配
-/// - `parent_run_id`：上一轮 runId（血缘链，首轮 None）
-///
-/// StreamEnd 后保留（供下轮血缘）；StreamError 后由 sink 清空整个状态。
+/// - `run_id`：run ID（`run_{uuid}`），首轮 StreamStart 分配，整个 loop 共享
+/// - StreamEnd (end_turn) 后清空，下一次 loop 的首个 StreamStart 重新分配
+/// - StreamError 后由 sink 清空整个 RunState（下次 StreamStart 重建）
 pub(crate) struct RunState {
     run_id: String,
-    parent_run_id: Option<String>,
 }
 
 /// 翻译上下文——sink 每次 emit 提供的传输元信息
@@ -102,18 +100,20 @@ impl RunState {
     pub(crate) fn new() -> Self {
         Self {
             run_id: String::new(),
-            parent_run_id: None,
         }
     }
 
     /// 翻译一个内部事件为 AG-UI 事件列表（本期一对一，Vec 为未来扩展预留）
     ///
-    /// 映射规则（与 spec/agent-contract.md §6 一致）：
-    /// - StreamStart → RUN_STARTED（分配 runId，parentRunId = 上一轮 runId）
+    /// **AG-UI run 生命周期 = 整个 loop 执行**（非每轮 LLM 调用）：
+    /// - StreamStart（首轮，run_id 为空）→ RUN_STARTED（分配 runId，整 loop 唯一）
+    /// - StreamStart（后续轮，run_id 非空）→ 抑制（同一 run 内不发重复 RUN_STARTED）
     /// - TextStart/Delta/End → TEXT_MESSAGE_START/CONTENT/END（meta/whole 丢弃）
     /// - ReasonStart/Delta/End → REASONING_MESSAGE_START/CONTENT/END（role: "reasoning"）
     /// - ToolStart/Delta/End → TOOL_CALL_START/ARGS/END（toolCallId = message_id）
-    /// - StreamEnd → RUN_FINISHED（outcome: success + stopReason 扩展字段）
+    /// - StreamEnd（非 tool_use，run_id 非空）→ RUN_FINISHED + 清空 run_id（标记 run 结束）
+    /// - StreamEnd（tool_use）→ 抑制（loop 继续，run 仍 active）
+    /// - StreamEnd（run_id 已空）→ 抑制（RUN_FINISHED 已发或未启动，防重复）
     /// - StreamError → RUN_ERROR（message=error；清空由调用方执行）
     pub(crate) fn on_event(
         &mut self,
@@ -130,24 +130,41 @@ impl RunState {
 
         match event {
             AgentStreamEvent::StreamStart => {
-                self.parent_run_id = if self.run_id.is_empty() {
-                    None
+                // AG-UI 的 "run" = 整个 loop 执行，不是每轮 LLM 调用。
+                // 仅在首轮（run_id 为空）分配 runId 并发 RUN_STARTED；
+                // 后续轮次（tool_use 循环）的 StreamStart 抑制——
+                // 否则前端报 "Cannot send RUN_STARTED while a run is still active"。
+                if self.run_id.is_empty() {
+                    self.run_id = format!("run_{}", Uuid::new_v4());
+                    vec![wrap(AguiEvent::RunStarted {
+                        thread_id,
+                        run_id: self.run_id.clone(),
+                        parent_run_id: None,
+                    })]
                 } else {
-                    Some(self.run_id.clone())
-                };
-                self.run_id = format!("run_{}", Uuid::new_v4());
-                vec![wrap(AguiEvent::RunStarted {
-                    thread_id,
-                    run_id: self.run_id.clone(),
-                    parent_run_id: self.parent_run_id.clone(),
-                })]
+                    Vec::new()
+                }
             }
-            AgentStreamEvent::StreamEnd { stop_reason } => vec![wrap(AguiEvent::RunFinished {
-                thread_id,
-                run_id: self.run_id.clone(),
-                outcome: AguiOutcome::Success,
-                stop_reason: Some(stop_reason.clone()),
-            })],
+            AgentStreamEvent::StreamEnd { stop_reason } => {
+                // 三种抑制场景：
+                // 1. tool_use — loop 将继续下一轮推理，run 仍 active
+                // 2. run_id 已空 — RUN_FINISHED 已发送（防重复）或 run 从未启动
+                if stop_reason == "tool_use" || self.run_id.is_empty() {
+                    Vec::new()
+                } else {
+                    // 正常结束（end_turn / max_tokens 等）：
+                    // 发 RUN_FINISHED 并清空 run_id，标记 run 结束。
+                    // 清空后：① 后续 StreamEnd 会被抑制（防重复）；
+                    // ② 下一次 loop 的首个 StreamStart 能触发新 RUN_STARTED。
+                    let finished_run_id = std::mem::take(&mut self.run_id);
+                    vec![wrap(AguiEvent::RunFinished {
+                        thread_id,
+                        run_id: finished_run_id,
+                        outcome: AguiOutcome::Success,
+                        stop_reason: Some(stop_reason.clone()),
+                    })]
+                }
+            }
             AgentStreamEvent::StreamError { error } => vec![wrap(AguiEvent::RunError {
                 message: error.clone(),
                 code: None,
