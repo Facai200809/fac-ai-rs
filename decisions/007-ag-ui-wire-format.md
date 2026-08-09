@@ -61,8 +61,9 @@
   缓解：本期仅取 wire 格式，不绑定官方 SDK 依赖，迁移成本可控。
 - **redis 不保证事件顺序**。缓解：`sequence` 扩展字段兜底排序；AG-UI 事件自带 messageId/runId 语义归属。
 
-**明确不做（Phase 2，单独决策）**：Interrupt 审批（需双向通道 + LoopEngine 暂停/恢复）、
-TOOL_CALL_RESULT、MESSAGES_SNAPSHOT / STATE_SNAPSHOT、ACTIVITY_*、REASONING_ENCRYPTED_VALUE、SSE/protobuf 出口。
+**Phase 2 范围**（总纲：`docs/design/ag-ui-phase2-总纲设计.md`，2026-08-09 修订）：
+- **纳入 Phase 2（4 项）**：Interrupt/Resume（人机协同审批）、TOOL_CALL_RESULT（工具结果推送）、STATE_SNAPSHOT/DELTA（状态同步）、MESSAGES_SNAPSHOT（消息快照）
+- **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五
 
 ---
 
@@ -71,3 +72,4 @@ TOOL_CALL_RESULT、MESSAGES_SNAPSHOT / STATE_SNAPSHOT、ACTIVITY_*、REASONING_E
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-07 | 初次建档：流式输出载荷切换 AG-UI 事件 JSON（核验官方 spec 后取代旧 parts 方案方向） |
+| 2026-08-09 | Phase 2 范围明确：4 项纳入（Interrupt/Resume、TOOL_CALL_RESULT、STATE_SNAPSHOT/DELTA、MESSAGES_SNAPSHOT），12 个事件变体明确不做，总纲见 `docs/design/ag-ui-phase2-总纲设计.md` |

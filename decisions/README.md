@@ -22,12 +22,12 @@
 | 004 | [web-panel 前端自动化管线独立化](./004-web-panel-frontend-pipeline.md) | Accepted | 2026-08-06 | web-panel 延后接入验证门，开发启动时建独立 TS 管线 |
 | 005 | [取消轮次预算限制](./005-cancel-turn-budget-limit.md) | Accepted | 2026-08-07 | 轮次上限默认无限制，机制保留，成本上限仍作终止条件 |
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
-| 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷从自研格式切换为 AG-UI 事件 JSON，sink 边界编码 |
+| 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷切换 AG-UI 事件 JSON；Phase 2 范围已明确（4 项纳入/12 项不做） |
 | 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Accepted | 2026-08-07 | Skill 扩展层遵循 Agent Skills 开放标准，三来源供给、专用激活工具、渐进式披露 |
 | 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
 | 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
 | 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
-| 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展与 chat 改造 MUST 遵循 AG-UI 标准事件名与语义定义 |
+| 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展 MUST 遵循 AG-UI 标准；Phase 2 总纲为唯一范围索引 |
 | 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Accepted | 2026-08-09 | 装饰器旁路监听 ToolCall，DSL 匹配转译为 RAW 产物事件 |
 | 014 | [Gateway Chat 异步调度架构](./014-gateway-chat-async-dispatch.md) | Accepted | 2026-08-09 | PG 队列 + Worker 消费 + Redis SSE 桥接，gateway 与 agent 解耦 |
 | 015 | [Gateway 响应雪花 ID 序列化为 String](./015-snowflake-id-string-serialization.md) | Accepted | 2026-08-09 | 响应 DTO 雪花 ID 统一输出 JSON string，根治前端 i64 精度丢失 |

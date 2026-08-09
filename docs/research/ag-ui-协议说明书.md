@@ -326,18 +326,26 @@ REASONING_START → REASONING_MESSAGE_START → REASONING_MESSAGE_CONTENT(×N) �
 | `TOOL_CALL_START` | ✅ 已实现 | `agui.rs::AguiEvent::ToolCallStart` |
 | `TOOL_CALL_ARGS` | ✅ 已实现 | `agui.rs::AguiEvent::ToolCallArgs` |
 | `TOOL_CALL_END` | ✅ 已实现 | `agui.rs::AguiEvent::ToolCallEnd` |
-| `STEP_STARTED/FINISHED` | ⬜ 未实现（可选） | — |
-| `TEXT_MESSAGE_CHUNK` | ⬜ 未实现（便捷事件，非必需） | — |
-| `TOOL_CALL_RESULT` | ⬜ 未实现（Phase 2） | — |
-| `STATE_SNAPSHOT/DELTA` | ⬜ 未实现（Phase 2） | — |
-| `MESSAGES_SNAPSHOT` | ⬜ 未实现（Phase 2） | — |
-| `REASONING_START/END` | ⬜ 未实现（可选外层包装） | — |
-| `REASONING_ENCRYPTED_VALUE` | ⬜ 未实现（Phase 2） | — |
-| `ACTIVITY_*` | ⬜ 未实现 | — |
-| `RAW` / `CUSTOM` | ⬜ 未实现 | — |
-| Interrupt（RUN_FINISHED outcome） | ⬜ 未实现（Phase 2，预留 outcome 类型） | — |
+| `STEP_STARTED/FINISHED` | ⛔ 不做（可选事件，turn 粒度够用） | — |
+| `TEXT_MESSAGE_CHUNK` | ⛔ 不做（语法糖，已用三段式） | — |
+| `TOOL_CALL_RESULT` | 🔴 Phase 2（P2-02） | — |
+| `STATE_SNAPSHOT/DELTA` | 🟡 Phase 2（P2-03） | — |
+| `MESSAGES_SNAPSHOT` | 🟡 Phase 2（P2-04） | — |
+| `REASONING_START/END` | ⛔ 不做（可选外层包装） | — |
+| `REASONING_MESSAGE_CHUNK` | ⛔ 不做（语法糖，已用三段式） | — |
+| `REASONING_ENCRYPTED_VALUE` | ⛔ 不做（无 ZDR 需求） | — |
+| `ACTIVITY_*` | ⛔ 不做（canary 不稳定） | — |
+| `TOOL_CALL_CHUNK` | ⛔ 不做（语法糖，已用三段式） | — |
+| `RAW` | ✅ 已实现 | `agui.rs::AguiEvent::Raw` |
+| `CUSTOM` | ⛔ 不做（RAW 已覆盖） | — |
+| `META_EVENT` | ⛔ 不做（Draft 状态） | — |
+| Interrupt（RUN_FINISHED outcome） | 🔴 Phase 2（P2-01） | — |
 
 > 扩展字段（passthrough）：`sequence`（u64）、`sessionId`（string?）、`turn`（usize?）、`stopReason`（string?）。
+>
+> **Phase 2 范围**（总纲 `docs/design/ag-ui-phase2-总纲设计.md`，ADR-007 修订）：
+> - 🔴 **Phase 2 纳入（4 项）**：Interrupt/Resume（P2-01）、TOOL_CALL_RESULT（P2-02）、STATE_SNAPSHOT/DELTA（P2-03）、MESSAGES_SNAPSHOT（P2-04）
+> - ⛔ **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件（3 种）、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五
 
 ---
 
