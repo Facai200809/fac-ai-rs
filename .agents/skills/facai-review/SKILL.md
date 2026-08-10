@@ -1,15 +1,15 @@
 ---
-name: mas-review
-description: 独立语义审核实现计划与代码质量。审核计划时从业务角度推理其是否符合用户预期决策、是否与项目架构/编码规则冲突，冲突时向用户提问确认；审核代码时验证业务功能是否实现、是否符合计划预期，遇编码规则冲突直接修复（以架构与规则为准）。强调独立判断，不采信前文执行者的报告。当用户要求 review、审核、把关计划或代码、提交前评审、或调用 /mas-review 时使用。
+name: facai-review
+description: 独立语义审核实现计划与代码质量。审核计划时从业务角度推理其是否符合用户预期决策、是否与项目架构/编码规则冲突，冲突时向用户提问确认；审核代码时验证业务功能是否实现、是否符合计划预期，遇编码规则冲突直接修复（以架构与规则为准）。强调独立判断，不采信前文执行者的报告。当用户要求 review、审核、把关计划或代码、提交前评审、或调用 /facai-review 时使用。
 ---
 
-# MAS 语义 Review（计划 + 代码）
+# FacAI 语义 Review（计划 + 代码）
 
 依据 [ARCHITECTURE.md](../../../ARCHITECTURE.md)（架构边界）、[coding-rule.md](../../rules/coding-rule.md)（编码规则）、[test-rule.md](../../rules/test-rule.md)（测试规范）、[spec/](../../../spec/README.md)（行为契约）与 `decisions/`（决策存档），对**实现计划**与**代码**做独立语义审核。
 
-## 定位：与 mas-selfcheck 的区别
+## 定位：与 facai-selfcheck 的区别
 
-| 维度 | mas-selfcheck | mas-review |
+| 维度 | facai-selfcheck | facai-review |
 |------|--------------|-----------|
 | 手段 | 检测脚本（确定性规则 + 自动修补） | **无脚本，纯语义判断** |
 | 对象 | 新代码（增量/全量） | 实现计划 + 代码 |
@@ -17,7 +17,7 @@ description: 独立语义审核实现计划与代码质量。审核计划时从�
 | 冲突处理 | 自动订正，迭代至通过 | 计划冲突 → 提问用户；代码冲突 → 直接改 |
 | 独立性 | 脚本客观执行 | **强调不信执行者报告，逐份独立审读** |
 
-mas-selfcheck 能覆盖的不重复审；mas-review 只审脚本审不了的东西：**意图、语义、衔接**。
+facai-selfcheck 能覆盖的不重复审；facai-review 只审脚本审不了的东西：**意图、语义、衔接**。
 
 ## 核心原则：独立判断（红线）
 
@@ -38,7 +38,7 @@ mas-selfcheck 能覆盖的不重复审；mas-review 只审脚本审不了的东�
 6 复验（修改后重新编译/测试/对照，确认问题消除）
 ```
 
-## 计划审核（mas-review plan）
+## 计划审核（facai-review plan）
 
 **审核内容**（全部从业务视角出发）：
 
@@ -50,19 +50,19 @@ mas-selfcheck 能覆盖的不重复审；mas-review 只审脚本审不了的东�
 
 **冲突处理**：发现计划与决策 / 架构 / 规则冲突时，**必须用 AskUserQuestion 提问**，给出选项与理由，按用户选择处理；不得擅自改写计划，也不得静默忽略。
 
-## 代码审核（mas-review code）
+## 代码审核（facai-review code）
 
 **审核内容**：
 
 - **业务功能是否实现**：对照计划步骤的验收点逐条核对——声明的能力是否真实存在、可用、被正确调用；特别警惕「编译过但没接线」的死代码。
 - **是否符合计划预期**：接口签名、行为语义、数据结构是否与计划的核心定义一致；不一致时判断是哪边错了（计划错 → 走计划层处理；代码错 → 直接改）。
 - **是否与编码规则冲突**：依赖方向、import 风格、错误处理、Entity/DB 约定、DTO 分离、配置三处同步、注释命名、测试归口。
-- **是否与行为契约冲突**：涉及 models/db/schema/handler/migration 的变更对照 spec/ 检查；契约层语义不确定的变更按 mas-contract 方法论处理。
+- **是否与行为契约冲突**：涉及 models/db/schema/handler/migration 的变更对照 spec/ 检查；契约层语义不确定的变更按 facai-contract 方法论处理。
 
 **冲突处理**：
 - 编码规则 / 架构冲突 → **直接修改**，以架构与规则为准，改完重新编译、跑相关测试确认。
 - 业务语义不确定（用户预期不明、决策与实现矛盾）→ 提问用户，不猜。
-- 行为契约需更新 → 确定性变更直接更新 spec/，语义性变更调用 mas-contract。
+- 行为契约需更新 → 确定性变更直接更新 spec/，语义性变更调用 facai-contract。
 
 ## 汇报格式
 
@@ -80,5 +80,5 @@ Review 对象：计划（docs/plans/05-xxx/） / 代码（增量 diff，N 个文
 
 ## 边界与联动
 
-- 不重复 selfcheck 的确定性检查（红线 grep、编译、契约自动修补）；发现规则类问题若 selfcheck 能覆盖，提示运行 `/mas-selfcheck` 兜底。
-- 顺序联动：review 发现问题 → 修复 → 运行 `/mas-selfcheck` 全量校验 → 契约变更走 `/mas-contract`。
+- 不重复 selfcheck 的确定性检查（红线 grep、编译、契约自动修补）；发现规则类问题若 selfcheck 能覆盖，提示运行 `/facai-selfcheck` 兜底。
+- 顺序联动：review 发现问题 → 修复 → 运行 `/facai-selfcheck` 全量校验 → 契约变更走 `/facai-contract`。

@@ -17,13 +17,13 @@ use crate::shared::schema::stream::AgentStreamEvent;
 
 /// 本机 docker 容器 `redis-mas`（端口 26789）的认证配置。
 ///
-/// 密码从环境变量 `MAS_REDIS_PASSWORD` 读取（避免明文入仓库），
-/// 运行前先 `export MAS_REDIS_PASSWORD=...`（容器密码见 `docker inspect redis-mas`）。
+/// 密码从环境变量 `FAC_REDIS_PASSWORD` 读取（避免明文入仓库），
+/// 运行前先 `export FAC_REDIS_PASSWORD=...`（容器密码见 `docker inspect redis-mas`）。
 fn redis_config() -> RedisConfig {
     RedisConfig {
         host: "localhost".into(),
         port: 26789,
-        password: std::env::var("MAS_REDIS_PASSWORD").unwrap_or_default(),
+        password: std::env::var("FAC_REDIS_PASSWORD").unwrap_or_default(),
         db: 0,
     }
 }

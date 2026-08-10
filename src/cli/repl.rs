@@ -917,9 +917,9 @@ fn truncate_display(s: &str, max: usize) -> String {
     format!("{head}…")
 }
 
-/// 历史文件路径：`~/.mas-repl-history`（无 HOME 时退回当前目录）
+/// 历史文件路径：`~/.fac-repl-history`（无 HOME 时退回当前目录）
 fn history_path() -> std::path::PathBuf {
     std::env::var("HOME")
-        .map(|h| std::path::Path::new(&h).join(".mas-repl-history"))
-        .unwrap_or_else(|_| std::path::PathBuf::from(".mas-repl-history"))
+        .map(|h| std::path::Path::new(&h).join(".fac-repl-history"))
+        .unwrap_or_else(|_| std::path::PathBuf::from(".fac-repl-history"))
 }

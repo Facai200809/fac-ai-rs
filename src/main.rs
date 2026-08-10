@@ -1,4 +1,4 @@
-use mas::{cli, shared};
+use fac_ai::{cli, shared};
 
 fn main() -> anyhow::Result<()> {
     // 配置由入口处加载一次，校验后向下传递（coding-rule §7）

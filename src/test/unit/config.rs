@@ -64,7 +64,7 @@ fn valid_config() -> AppConfig {
             port: 5432,
             username: "postgres".into(),
             password: "postgres".into(),
-            db: "mas".into(),
+            db: "facai".into(),
             max_connections: 10,
         },
         redis: RedisConfig {
@@ -230,7 +230,7 @@ fn db_config_with_special_chars() -> DatabaseConfig {
         port: 5432,
         username: "mas".into(),
         password: "Fa^Cai!0316#Mas.".into(), // 含 ^ ! # . 四种特殊字符
-        db: "mas".into(),
+        db: "facai".into(),
         max_connections: 10,
     }
 }
@@ -249,7 +249,7 @@ fn database_url_密码特殊字符被编码() {
     );
 
     // 验证 host / port / db 不受编码影响
-    assert!(url.contains("db.example.com:5432/mas"));
+    assert!(url.contains("db.example.com:5432/facai"));
     assert!(url.starts_with("postgres://"));
 }
 
@@ -276,7 +276,7 @@ fn database_url_mysql_driver前缀() {
     cfg.driver = "mysql".into();
     let url = cfg.url();
     assert!(url.starts_with("mysql://"));
-    assert!(url.contains("db.example.com:5432/mas"));
+    assert!(url.contains("db.example.com:5432/facai"));
 }
 
 #[test]
@@ -359,7 +359,7 @@ host = "localhost"
 port = 5432
 username = "postgres"
 password = "postgres"
-db = "mas"
+db = "facai"
 max-connections = 10
 
 [redis]
@@ -446,7 +446,7 @@ host = "localhost"
 port = 5432
 username = "postgres"
 password = "postgres"
-db = "mas"
+db = "facai"
 max-connections = 10
 
 [redis]
@@ -514,7 +514,7 @@ host = "localhost"
 port = 5432
 username = "postgres"
 password = "postgres"
-db = "mas"
+db = "facai"
 max-connections = 10
 
 [redis]

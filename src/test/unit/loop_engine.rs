@@ -1126,12 +1126,12 @@ async fn 工具输出截断生效_注入占位符并落盘() {
     };
     assert!(content.contains("[前半部分...]"), "注入内容应含截断占位符");
     assert!(content.contains("字节已截断"));
-    assert!(content.contains(".mas/cache/tool-outputs/long_output_"), "应含落盘相对路径");
+    assert!(content.contains(".fac/cache/tool-outputs/long_output_"), "应含落盘相对路径");
     // half = 32：不应出现超过 half 的连续原始内容（中间部分已丢弃）
     assert!(!content.contains(&"x".repeat(40)), "不应包含中间部分内容");
 
     // workspace 下生成完整输出文件
-    let cache_dir = session.workspace.join(".mas/cache/tool-outputs");
+    let cache_dir = session.workspace.join(".fac/cache/tool-outputs");
     let files: Vec<_> = std::fs::read_dir(&cache_dir)
         .unwrap_or_else(|_| panic!("应生成缓存目录：{}", cache_dir.display()))
         .map(|e| e.unwrap().path())

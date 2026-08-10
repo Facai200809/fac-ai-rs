@@ -58,7 +58,7 @@ host = "localhost"
 port = 5432
 username = "postgres"
 password = "postgres"
-db = "mas"
+db = "facai"
 max-connections = 10
 
 [redis]

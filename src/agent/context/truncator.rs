@@ -1,7 +1,7 @@
 //! 工具输出截断器——OutputTruncator + TruncatedOutput
 //!
 //! 单次工具调用输出超过阈值（默认 50KB）时自动截断：完整内容落盘到 session 隔离
-//! workspace 的 `.mas/cache/tool-outputs/`，消息内保留首尾各半 + 相对路径占位符，
+//! workspace 的 `.fac/cache/tool-outputs/`，消息内保留首尾各半 + 相对路径占位符，
 //! LLM 可通过 Read 工具按需读取。
 //!
 //! 截断时机：**StepEnd / checkpoint 组装期**（ADR-002 决策 1/4）——工具结果注入
@@ -35,7 +35,7 @@ impl OutputTruncator {
     /// 行为：
     /// - `output.len() <= max_bytes` 或 `max_bytes == 0` → 原样返回（`was_truncated = false`）
     /// - 超限 → 保留前 half + 后 half（各 max_bytes/2），完整内容写入
-    ///   `{workspace}/.mas/cache/tool-outputs/{tool_name}_{timestamp}.txt`，
+    ///   `{workspace}/.fac/cache/tool-outputs/{tool_name}_{timestamp}.txt`，
     ///   文本注入**相对路径**占位符；文件写入失败 → 用"完整输出过长已丢弃"占位符降级（warn 日志）
     pub fn truncate(&self, tool_name: &str, output: &str, workspace: &Path) -> TruncatedOutput {
         // 1. 未超限 → TruncatedOutput::unchanged(output.to_string())
@@ -45,12 +45,12 @@ impl OutputTruncator {
 
         // 2. half = max_bytes / 2；文件名 = format!("{tool_name}_{}.txt", base::now_millis())
         let half = self.max_bytes / 2;
-        let cache_dir = workspace.join(".mas/cache/tool-outputs");
+        let cache_dir = workspace.join(".fac/cache/tool-outputs");
         let filename = format!("{tool_name}_{}.txt", base::now_millis());
         let full_path = cache_dir.join(&filename);
-        let relative_path = PathBuf::from(".mas/cache/tool-outputs").join(&filename);
+        let relative_path = PathBuf::from(".fac/cache/tool-outputs").join(&filename);
 
-        // 3. create_dir_all({workspace}/.mas/cache/tool-outputs/)（懒创建）
+        // 3. create_dir_all({workspace}/.fac/cache/tool-outputs/)（懒创建）
         if let Err(e) = std::fs::create_dir_all(&cache_dir) {
             tracing::warn!(path = %cache_dir.display(), error = %e, "工具输出缓存目录创建失败");
             return degraded(output, half);
@@ -119,7 +119,7 @@ pub struct TruncatedOutput {
     pub text: String,
     /// 完整输出的 workspace 绝对路径（审计/调试用，不暴露给 LLM）
     pub full_output_path: Option<PathBuf>,
-    /// 注入消息中的相对路径（Agent 可用 Read 工具读取），如 `.mas/cache/tool-outputs/search_xxx.txt`
+    /// 注入消息中的相对路径（Agent 可用 Read 工具读取），如 `.fac/cache/tool-outputs/search_xxx.txt`
     pub relative_path: Option<PathBuf>,
     /// 是否发生了截断
     pub was_truncated: bool,

@@ -1,9 +1,9 @@
 ---
-name: mas-decision
-description: 维护项目决策存档（decisions/ 目录，ADR 编号模式）。当用户提出新的决策、设计、改造（架构方向变化、新机制引入、既有约束变更、契约级改动），或要求更新/归档决策文档、调用 /mas-decision 时使用。负责新建或修订 ADR 文档并同步决策总纲索引。
+name: facai-decision
+description: 维护项目决策存档（decisions/ 目录，ADR 编号模式）。当用户提出新的决策、设计、改造（架构方向变化、新机制引入、既有约束变更、契约级改动），或要求更新/归档决策文档、调用 /facai-decision 时使用。负责新建或修订 ADR 文档并同步决策总纲索引。
 ---
 
-# MAS 决策存档（Decision Archive）
+# FacAI 决策存档（Decision Archive）
 
 维护 `decisions/` 目录下的 ADR（Architecture Decision Record）决策文档与 `decisions/README.md` 总纲索引。
 
@@ -12,7 +12,7 @@ description: 维护项目决策存档（decisions/ 目录，ADR 编号模式）�
 **决策文档只记录"为什么这么做"，不写"怎么实现"。**
 
 - 决策与理由、备选方案对比、后果 → 写进 `decisions/` ADR
-- 实现步骤与代码细节 → 归 `docs/plans/`（由 mas-plan / mas-coding 负责）
+- 实现步骤与代码细节 → 归 `docs/plans/`（由 facai-plan / facai-coding 负责）
 - 历史方案调研 → 归 `docs/research/`
 - 历史方案决策正文 → 保留在 `docs/design/`，不迁移，只在索引中登记链接
 
@@ -79,5 +79,5 @@ description: 维护项目决策存档（decisions/ 目录，ADR 编号模式）�
 ## 注意事项
 
 - **不迁移历史文档**：`docs/design/` 既有方案决策正文保留原处，仅在索引「历史决策前身」表登记链接
-- **不替代实现流程**：本技能只负责建档与索引，不生成实现计划（那是 /mas-plan 的职责）；两者可衔接：先 /mas-decision 建档，再 /mas-plan 出实现计划
+- **不替代实现流程**：本技能只负责建档与索引，不生成实现计划（那是 /facai-plan 的职责）；两者可衔接：先 /facai-decision 建档，再 /facai-plan 出实现计划
 - **触发即建档**：按 coding-rule §11，用户提出新决策 / 设计 / 改造时必须调用本技能，不得跳过存档直接进入实现

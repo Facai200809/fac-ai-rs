@@ -14,7 +14,7 @@ mod test;
 mod worker;
 
 #[derive(Parser)]
-#[command(name = "mas", about = "MAS - 多智能体平台")]
+#[command(name = "fac", about = "FacAI - 智能体工厂")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

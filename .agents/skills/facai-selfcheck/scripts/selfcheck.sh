@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mas-selfcheck
+# facai-selfcheck
 # 依据 .agents/rules/coding-rule.md 对「新代码」进行自动化自检
 #
 # 新代码定义：当前工作区中所有未合并到 origin/main 的代码
@@ -84,7 +84,7 @@ fi
 
 CHANGED_COUNT=$(echo -n "$CHANGED_FILES" | grep -c '^' 2>/dev/null || echo 0)
 
-printf "${B}MAS 自检报告${N}\n"
+printf "${B}FacAI 自检报告${N}\n"
 printf "项目根: ${D}%s${N}\n" "$ROOT"
 printf "检查范围: ${D}%s${N}\n" "$SCAN_MODE"
 if [ "$ALL" -eq 0 ] && [ -n "$CHANGED_FILES" ]; then
@@ -551,13 +551,13 @@ else
     if [ -z "$missing" ]; then
       if [ "$patched" -gt 0 ]; then
         pass "$desc — 契约已同步（自动修补 ${patched} 项）"
-        detail "已登记新增标识符至 $(basename "$spec_file")，占位描述请人工补充（或调用 /mas-contract）"
+        detail "已登记新增标识符至 $(basename "$spec_file")，占位描述请人工补充（或调用 /facai-contract）"
       else
         pass "$desc — 契约已同步"
       fi
     else
       warn "$desc — spec 未包含新增标识符且无法自动修补：${missing}"
-      detail "请调用 /mas-contract 技能更新 $(basename "$spec_file")"
+      detail "请调用 /facai-contract 技能更新 $(basename "$spec_file")"
     fi
   }
 
@@ -587,7 +587,7 @@ else
       pass "$desc — 契约已同步"
     else
       warn "$desc — 源码有变更，spec 可能未同步"
-      detail "行为变化需语义判断，请调用 /mas-contract 技能更新 spec/$spec_name"
+      detail "行为变化需语义判断，请调用 /facai-contract 技能更新 spec/$spec_name"
     fi
   }
 

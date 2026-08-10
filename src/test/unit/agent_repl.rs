@@ -28,7 +28,7 @@ use crate::shared::schema::chat::{ConversationHistory, ToolCall};
 /// 构造测试用 AppConfig（workspace 指向临时目录，避免污染项目目录）
 fn test_config() -> AppConfig {
     let ws = std::env::temp_dir()
-        .join(format!("mas-repl-test-{}", uuid::Uuid::new_v4()))
+        .join(format!("fac-repl-test-{}", uuid::Uuid::new_v4()))
         .to_string_lossy()
         .into_owned();
     AppConfig {
@@ -79,7 +79,7 @@ fn test_config() -> AppConfig {
             port: 5432,
             username: "postgres".into(),
             password: "postgres".into(),
-            db: "mas".into(),
+            db: "facai".into(),
             max_connections: 10,
         },
         redis: RedisConfig {
@@ -175,7 +175,10 @@ async fn 纯内存会话_工作区为临时目录() {
     let session = make_session(&cfg, vec![]).await;
 
     let ws = session.workspace();
-    assert!(ws.starts_with(std::env::temp_dir()));
+    // ensure_workspace() 内部调 canonicalize，macOS 上 /var 会解析为 /private/var，
+    // 故比对前需把 temp_dir 也 canonicalize，避免符号链接导致前缀失配
+    let td = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    assert!(ws.starts_with(&td), "workspace({}) 不在 temp_dir({}) 下", ws.display(), td.display());
     assert!(ws.is_dir(), "workspace 目录应已创建");
 }
 

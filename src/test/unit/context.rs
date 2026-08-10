@@ -262,7 +262,7 @@ fn output_truncator_未超限原样返回且不落盘() {
     assert!(out.full_output_path.is_none());
     assert!(out.relative_path.is_none());
     // 未超限不创建缓存目录
-    assert!(!workspace.join(".mas").exists());
+    assert!(!workspace.join(".fac").exists());
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
@@ -275,11 +275,11 @@ fn output_truncator_超限截断落盘且含占位符() {
 
     assert!(out.was_truncated);
 
-    // 落盘文件：完整内容 + 相对路径以 .mas/cache/tool-outputs/ 开头
+    // 落盘文件：完整内容 + 相对路径以 .fac/cache/tool-outputs/ 开头
     let full_path = out.full_output_path.clone().expect("应有落盘路径");
     assert_eq!(std::fs::read_to_string(&full_path).unwrap(), long, "落盘内容应为完整输出");
     let rel = out.relative_path.clone().expect("应有相对路径");
-    assert!(rel.starts_with(".mas/cache/tool-outputs"));
+    assert!(rel.starts_with(".fac/cache/tool-outputs"));
     assert_eq!(rel.extension().and_then(|e| e.to_str()), Some("txt"), "落盘文件应为 .txt 后缀");
 
     // 截断文本：头尾各 half + 占位符 + 相对路径

@@ -2,7 +2,7 @@
 trigger: always_on
 ---
 
-# MAS 编码规则
+# FacAI 编码规则
 
 > 本规则始终生效。编写或修改任何 `.rs` 文件前，必须遵守以下全部指令。
 > 架构背景详见 `ARCHITECTURE.md`；本文件是落地到代码层的可执行约束。
@@ -135,12 +135,12 @@ grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/l
 
 ## 11. 决策存档（红线）
 
-> 决策存档机制见 `decisions/README.md`（ADR 编号模式）与 `.agents/skills/mas-decision/SKILL.md`（建档流程）。
+> 决策存档机制见 `decisions/README.md`（ADR 编号模式）与 `.agents/skills/facai-decision/SKILL.md`（建档流程）。
 > 本约束适用于所有文档与代码改动前的决策阶段，改动项目前必须先确认决策已归档。
 
 ### 11.1 触发条件（MUST）
 
-用户提出以下任一输入时，**MUST** 调用 `/mas-decision` 技能创建或更新 `decisions/` 下的 ADR 文档，并同步更新 `decisions/README.md` 总纲索引：
+用户提出以下任一输入时，**MUST** 调用 `/facai-decision` 技能创建或更新 `decisions/` 下的 ADR 文档，并同步更新 `decisions/README.md` 总纲索引：
 
 - 新的架构方向 / 设计决策（如模块边界调整、分层变更）
 - 新机制引入（如新的引擎、新的上下文管理方式、新的运行时能力）
@@ -150,7 +150,7 @@ grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/l
 
 ### 11.2 禁止项（MUST NOT）
 
-- **MUST NOT** 跳过存档直接进入实现：未建档的决策不得进入 `/mas-plan` 计划或编码阶段。
+- **MUST NOT** 跳过存档直接进入实现：未建档的决策不得进入 `/facai-plan` 计划或编码阶段。
 - **MUST NOT** 只建/改 ADR 正文而不更新 `decisions/README.md` 索引。
 - **MUST NOT** 静默改写已 Accepted 的决策：任何变更必须在「修订记录」追加条目，方向性推翻按「取代」处理。
 - **MUST NOT** 在 ADR 中写实现细节（归 `docs/plans/`），或迁移 `docs/design/` 历史文档正文（保留原处，仅索引登记链接）。
@@ -173,7 +173,7 @@ ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q
 
 ## 12. 行为契约同步（红线）
 
-> 行为契约见 `spec/`（agent / database / api / auth / migration），更新方法论见 `.agents/skills/mas-contract/SKILL.md`，决策依据见 `decisions/003-behavior-contract-governance.md`。
+> 行为契约见 `spec/`（agent / database / api / auth / migration），更新方法论见 `.agents/skills/facai-contract/SKILL.md`，决策依据见 `decisions/003-behavior-contract-governance.md`。
 
 ### 12.1 检查义务（MUST）
 
@@ -189,18 +189,18 @@ ls decisions/*.md | grep -v TEMPLATE | grep -v README | while read f; do grep -q
 - 检查结果 = 无行为变化 → 不需要更新，检查通过即可
 - 检查结果 = 有行为变化且有明确依据（最新 ADR 决策、用户明确指示）→ **直接更新**对应 spec
 - 检查结果 = 不确定（临时想法但违背既有契约 / 信息不足）→ **MUST** 询问用户，按用户要求更新
-- 更新动作经 `/mas-contract` 技能执行（含冲突检查与验证闭环）
+- 更新动作经 `/facai-contract` 技能执行（含冲突检查与验证闭环）
 
 ### 12.3 自动修补
 
-- 运行 `mas-selfcheck` 时，确定性缺失（新增表名 / 迁移名未登记到 spec 清单）由脚本自动修补进对应 spec（幂等追加，修补行显式标注）
-- 非确定性缺失（行为描述变化，需语义判断）保持 WARN，提示调用 `/mas-contract` 处理
+- 运行 `facai-selfcheck` 时，确定性缺失（新增表名 / 迁移名未登记到 spec 清单）由脚本自动修补进对应 spec（幂等追加，修补行显式标注）
+- 非确定性缺失（行为描述变化，需语义判断）保持 WARN，提示调用 `/facai-contract` 处理
 
 ### 12.4 自检命令
 
 ```bash
 # §行为契约同步 由 selfcheck.sh 自动检测（含自动修补），无需手工命令
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 ```
 
 ## 13. AG-UI 协议合规（红线）

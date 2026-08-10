@@ -1430,6 +1430,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "fac_ai"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "deadpool-redis",
+ "futures",
+ "genai",
+ "git2",
+ "hex",
+ "jsonwebtoken",
+ "password-hash",
+ "percent-encoding",
+ "redis",
+ "regex",
+ "reqwest 0.12.28",
+ "rmcp",
+ "rpassword",
+ "rs-snowflake",
+ "rustyline",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "serde_yml",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tower",
+ "tower-http 0.7.0",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "utoipa",
+ "utoipa-axum",
+ "utoipa-swagger-ui",
+ "uuid",
+]
+
+[[package]]
 name = "fd-lock"
 version = "4.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2438,54 +2486,6 @@ dependencies = [
  "nix",
  "serde",
  "winapi",
-]
-
-[[package]]
-name = "mas"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "argon2",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "deadpool-redis",
- "futures",
- "genai",
- "git2",
- "hex",
- "jsonwebtoken",
- "password-hash",
- "percent-encoding",
- "redis",
- "regex",
- "reqwest 0.12.28",
- "rmcp",
- "rpassword",
- "rs-snowflake",
- "rustyline",
- "sea-orm",
- "sea-orm-migration",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "serde_yml",
- "thiserror",
- "tokio",
- "tokio-stream",
- "toml",
- "tower",
- "tower-http 0.7.0",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "utoipa",
- "utoipa-axum",
- "utoipa-swagger-ui",
- "uuid",
 ]
 
 [[package]]

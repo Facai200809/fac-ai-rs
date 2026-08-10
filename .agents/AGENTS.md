@@ -1,4 +1,4 @@
-# MAS-Rust Agent 上下文
+# FacAI Agent 上下文
 
 本项目遵循 `.agent` 通用 agent 目录约定（AgentCoder/AgentOS 风格），供所有支持该约定的智能体读取（Claude Code / Cursor / Cline / Gemini CLI / Trae 等）。本目录由原 `.qoder/` 迁移而来。
 
@@ -11,12 +11,12 @@
 │   ├── coding-rule.md                 ← 编码红线（依赖方向/import/错误处理/Entity/DTO/配置/注释/复用）
 │   └── test-rule.md                   ← 测试代码规范（归口/拆分/命名/自检）
 └── skills/                            ← 技能（SKILL.md 格式，按需加载）
-    ├── mas-decision/                  ← 决策存档（ADR 创建与更新，同步索引）
-    ├── mas-plan/                      ← 生成分步骤实现计划
-    ├── mas-coding/                    ← 按计划落地为可编译代码（自动调用 mas-selfcheck 闭环）
-    ├── mas-contract/                  ← 行为契约更新方法论（冲突检查 + 按用户语义更新 spec/）
-    ├── mas-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约自动修补）
-    └── mas-review/                    ← 语义审核（计划/代码独立审读，计划冲突提问、代码冲突直改）
+    ├── facai-decision/                  ← 决策存档（ADR 创建与更新，同步索引）
+    ├── facai-plan/                      ← 生成分步骤实现计划
+    ├── facai-coding/                    ← 按计划落地为可编译代码（自动调用 facai-selfcheck 闭环）
+    ├── facai-contract/                  ← 行为契约更新方法论（冲突检查 + 按用户语义更新 spec/）
+    ├── facai-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约自动修补）
+    └── facai-review/                    ← 语义审核（计划/代码独立审读，计划冲突提问、代码冲突直改）
 ```
 
 ## 规则
@@ -26,18 +26,18 @@
 
 ## 技能
 
-- `/mas-decision`：维护 `decisions/` 决策存档（ADR 新建/修订 + 总纲索引同步），新决策/设计/改造必须先建档（`rules/coding-rule.md` §11 红线）
-- `/mas-plan`：依据 `docs/design/` 下的设计文档，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
-- `/mas-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 mas-selfcheck 自检
-- `/mas-contract`：行为契约更新方法论——检查契约冲突，按用户最新语义解决（最新决策直接更新，不确定询问用户），更新 spec/ 并验证
-- `/mas-selfcheck`：运行 `.agents/skills/mas-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检（契约缺失自动修补）并订正
-- `/mas-review`：独立语义审核计划与代码——从业务视角核对是否符合用户预期决策；计划冲突向用户提问，代码冲突直接修复（以架构与规则为准）
+- `/facai-decision`：维护 `decisions/` 决策存档（ADR 新建/修订 + 总纲索引同步），新决策/设计/改造必须先建档（`rules/coding-rule.md` §11 红线）
+- `/facai-plan`：依据 `docs/design/` 下的设计文档，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
+- `/facai-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 facai-selfcheck 自检
+- `/facai-contract`：行为契约更新方法论——检查契约冲突，按用户最新语义解决（最新决策直接更新，不确定询问用户），更新 spec/ 并验证
+- `/facai-selfcheck`：运行 `.agents/skills/facai-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检（契约缺失自动修补）并订正
+- `/facai-review`：独立语义审核计划与代码——从业务视角核对是否符合用户预期决策；计划冲突向用户提问，代码冲突直接修复（以架构与规则为准）
 
 ## 关键约定
 
 - 依赖方向：`agent → shared`，`use crate::` 路径只能往下走（`rules/coding-rule.md` §1，红线）
 - 测试归口：`src/test/` 模块树，禁止业务源码散落测试（`rules/test-rule.md` §1，红线）
-- 决策存档：新决策/设计/改造必须经 `/mas-decision` 写入 `decisions/` 并同步索引（`rules/coding-rule.md` §11，红线）
+- 决策存档：新决策/设计/改造必须经 `/facai-decision` 写入 `decisions/` 并同步索引（`rules/coding-rule.md` §11，红线）
 - 架构全景：`ARCHITECTURE.md`
 - 行为契约：`spec/`（api / auth / database / migration）
 - 实现计划：`docs/plans/`

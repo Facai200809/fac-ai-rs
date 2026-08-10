@@ -1,24 +1,24 @@
 ---
-name: mas-coding
-description: 依据 docs/plans/ 下的实现计划文档，将伪代码与接口定义落地为可编译运行的 Rust 代码。覆盖阅读计划、理解现有架构、按步骤实现、编写测试、编译验证的完整闭环，实现完成后自动调用 mas-selfcheck 执行代码自检。当用户要求实现计划步骤、按计划文档写代码、从伪代码生成实现、或调用 /mas-coding 时使用。
+name: facai-coding
+description: 依据 docs/plans/ 下的实现计划文档，将伪代码与接口定义落地为可编译运行的 Rust 代码。覆盖阅读计划、理解现有架构、按步骤实现、编写测试、编译验证的完整闭环，实现完成后自动调用 facai-selfcheck 执行代码自检。当用户要求实现计划步骤、按计划文档写代码、从伪代码生成实现、或调用 /facai-coding 时使用。
 ---
 
-# MAS 计划编码实现
+# FacAI 计划编码实现
 
-依据 `docs/plans/{序号}-{名称}/` 下的计划文档，将伪代码落地为可编译运行的代码，并自动调用 mas-selfcheck 闭环验证。
+依据 `docs/plans/{序号}-{名称}/` 下的计划文档，将伪代码落地为可编译运行的代码，并自动调用 facai-selfcheck 闭环验证。
 
 ## 定位
 
-MAS 三件套的中间环节：
+FacAI 三件套的中间环节：
 
 ```
-mas-plan   生成计划（伪代码 + 接口定义 + 调用关系）
+facai-plan   生成计划（伪代码 + 接口定义 + 调用关系）
     │
     ▼
-mas-coding 执行计划（本技能）  ← 伪代码 → 可运行代码 + 自检闭环
+facai-coding 执行计划（本技能）  ← 伪代码 → 可运行代码 + 自检闭环
     │
     ▼
-mas-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
+facai-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
 ```
 
 ---
@@ -27,12 +27,12 @@ mas-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
 
 ### 第零步（强制）：阅读核心规则与架构
 
-> ⚠️ **强制前置**——跳过此步将导致代码违反项目红线，触发 mas-selfcheck FAIL。
+> ⚠️ **强制前置**——跳过此步将导致代码违反项目红线，触发 facai-selfcheck FAIL。
 
 务必完整阅读以下两份核心文档，建立约束意识后再开始任何编码工作：
 
 1. **[ARCHITECTURE.md](../../../ARCHITECTURE.md)**：项目架构全景——模块边界、依赖方向、分层架构，新增代码的 import 必须落在合法依赖方向内
-2. **[coding-rule.md](../../rules/coding-rule.md)**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，每一条都是 mas-selfcheck 的检查项
+2. **[coding-rule.md](../../rules/coding-rule.md)**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，每一条都是 facai-selfcheck 的检查项
 
 > 💡 **可按需**检索 [spec/](../../../spec/README.md) 下的行为契约文档（[api-contract.md](../../../spec/api-contract.md) / [auth-contract.md](../../../spec/auth-contract.md) / [database-contract.md](../../../spec/database-contract.md) / [migration-contract.md](../../../spec/migration-contract.md)），确保实现与现有行为契约一致。
 
@@ -111,12 +111,12 @@ cargo test --lib
 
 编译或测试失败时立即修复，修复后重新运行，循环直到通过。
 
-### 第七步：自检闭环（调用 mas-selfcheck）
+### 第七步：自检闭环（调用 facai-selfcheck）
 
-编码完成且 `cargo check` + `cargo test` 通过后，**必须调用 mas-selfcheck 技能**执行代码自检：
+编码完成且 `cargo check` + `cargo test` 通过后，**必须调用 facai-selfcheck 技能**执行代码自检：
 
 ```
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh
 ```
 
 - **有 FAIL**：立即订正，订正后重新运行，循环直到 FAIL = 0
@@ -125,7 +125,7 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
 
 ### 第八步：交付汇报（不提交）
 
-mas-selfcheck 全部通过后，向用户汇报实现结果与验证情况（改动文件、测试/自检结论、与计划的偏差等）。
+facai-selfcheck 全部通过后，向用户汇报实现结果与验证情况（改动文件、测试/自检结论、与计划的偏差等）。
 
 **不执行 `git add` / `git commit` / `git push`**——代码提交由用户自行决定或另行指示，本技能不自动提交。
 
@@ -157,4 +157,4 @@ mas-selfcheck 全部通过后，向用户汇报实现结果与验证情况（改
 - [ ] **注释规范**：公开项有 `///`，模块有 `//!`，注释为中文
 - [ ] **测试归口**：测试在 `src/test/unit/` 下按功能点拆分，不在业务源码散落
 - [ ] **编译测试通过**：`cargo check` 零 error，`cargo test --lib` 全绿
-- [ ] **mas-selfcheck 通过**：FAIL = 0，WARN 已全部确认/修复
+- [ ] **facai-selfcheck 通过**：FAIL = 0，WARN 已全部确认/修复

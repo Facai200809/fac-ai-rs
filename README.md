@@ -1,8 +1,8 @@
-# MAS — 多智能体平台
+# FacAI — 智能体工厂
 
-Rust 实现的云端多智能体平台，核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。
+Rust 实现的智能体工厂，核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。用户用自然语言描述工作流，通过 MCP 与 Skill 扩展智能体能力，智能体在租户空间内可见、可通过 API 调用。
 
-> 当前阶段：master loop 内核 + 10 个内置工具已完成闭环验证，MCP / A2A / Skill 扩展层与多 agent 编排在规划中。
+> 当前阶段：master loop 内核 + 10 个内置工具已完成闭环验证，MCP / Skill 扩展层与多 agent 编排在推进中。
 
 ---
 
@@ -13,7 +13,7 @@ Rust 实现的云端多智能体平台，核心是一个仿 Claude Code 的 **ma
 - **Tool 系统** — `Tool` trait + `ToolRegistry` 注册中心，只读工具并行执行、有状态工具串行执行
 - **Hook 引擎** — `PreToolUse`（拦截/修改）+ `PostToolUse`（审计），内置死循环检测
 - **Deno 脚本沙箱** — `run_script` 工具在 Deno V8 隔离环境中执行 LLM 生成的代码，依赖白名单 + 静态安全校验
-- **双模式运行** — `mas agent run "问题"` 纯内存模式快速验证；`--conversation-id` 持久化到 PostgreSQL
+- **双模式运行** — `fac agent run "问题"` 纯内存模式快速验证；`--conversation-id` 持久化到 PostgreSQL
 - **严格分层架构** — 三层依赖（入口层 → 应用层 → 共享层），自动化自检守住红线
 
 ---
@@ -170,9 +170,9 @@ cargo test           # 运行全部测试（261 个单元测试；集成冒烟�
 项目内置自动化自检脚本，覆盖依赖方向红线、错误处理规范、Entity 约定、测试归口、行为契约同步：
 
 ```bash
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh          # 增量检查
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --all    # 全量检查
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh          # 增量检查
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --all    # 全量检查
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
 ```
 
 ### 质量门禁（本地强制）
@@ -185,7 +185,7 @@ git config core.hooksPath .githooks
 
 说明：
 - WARN 不阻塞提交（与自检语义一致，需人工确认）；`git commit --no-verify` 可绕过 hook，但 gitee CI 流水线（需在 gitee 平台开通后配置，监听 main 分支 push）是最终防线，建议补齐。
-- 完整自检（含 `cargo check`）请在提交前另行运行：`bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh`
+- 完整自检（含 `cargo check`）请在提交前另行运行：`bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh`
 
 ### 技术栈
 

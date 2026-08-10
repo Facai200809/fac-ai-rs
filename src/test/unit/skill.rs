@@ -240,7 +240,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "mas-skill-test-{}-{}-{}",
+        "facai-skill-test-{}-{}-{}",
         tag,
         std::process::id(),
         n

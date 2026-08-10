@@ -1,9 +1,9 @@
 ---
-name: mas-selfcheck
-description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查（确定性缺失自动修补）、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /mas-selfcheck 时使用。
+name: facai-selfcheck
+description: 依据 FacAI 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查（确定性缺失自动修补）、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /facai-selfcheck 时使用。
 ---
 
-# MAS 代码自检
+# FacAI 代码自检
 
 依据 [ARCHITECTURE.md](../../../ARCHITECTURE.md)（架构边界）、[coding-rule.md](../../rules/coding-rule.md)（编码规则）、[test-rule.md](../../rules/test-rule.md)（测试规范）和 [spec/](../../../spec/README.md)（行为契约），对**新代码**执行自动化 + 人工 review。
 
@@ -47,7 +47,7 @@ description: 依据 MAS 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.m
 **第一步：运行自检脚本**
 
 ```bash
-bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh
 ```
 
 可选参数：
@@ -120,7 +120,7 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh
    - `shared/schema/`、`gateway/handler/`、`gateway/router.rs`、`gateway/error.rs` → `spec/api-contract.md`（DTO、端点、错误码）
    - `gateway/middleware/`、`shared/auth/` → `spec/auth-contract.md`（认证流程、密码安全）
    - `src/migration/` → `spec/migration-contract.md`（迁移清单、新增迁移流程）
-3. 按 `/mas-contract` 方法论处理：最新决策（ADR 已 Accepted / 用户明确指示）→ 直接更新；临时想法 / 不确定 → 询问用户后更新
+3. 按 `/facai-contract` 方法论处理：最新决策（ADR 已 Accepted / 用户明确指示）→ 直接更新；临时想法 / 不确定 → 询问用户后更新
 4. 更新 spec 后重新运行自检，确认 WARN 消除（spec 文件变更后脚本自动识别为已同步）
 
 ## 文件级忽略标记

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# pre-commit：MAS 质量红线本地强制门
+# pre-commit：FacAI 质量红线本地强制门
 #
 # 触发条件：暂存区涉及 src/**/*.rs 或 .agents/（规则/技能）变更
 # 动作：运行 selfcheck.sh --fast（静态红线，秒级）；FAIL 则拒绝提交
@@ -21,8 +21,8 @@ if ! git diff --cached --name-only | grep -qE '(^src/.*\.rs$|^\.agents/)'; then
   exit 0
 fi
 
-echo "═══ pre-commit: mas-selfcheck --fast ═══"
-bash "$ROOT/.agents/skills/mas-selfcheck/scripts/selfcheck.sh" --fast
+echo "═══ pre-commit: facai-selfcheck --fast ═══"
+bash "$ROOT/.agents/skills/facai-selfcheck/scripts/selfcheck.sh" --fast
 status=$?
 
 if [ "$status" -ne 0 ]; then
