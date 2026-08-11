@@ -4,7 +4,7 @@
 //! - `Pagination::new`：page 下限 1、per_page 下限 1 上限 200 的 clamp
 //! - `offset()`：page × per_page 的偏移计算
 
-use crate::shared::schema::common::Pagination;
+use crate::shared::schema::common::{FilterFunc, FilterItem, FilterValue, Pagination};
 
 #[test]
 fn 分页_正常值原样保留() {
@@ -66,4 +66,38 @@ fn offset_第十页偏移计算() {
 fn offset_per_page为1时精确偏移() {
     let p = Pagination::new(100, 1);
     assert_eq!(p.offset(), 99);
+}
+
+// ── FilterItem::eq_query 智能类型推断 ─────────────────────
+
+#[test]
+fn eq_query_纯数字字符串推断为int() {
+    let item = FilterItem::eq_query("user_id", "123456789");
+    assert_eq!(item.field, "user_id");
+    assert_eq!(item.func, FilterFunc::EQ);
+    assert!(matches!(item.value, Some(FilterValue::Int(123456789))));
+}
+
+#[test]
+fn eq_query_负数推断为int() {
+    let item = FilterItem::eq_query("offset", "-5");
+    assert!(matches!(item.value, Some(FilterValue::Int(-5))));
+}
+
+#[test]
+fn eq_query_浮点数推断为float() {
+    let item = FilterItem::eq_query("cost_usd", "3.14");
+    assert!(matches!(item.value, Some(FilterValue::Float(_))));
+}
+
+#[test]
+fn eq_query_布尔值推断为bool() {
+    let item = FilterItem::eq_query("enabled", "true");
+    assert!(matches!(item.value, Some(FilterValue::Bool(true))));
+}
+
+#[test]
+fn eq_query_普通字符串保持string() {
+    let item = FilterItem::eq_query("status", "active");
+    assert!(matches!(item.value, Some(FilterValue::String(ref s)) if s == "active"));
 }

@@ -43,7 +43,7 @@ pub struct PaginatedResult<T> {
 // ── 过滤 ──
 
 /// 过滤操作符
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FilterFunc {
     /// 等于
     EQ,
@@ -90,12 +90,46 @@ pub struct FilterItem {
 }
 
 impl FilterItem {
-    /// 构造等于条件
+    /// 构造等于条件（值绑定为 text 参数，仅适合 varchar 列）。
+    ///
+    /// 此方法无条件把值 `to_string()` 后存为 `FilterValue::String`，
+    /// sea-orm 会将其绑定为 text 参数。对 bigint 列（如 `user_id`）使用会触发
+    /// PostgreSQL `operator does not exist: bigint = text` 错误。
+    ///
+    /// - varchar 列的等值查询 → 用本方法
+    /// - 从 HTTP query string 提取的值 → 用 [`eq_query`](Self::eq_query)（智能推断类型）
+    /// - 已知数值类型的值（如 `auth.tenant_id`） → 直接构造 `FilterValue::Int(...)`
     pub fn eq<T: ToString>(field: &str, value: T) -> Self {
         Self {
             field: field.to_string(),
             func: FilterFunc::EQ,
             value: Some(FilterValue::String(value.to_string())),
+        }
+    }
+
+    /// 从 HTTP query string 值构造等于条件（智能类型推断）。
+    ///
+    /// query string 提取的值均为 `&str`，若直接用 [`eq`](Self::eq) 会绑定为 text 参数，
+    /// 对 bigint 列（如 `user_id` / `conversation_id`）触发 PostgreSQL
+    /// `operator does not exist: bigint = text` 错误。
+    ///
+    /// 此方法按 i64 → f64 → bool → String 顺序尝试解析，使数值列绑定正确的参数类型。
+    /// 项目 filter 白名单中的 varchar 字段（`method`/`status`/`level`/`entity_type` 等）
+    /// 的值均非纯数字，不会被误判为数值。
+    pub fn eq_query(field: &str, val: &str) -> Self {
+        let value = if let Ok(i) = val.parse::<i64>() {
+            FilterValue::Int(i)
+        } else if let Ok(f) = val.parse::<f64>() {
+            FilterValue::Float(f)
+        } else if let Ok(b) = val.parse::<bool>() {
+            FilterValue::Bool(b)
+        } else {
+            FilterValue::String(val.to_string())
+        };
+        Self {
+            field: field.to_string(),
+            func: FilterFunc::EQ,
+            value: Some(value),
         }
     }
 

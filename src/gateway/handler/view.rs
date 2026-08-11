@@ -41,7 +41,7 @@ use crate::gateway::AppState;
 use crate::shared::db::{operator, reader, SoftDeletableEntity};
 use crate::shared::db::reader::FilterBuilder;
 use crate::shared::schema::common::{
-    FilterItem, ListQuery, PaginatedResult, Pagination,
+    FilterFunc, FilterItem, FilterValue, ListQuery, PaginatedResult, Pagination,
 };
 
 // ── 辅助 ──
@@ -216,10 +216,11 @@ where
                 let pagination = Pagination::new(page, per_page);
 
                 // 从白名单 + query params 构造 FilterItem 列表
+                // 用 eq_query 智能推断值类型，避免 bigint 列触发 `bigint = text` 错误
                 let mut filters = vec![FilterItem::is_null("deleted_at")];
                 for field in &filter_fields {
                     if let Some(val) = params.get(*field) {
-                        filters.push(FilterItem::eq(field, val));
+                        filters.push(FilterItem::eq_query(field, val));
                     }
                 }
 
@@ -417,11 +418,15 @@ where
                 let auth = req.auth()?;
                 let mut filters = vec![
                     FilterItem::is_null("deleted_at"),
-                    FilterItem::eq("tenant_id", auth.tenant_id),
+                    FilterItem {
+                        field: "tenant_id".to_string(),
+                        func: FilterFunc::EQ,
+                        value: Some(FilterValue::Int(auth.tenant_id)),
+                    },
                 ];
                 for field in &filter_fields {
                     if let Some(val) = params.get(*field) {
-                        filters.push(FilterItem::eq(field, val));
+                        filters.push(FilterItem::eq_query(field, val));
                     }
                 }
 
