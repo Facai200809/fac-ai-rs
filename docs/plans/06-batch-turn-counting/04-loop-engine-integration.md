@@ -7,7 +7,7 @@
 
 ## 目标
 
-LoopEngine 在唯二输入边界触发 `start_batch()`：`run()` 收到非空 `user_input`、恢复流程消费 ask_user 决策（`resume()` → `run("")` 的 `Waiting` 状态）；消息、工具审计、checkpoint 载荷全部携带 batch 坐标；`CheckpointDelta` / `ToolExecRecord` / `CheckpointRestore` 类型扩展（实现适配在步骤 5）。
+LoopEngine 在唯一输入边界触发 `start_batch()`：仅 `run()` 收到非空 `user_input` 时。ask_user 挂起恢复（`resume()` → `run("")` 的 `Waiting` 状态）**不触发** start_batch，恢复回放轮次继续在原 batch 内递增（ADR-006 修订 2026-08-11）；消息、工具审计、checkpoint 载荷全部携带 batch 坐标；`CheckpointDelta` / `ToolExecRecord` / `CheckpointRestore` 类型扩展（实现适配在步骤 5）。
 
 ---
 
@@ -79,14 +79,15 @@ pub async fn run(&self, session: &mut Session, user_input: &str) -> anyhow::Resu
         session.restore_from_snapshot(restore);
     }
 
-    // ── batch 边界（ADR-006 唯二触发点）──
-    // 非空用户输入 = 新输入；Waiting = 恢复流程将消费 ask_user 决策（用户回复 = 新输入）
+    // ── batch 边界（ADR-006 唯一触发点，修订 2026-08-11）──
+    // 仅非空用户输入触发 start_batch；Waiting（ask_user 恢复）不再触发，
+    // 恢复回放轮次继续在原 batch 内递增，保持同一用户输入的 batch 连续性
     let has_input = !user_input.is_empty();
-    if has_input || session.run_status == RunStatus::Waiting {
+    if has_input {
         session.start_batch();   // batch +1、turn 归 0
     }
 
-    // ── 挂起恢复：消费决策并重放（replay 轮次 = 新 batch 内 0 起）──
+    // ── 挂起恢复：消费决策并重放（replay 轮次 = 原 batch 内当前 turns 起）──
     if session.run_status == RunStatus::Waiting && self.consume_and_replay(session).await? {
         return Ok(LoopOutcome::Suspended { /* 不变 */ });
     }
@@ -161,8 +162,8 @@ async fn persist_step(&self, session: &Session, messages, execs, status, state) 
 ```rust
 // loop_engine.rs——consume_and_replay 适配（伪代码要点）
 
-// 进入时 session 已在 run() 中 start_batch（batch+1、turn=0）
-// replay 轮次 = session.budget.turns（新 batch 内 0 起，consume 后递增）
+// 进入时 session 保持原 batch（ask_user 恢复不触发 start_batch）
+// replay 轮次 = session.budget.turns（原 batch 内继续递增，consume 后递增）
 let batch = session.budget.batch;
 let turn = session.budget.turns as i32;
 // 注入消息：Message::tool_result(...).with_coord(batch, turn)
@@ -176,10 +177,10 @@ let turn = session.budget.turns as i32;
 
 ```
 用户输入 ──▶ run(user_input) ──▶ start_batch ──▶ run_inner ──▶ with_coord(batch, turn) ──▶ persist_step
-ask_user 回复 ──▶ resume(decisions) ──▶ run("") ──▶ (Waiting) start_batch ──▶ consume_and_replay
-                                                                                  │ replay turn = 0 起
-                                                                                  ▼
-                                                              continue step loop（同 batch 内）
+ask_user 回复 ──▶ resume(decisions) ──▶ run("") ──▶ (Waiting) 不触发 start_batch ──▶ consume_and_replay
+                                                                                       │ replay turn = 原 batch 内当前值起
+                                                                                       ▼
+                                                                   continue step loop（原 batch 内继续）
 ```
 
 ---
@@ -187,8 +188,8 @@ ask_user 回复 ──▶ resume(decisions) ──▶ run("") ──▶ (Waiting
 ## 设计要点
 
 1. **start_batch 必须发生在 checkpoint 恢复之后**：`resume()` 通过 `run("")` 复用主流程，`run()` 先 `load_checkpoint` 恢复快照（会把内存 batch/turns 覆盖为快照值），再在输入边界触发 `start_batch`，顺序颠倒会导致恢复值被错误累加。`resume()` 自身不做计数，避免与 `run()` 双重触发。
-2. **Waiting 状态即 ask_user 回复信号**：恢复流程的唯一入口是 `resume()`（写决策 → `run("")`），此时 `run_status == Waiting`；run() 以该状态作为「有决策要消费 = 用户回复 = 新输入」的判定。`has_input || Waiting` 合并判定保证一次调用至多 `start_batch` 一次（Waiting + 新输入同时存在时只触发一次）。
-3. **边界情形——Waiting 无决策**：`run("")` 进入后 Waiting 但决策表为空 → `consume_and_replay` 返回 true → 直接返回 Suspended。此时 `start_batch` 已执行但无实际推理——batch 号比实际执行的 batch 多 1（输入确实发生了，可观测上可解释）；不追求该边界下的精确对齐，避免引入「先查决策再计数」的复杂分支。
+2. **Waiting 状态不再触发 start_batch**（ADR-006 修订 2026-08-11）：恢复流程的唯一入口是 `resume()`（写决策 → `run("")`），此时 `run_status == Waiting`；但 ask_user 回复是对同一用户输入内工具挂起的后续决策，属同一用户意图的延续，不应割裂 batch。因此 `start_batch` 仅由 `has_input` 触发，Waiting 状态不再纳入条件。replay 轮次继续在原 batch 内从当前 `session.budget.turns` 递增。
+3. **边界情形——Waiting 无决策**：`run("")` 进入后 Waiting 但决策表为空 → `consume_and_replay` 返回 true → 直接返回 Suspended。此时无 start_batch、无实际推理——batch 号保持原值，语义正确（无新输入发生）。
 4. **CheckpointDelta.messages 元组扩展为三元组**：用户输入消息需要落盘 batch（`(msg, Some(batch), None)`），仅靠 `msg.batch` 字段也可行（Message 已带 batch），但显式三元组与既有 `(Message, Option<i32>)` 模式对齐，diff 最小且保持「落盘坐标显式声明」的既有风格。本步骤与步骤 5 按同一元组类型协同。
 5. **`total_turns` 随每次 checkpoint 投影**：`conversation.total_turns` 始终写 `Budget.total_turns`（累计），保证 DB 展示字段语义不因 turn 归零而退化；`BudgetExhausted` 分支的 `turns` 字段（LoopOutcome）保持 batch 内相对值，语义一致。
 6. **所有 `with_turn` 调用点替换为 `with_coord`**（run_inner 助手消息、tool_result 注入、consume_and_replay 三处），`with_turn` 保留但仅测试/网关路径可用，避免遗漏坐标。

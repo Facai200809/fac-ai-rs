@@ -10,7 +10,7 @@
 
 ## 目标
 
-引入 batch（批次）计数：**每次用户输入（含 ask_user 恢复时收到的回复）batch +1、turn 归 0 重新递增**；turn 语义由「会话级累计轮次」改为「batch 内相对轮次」，另以 `total_turns` 维持会话级累计语义（`chat_conversations.total_turns` 展示不变）。batch + turn 作为二维定位坐标贯穿消息、工具审计、快照、事件流与日志，支撑可观测跟踪。
+引入 batch（批次）计数：**每次用户输入 batch +1、turn 归 0 重新递增**（ask_user 挂起恢复不再触发 batch 边界，ADR-006 修订 2026-08-11）；turn 语义由「会话级累计轮次」改为「batch 内相对轮次」，另以 `total_turns` 维持会话级累计语义（`chat_conversations.total_turns` 展示不变）。batch + turn 作为二维定位坐标贯穿消息、工具审计、快照、事件流与日志，支撑可观测跟踪。
 
 验证命令：
 
@@ -30,6 +30,7 @@ src/
 ├── agent/
 │   ├── session.rs                    ← [改] Budget 增加 batch / total_turns + start_batch()；Session::start_batch()；restore_from_snapshot 恢复新字段
 │   ├── loop_engine.rs                ← [改] run()/resume() 输入边界触发 start_batch；dispatch_tools/execute_single_tool 携带 batch；CheckpointDelta 扩展
+│   │                                    （修订：ask_user 恢复不再触发 start_batch）
 │   ├── store.rs                      ← [改] ToolExecRecord/CheckpointDelta/CheckpointRestore 扩展；checkpoint()/load_checkpoint()/load_recent_messages() 适配 (batch, turn) 坐标
 │   ├── context/builder.rs            ← [改] trim_to_window 按 (batch, turn) 复合 distinct 裁剪
 │   ├── tool/（ToolContext）          ← [改] + batch 字段
@@ -49,7 +50,7 @@ src/
 ├── cli/repl.rs                       ← [改] status / budget 展示 batch / turn / total_turns
 └── test/
     ├── unit/session.rs               ← [改] Budget.start_batch 语义用例
-    ├── unit/loop_engine.rs           ← [改] +跨输入 batch 递增、resume 新 batch 用例
+    ├── unit/loop_engine.rs           ← [改] +跨输入 batch 递增、resume 不触发新 batch 用例
     ├── unit/context.rs               ← [改] +跨 batch 窗口裁剪用例
     ├── unit/agent_store.rs           ← [改] +checkpoint batch/total_turns 用例
     ├── unit/stream_event.rs          ← [改] +envelope batch 字段用例

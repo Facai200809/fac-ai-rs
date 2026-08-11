@@ -57,7 +57,7 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast
 #   run "任务二" → 面板显示 batch=2 turn=0 起
 # 场景 B：ask_user 挂起后回复
 #   run "需要决策的任务" → waiting，batch=n
-#   resume --action resume ... → 面板 batch=n+1，replay 轮次 0 起
+#   resume --action resume ... → 面板 batch=n（不变），replay 轮次从 n 的当前值起递增
 # 场景 C：崩溃恢复（持久化模式）
 #   中断后重跑 → 面板 batch / total_turns 与断点一致（turn 为 batch 内相对）
 ```
@@ -67,7 +67,7 @@ bash .agents/skills/mas-selfcheck/scripts/selfcheck.sh --fast
 ## 验收标准
 
 - [ ] 全部编译警告清零（无未用字段/参数警告）
-- [ ] 步骤 7 用例全绿，含「第二次输入 batch 递增、turn 归零」「resume 新 batch」「旧快照归一」
+- [ ] 步骤 7 用例全绿，含「第二次输入 batch 递增、turn 归零」「resume 不触发新 batch」「旧快照归一」
 - [ ] 迁移 up / down 幂等往返成功，`database-contract.md` 索引清单与 DB 实际一致
 - [ ] selfcheck 无契约 WARN（或仅剩需人工确认的非确定性项）
 - [ ] REPL 冒烟三场景（新输入 / ask_user 回复 / 恢复）面板坐标正确

@@ -26,7 +26,7 @@
 ### 2. `spec/agent-contract.md`
 
 - **Budget 预算追踪表**：`turns` 语义改「batch 内相对轮次」，新增 `batch`（批次号，从 1 起）、`total_turns`（会话级累计）；熔断条件 `max_turns` 仍按 turns 判定（batch 内配额）
-- **循环语义**：run 收到非空用户输入 / 恢复流程消费 ask_user 决策（用户回复）时，**MUST** 开启新 batch（batch +1、turn 归 0）；batch 内轮次从 0 起递增
+- **循环语义**：run 收到非空用户输入时，**MUST** 开启新 batch（batch +1、turn 归 0）；ask_user 挂起恢复（Waiting 状态）**MUST NOT** 触发 batch 边界，恢复回放轮次继续在原 batch 内递增（ADR-006 修订 2026-08-11）；batch 内轮次从 0 起递增
 - **§7 checkpoint 载荷**：`CheckpointDelta` 含 `batch` / `turn` / `total_turns`；`conversation.total_turns` 始终写会话级累计值；快照 `turn` 为 batch 内相对
 - **消息 turn 语义**：`Message.turn` 为 batch 内相对轮次，新增 `Message.batch`；滑动窗口按 `(batch, turn)` 复合坐标裁剪
 - **事件流**：`StreamEventEnvelope` 新增 `batch` 字段，`turn` 为 batch 内相对；`set_turn` 更名为 `set_coord(batch, turn)`

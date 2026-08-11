@@ -18,7 +18,7 @@ LoopEngine `run()` **MUST** 按以下状态机执行：
 ```
 INIT
   │ load_checkpoint()（持久化模式：恢复 run 快照 + 消息窗口）
-  │ start_batch()（非空 user_input 或 Waiting 状态 → batch +1、turn 归 0，ADR-006）
+  │ start_batch()（仅非空 user_input → batch +1、turn 归 0，ADR-006 修订 2026-08-11）
   │ session.append(user_msg)
   ▼
 REASON ◀─────────────────────────────────┐
@@ -254,7 +254,7 @@ Session 是纯内存状态容器，**MUST NOT** 持有 DB 连接：
 
 ### 循环语义（batch 批次，ADR-006）
 
-- **batch 边界（唯二触发点）**：`run()` 收到非空 `user_input`，或恢复流程消费 ask_user 决策（`resume()` → `run("")` 时 `run_status == Waiting`），**MUST** 开启新 batch（`start_batch()`：batch +1、turn 归 0）。
+- **batch 边界（唯一触发点，修订 2026-08-11）**：仅 `run()` 收到非空 `user_input` 时 **MUST** 开启新 batch（`start_batch()`：batch +1、turn 归 0）。ask_user 挂起恢复（`run_status == Waiting`）**MUST NOT** 触发 batch 边界，恢复回放轮次继续在原 batch 内递增。
 - batch 从 1 起（首次用户输入 = batch 1）；`Budget.batch = 0` 表示尚无输入。
 - turn 为 **batch 内相对轮次**，从 0 起递增；`total_turns` 为会话级累计轮次（跨 batch 单调递增）。
 - `start_batch()` **MUST** 在 checkpoint 恢复之后执行（先恢复快照值，再开启新批次，避免恢复值被错误累加）。

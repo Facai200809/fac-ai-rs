@@ -298,9 +298,10 @@ impl Session {
         self.budget.consume(cost);
     }
 
-    /// 开启新批次（用户输入 / ask_user 回复触发，ADR-006）
+    /// 开启新批次（仅用户输入触发，ADR-006 修订 2026-08-11）
     ///
     /// 委托 [`Budget::start_batch`]：batch +1、turn 归 0（total_turns 不动）。
+    /// ask_user 挂起恢复不再触发 start_batch。
     pub fn start_batch(&mut self) {
         self.budget.start_batch();
     }

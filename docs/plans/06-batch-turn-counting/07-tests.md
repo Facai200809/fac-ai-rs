@@ -16,7 +16,7 @@
 ```
 src/test/unit/
 ├── session.rs               ← [改] Budget.start_batch 语义用例
-├── loop_engine.rs           ← [改] +跨输入 batch 递增 / resume 新 batch / 挂起恢复 replay 坐标用例
+├── loop_engine.rs           ← [改] +跨输入 batch 递增 / resume 不触发新 batch / 挂起恢复 replay 坐标用例
 ├── context.rs               ← [改] +跨 batch 窗口裁剪用例
 ├── agent_store.rs           ← [改] +checkpoint batch / total_turns 落盘与恢复用例
 ├── stream_event.rs          ← [改] +envelope batch 字段用例
@@ -46,8 +46,8 @@ src/test/integration/checkpoint_smoke.rs  ← [改] 断言适配 (batch, turn) �
 | `run_首次输入开启batch1` | mock provider 一轮 EndTurn：`budget.batch == 1`、`turns == 1`、消息 turn 从 0 起 |
 | `run_第二次输入batch递增turn归零` | 同 session 两次 run（新输入）：第二次 `budget.batch == 2`、首轮 `turn == 0`；两批消息 `(batch, turn)` 坐标正确 |
 | `run_空输入不触发batch` | `run(session, "")`（非 Waiting）：`batch` 不变 |
-| `resume_用户回复开启新batch` | 挂起（Waiting）后 `resume(decisions)`：replay 消息 `(batch = 原+1, turn 从 0 起)`；继续 step loop 同 batch 递增 |
-| `resume_部分挂起replay坐标正确` | 部分恢复（仅部分决策提交）：replay 消息坐标、`ToolExecRecord.batch` 均落在新 batch |
+| `resume_用户回复不触发新batch` | 挂起（Waiting）后 `resume(decisions)`：batch 不变、replay 消息 `(batch = 原值, turn 从原值起递增)`；继续 step loop 同 batch 内递增 |
+| `resume_部分挂起replay坐标正确` | 部分恢复（仅部分决策提交）：replay 消息坐标、`ToolExecRecord.batch` 均落在原 batch |
 | `budget_exhausted_返回batch内轮次` | `LoopOutcome::BudgetExhausted.turns` == 当前 batch 内轮次 |
 
 ### 3. `unit/context.rs`（窗口裁剪）

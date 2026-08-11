@@ -355,11 +355,12 @@ impl LoopEngine {
             self.emit_messages_snapshot(session).await;
         }
 
-        // ── batch 边界（ADR-006 唯二触发点）──
-        // 非空用户输入 = 新输入；Waiting = 恢复流程将消费 ask_user 决策（用户回复 = 新输入）。
+        // ── batch 边界（ADR-006 唯一触发点，修订 2026-08-11）──
+        // 仅非空用户输入触发 start_batch；Waiting（ask_user 恢复）不再触发，
+        // 恢复回放轮次继续在原 batch 内递增，保持同一用户输入的 batch 连续性。
         // start_batch 必须在 checkpoint 恢复之后：先恢复快照值，再开启新批次（batch +1、turn 归 0）。
         let has_input = !effective_input.is_empty();
-        if has_input || session.run_status == RunStatus::Waiting {
+        if has_input {
             session.start_batch();
         }
 
@@ -611,7 +612,7 @@ impl LoopEngine {
             return Ok(true);
         }
 
-        // 进入时 run() 已 start_batch（batch +1、turn 归 0），replay 轮次 = 新 batch 内 0 起
+        // ask_user 恢复不触发 start_batch（ADR-006 修订 2026-08-11），replay 轮次 = 原 batch 内当前 turns 起
         let batch = session.budget.batch;
         let turn = session.budget.turns as i32;
         let mut ctx = session.tool_context();

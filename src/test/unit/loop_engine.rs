@@ -1233,8 +1233,9 @@ async fn run_空输入不触发batch() {
 }
 
 #[tokio::test]
-async fn waiting状态下空输入_触发新batch() {
-    // resume() 经 run("") 复用主流程：Waiting 状态 = 有 ask_user 回复要消费 = 新输入
+async fn waiting状态下空输入_不触发新batch() {
+    // resume() 经 run("") 复用主流程：ADR-006 修订 2026-08-11，
+    // ask_user 恢复不再触发 start_batch，batch 保持不变
     let provider = MockProvider::new(vec![end_turn("ok")]);
     let engine = LoopEngine::new(
         Box::new(provider),
@@ -1248,7 +1249,7 @@ async fn waiting状态下空输入_触发新batch() {
     session.run_status = RunStatus::Waiting; // 模拟挂起状态
 
     let _ = engine.run(&mut session, "").await.unwrap();
-    assert_eq!(session.budget.batch, 1, "Waiting 空输入应触发新 batch");
+    assert_eq!(session.budget.batch, 0, "Waiting 空输入不应触发新 batch");
     assert_eq!(session.budget.turns, 1);
 }
 
