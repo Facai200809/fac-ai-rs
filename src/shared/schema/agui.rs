@@ -9,6 +9,7 @@
 //! 内部事件 → AG-UI 的翻译逻辑在 `src/agent/provider/stream_sink.rs`。
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// AG-UI 事件类型——redis 通道载荷（一条 PUBLISH = 一个事件 JSON）
 ///
@@ -250,7 +251,7 @@ pub struct AguiEnvelope {
 /// - `resume` 存在 → job_type = "resume"
 /// - `tools` / `state` / `context` / `forwardedProps` → accepted, extra JSONB 存储
 /// - `runId` / `parentRunId` → run_id_hint（agent 实际 runId 由 sink 分配）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunAgentInput {
     /// 会话线程 ID（= conversation_id 十进制字符串）
@@ -281,7 +282,7 @@ pub struct RunAgentInput {
 }
 
 /// AG-UI 消息（简化版，只需提取文本内容）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct AguiMessage {
     /// 消息角色（user / assistant / system / ...）
     pub role: String,
@@ -291,7 +292,7 @@ pub struct AguiMessage {
 }
 
 /// AG-UI 中断恢复条目（对应 RUN_FINISHED.outcome.interrupts 的 resume 回复）
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeEntry {
     /// 关联的中断 ID（MAS 内部映射为 tool_use_id）

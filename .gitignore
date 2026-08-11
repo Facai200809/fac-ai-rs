@@ -5,3 +5,5 @@ logs
 workspace
 .DS_Store
 .qoder
+# gen-doc 生成产物（用 fac gen-doc 随时再生成）
+/openapi.yaml

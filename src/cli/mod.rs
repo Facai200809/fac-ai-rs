@@ -1,10 +1,12 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 use crate::shared::config::loader::AppConfig;
 
 mod admin;
 mod agent;
 mod gateway;
+mod gen_doc;
 mod mcp;
 mod migration;
 /// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
@@ -55,6 +57,12 @@ enum Commands {
         #[command(subcommand)]
         command: mcp::McpSubCommand,
     },
+    /// 生成 OpenAPI 文档（默认输出 openapi.yaml，可用 -o 指定路径/格式）
+    GenDoc {
+        /// 输出文件路径，扩展名 .yaml/.yml 输出 YAML，.json 输出 JSON
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
 /// 解析命令行参数并分发到对应模块。
@@ -73,6 +81,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Test { command } => test::run(command),
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
         Commands::Mcp { command } => mcp::run(&cfg, mcp::McpArgs { command }),
+        Commands::GenDoc { output } => gen_doc::run(&cfg, output),
     }
 }
 

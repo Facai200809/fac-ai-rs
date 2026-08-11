@@ -394,6 +394,22 @@ Gateway 启动后提供交互式 API 文档界面：
 - 每个端点 **SHOULD** 生成 OpenAPI 文档条目（通过 `EndpointDoc` trait）。
 - List 端点 **MUST** 为白名单字段生成查询参数描述。
 - 所有 Schema **MUST** 实现 `ToSchema`（utoipa）。
+- `/chat` 与 `/chat/health` 绕过 Namespace 框架（SSE 流式响应），其 OpenAPI 条目 **MUST** 在 `build_openapi()` 中通过独立的 `#[derive(OpenApi)]` 存根（`ChatOpenApi`）手动合并，保证 Swagger UI 与离线 spec 都覆盖这两个端点。
+
+### 离线生成（gen-doc CLI）
+
+`fac gen-doc` 子命令在不启动 HTTP server、不连接数据库的前提下，离线生成完整的 OpenAPI 文档。
+
+| 用法 | 输出 |
+|------|------|
+| `fac gen-doc` | 默认写入当前目录 `openapi.yaml` |
+| `fac gen-doc -o openapi.json` | 按扩展名（`.yaml`/`.yml`/`.json`）决定格式 |
+| `fac gen-doc -o docs/api.yaml` | 写入指定路径 |
+
+- **MUST** 复用 `gateway::router::namespaces()` 与 `build_openapi()`，保证离线生成的 spec 与运行时 Swagger UI 展示的内容完全一致。
+- **MUST NOT** 在生成过程中启动网络监听或访问数据库——纯静态生成，便于 CI 校验文档漂移。
+- 路由清单（`namespaces()`）是 Namespace 资源的单一事实来源：新增资源只需在此函数追加，在线/离线两路输出同步生效。
+- `/chat` 等 SSE 端点不进 `namespaces()`，其文档存根独立维护在 `router.rs` 内。
 
 ---
 
