@@ -49,19 +49,29 @@ pub async fn chat_run(
         return Err(ApiError::Unauthorized("无权操作此 conversation".into()));
     }
 
-    // 3. 校验 conversation.status != "running"（防并发 run）
-    if conv.status == "running" {
-        return Err(ApiError::Validation(
-            "conversation 正在运行中，请等待当前 run 完成".into(),
-        ));
-    }
-
-    // 4. 判定 job_type：resume 存在 → "resume"，否则 → "run"
+    // 3. 判定 job_type：resume 存在 → "resume"，否则 → "run"
     let job_type = if input.resume.is_some() {
         "resume"
     } else {
         "run"
     };
+
+    // 4. 状态校验（防并发 run + waiting 误发新消息）
+    //    - running：拦截所有请求（防并发）
+    //    - waiting：仅放行 resume（恢复挂起），run 拦截（需先回答待决问题）
+    match conv.status.as_str() {
+        "running" => {
+            return Err(ApiError::Validation(
+                "conversation 正在运行中，请等待当前 run 完成".into(),
+            ));
+        }
+        "waiting" if job_type == "run" => {
+            return Err(ApiError::Validation(
+                "你有一个待回答的问题，需要回答后才能继续！".into(),
+            ));
+        }
+        _ => {}
+    }
 
     // 5. 提取 input_text（run 模式从 messages 末条 user 消息提取）
     let input_text = if job_type == "run" {

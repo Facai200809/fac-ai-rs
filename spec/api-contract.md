@@ -180,7 +180,7 @@ HTTP Request
 >
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >
-> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）。
+> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）。
 > `stopped` / `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
 
 ### 租户管理（`/tenant`）
@@ -269,7 +269,9 @@ Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），�
 **响应**：`text/event-stream`——每行 `data: {AG-UI 事件 JSON}\n\n`
 
 > **流程**：
-> 1. Gateway 鉴权后校验 conversation 归属（tenant + user）与状态（`status != "running"`）
+> 1. Gateway 鉴权后校验 conversation 归属（tenant + user）与状态：
+>    - `running`：拦截（防并发，422）
+>    - `waiting` + 非 resume 请求：拦截（422，提示"待回答问题需先回答"）；`waiting` + resume 请求放行走恢复流程
 > 2. 任务写入 `agent_run_jobs` PG 队列表（`status = pending`）
 > 3. 返回 SSE 流桥接 Redis `agent:stream:{conversation_id}` 事件
 > 4. SSE 流在收到 `RUN_FINISHED` / `RUN_ERROR` 后自动关闭
