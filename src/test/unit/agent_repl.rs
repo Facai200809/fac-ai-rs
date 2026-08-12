@@ -98,6 +98,7 @@ fn end_turn_response(text: &str) -> ProviderResponse {
         text: Some(text.into()),
         tool_calls: vec![],
         cost_usd: 0.01,
+        reasoning: None,
     }
 }
 
@@ -112,6 +113,7 @@ fn ask_user_response() -> ProviderResponse {
             args: json!({ "question": "请确认目标" }),
         }],
         cost_usd: 0.01,
+        reasoning: None,
     }
 }
 

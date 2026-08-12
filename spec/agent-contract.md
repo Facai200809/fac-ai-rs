@@ -373,11 +373,11 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
-| **（Phase 2 已实现）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | `run()` 在 StreamStart（→ `RUN_STARTED`）之后、P2-04 `emit_messages_snapshot` 推送历史消息；非 resume 路径（非 Waiting 状态）才推送（P2-04） |
+| **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |
 
 契约规则：
 
-- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 SSE 流首事件（MESSAGES_SNAPSHOT / Suspended 等后续事件均在其后）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 SSE 流首事件（Suspended 等后续事件均在其后）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
 - tool_use 轮次的 `StreamEnd` 被抑制（不发 `RUN_FINISHED`），loop 继续下一轮推理。Loop 引擎在 `run()` 返回后补发一次 `StreamEnd`（sink 内置去重：run_id 已空时抑制），确保所有结束路径都产出终态事件。
 - run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
 - wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
@@ -387,7 +387,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 
 Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/ag-ui-phase2-总纲设计.md`。
 
-- **Phase 2 纳入（4 项）**：Interrupt/Resume（P2-01）、TOOL_CALL_RESULT（P2-02）、STATE_SNAPSHOT/DELTA（P2-03）、MESSAGES_SNAPSHOT（P2-04）。
+- **Phase 2 纳入（4 项，ADR-018 后 3 项实际启用）**：Interrupt/Resume（P2-01）、TOOL_CALL_RESULT（P2-02）、STATE_SNAPSHOT/DELTA（P2-03）、MESSAGES_SNAPSHOT（P2-04，协议位保留但已停发）。
 - **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件（3 种）、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五。
 - `RUN_FINISHED` 当前仅 `outcome: success`；interrupt 变体（P2-01）实现后将扩展为 `outcome: { type: "interrupt", interrupts: [...] }`。
 

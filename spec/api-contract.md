@@ -151,8 +151,9 @@ HTTP Request
 | DELETE | `/message/{id}` | 需要 | 删除消息（软删） |
 
 > **消息 content 格式**：`content` 字段是结构化的 `Vec<ContentBlock>` 数组（JSONB 存储），
-> 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result`），
-> 支持一条消息同时含文本和工具调用。详见 `shared/schema/chat::ContentBlock`。
+> 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result` / `reasoning`），
+> 支持一条消息同时含文本和工具调用。`reasoning` 块存储 DeepSeek thinking mode 的推理内容（多轮对话需回传 API）。
+> 详见 `shared/schema/chat::ContentBlock`。
 >
 > **消息坐标字段**：`MessageRecord` 含可选字段 `batch: Option<i32>`（批次号，从 1 起；
 > `None` = 未关联批次，如 system 消息 / 旧数据）与 `turn: Option<i32>`（**batch 内相对轮次**）。

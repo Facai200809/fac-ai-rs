@@ -36,6 +36,8 @@ pub mod artifact_rule;
 pub use provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
 pub use stream_sink::{NoopSink, RedisStreamSink};
 
+pub(crate) use core::emit_event;
+
 use crate::shared::config::loader::LlmConfig;
 
 /// 从 [`LlmConfig`] 构造 Provider（工厂函数）

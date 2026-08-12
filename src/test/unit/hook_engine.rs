@@ -666,6 +666,7 @@ async fn run_after_inference_调用hook并修改响应() {
             args: json!({}),
         }],
         cost_usd: 0.01,
+        reasoning: None,
     };
     engine
         .run_after_inference(&mock_ctx(), &mut resp)
@@ -687,6 +688,7 @@ async fn run_after_inference_错误向上传播() {
         text: Some("hi".into()),
         tool_calls: vec![],
         cost_usd: 0.0,
+        reasoning: None,
     };
     let err = engine
         .run_after_inference(&mock_ctx(), &mut resp)

@@ -152,7 +152,8 @@ impl GenaiProvider {
         let opts = ChatOptions::default()
             .with_capture_usage(true) // 捕获 token 用量（计算成本）
             .with_capture_content(true) // 捕获完整文本内容
-            .with_capture_tool_calls(true); // 捕获完整工具调用（流式 ToolCallChunk 聚合）
+            .with_capture_tool_calls(true) // 捕获完整工具调用（流式 ToolCallChunk 聚合）
+            .with_capture_reasoning_content(true); // 捕获推理内容（DeepSeek thinking mode 多轮回传必需）
 
         // 3. 发起流式请求
         let chat_stream_resp = self
@@ -162,7 +163,7 @@ impl GenaiProvider {
         let mut chat_stream = chat_stream_resp.stream;
 
         // 4. 发出 StreamStart
-        emit_or_warn(sink, AgentStreamEvent::StreamStart).await;
+        emit_event(sink, AgentStreamEvent::StreamStart).await;
 
         // 5. 状态跟踪（message_id 关联 start/delta/end）
         //    genai 不提供语义级 start/end 事件，由我们做状态机转换。
@@ -190,25 +191,19 @@ impl GenaiProvider {
                         None => {
                             // 首次见到 text chunk → 分配 message_id + 发 TextStart
                             let id = Uuid::new_v4().to_string();
-                            emit_or_warn(
-                                sink,
-                                AgentStreamEvent::TextStart {
-                                    message_id: id.clone(),
-                                    meta: None, // 当前始终 None，后续扩展时填充
-                                },
-                            )
+                            emit_event(sink, AgentStreamEvent::TextStart {
+                                message_id: id.clone(),
+                                meta: None, // 当前始终 None，后续扩展时填充
+                            })
                             .await;
                             text_message_id = Some(id.clone());
                             id
                         }
                     };
-                    emit_or_warn(
-                        sink,
-                        AgentStreamEvent::TextDelta {
-                            message_id: msg_id,
-                            delta: chunk.content.clone(),
-                        },
-                    )
+                    emit_event(sink, AgentStreamEvent::TextDelta {
+                        message_id: msg_id,
+                        delta: chunk.content.clone(),
+                    })
                     .await;
                 }
 
@@ -218,24 +213,18 @@ impl GenaiProvider {
                         Some(id) => id.clone(),
                         None => {
                             let id = Uuid::new_v4().to_string();
-                            emit_or_warn(
-                                sink,
-                                AgentStreamEvent::ReasonStart {
-                                    message_id: id.clone(),
-                                },
-                            )
+                            emit_event(sink, AgentStreamEvent::ReasonStart {
+                                message_id: id.clone(),
+                            })
                             .await;
                             reason_message_id = Some(id.clone());
                             id
                         }
                     };
-                    emit_or_warn(
-                        sink,
-                        AgentStreamEvent::ReasonDelta {
-                            message_id: msg_id,
-                            delta: chunk.content.clone(),
-                        },
-                    )
+                    emit_event(sink, AgentStreamEvent::ReasonDelta {
+                        message_id: msg_id,
+                        delta: chunk.content.clone(),
+                    })
                     .await;
                 }
 
@@ -247,13 +236,10 @@ impl GenaiProvider {
                     // 首次见到此 tool_call_id → ToolStart
                     if !tool_args_sent.contains_key(&id) {
                         tool_args_sent.insert(id.clone(), 0);
-                        emit_or_warn(
-                            sink,
-                            AgentStreamEvent::ToolStart {
-                                message_id: id.clone(), // = tool_call_id
-                                tool_name: tc.fn_name.clone(),
-                            },
-                        )
+                        emit_event(sink, AgentStreamEvent::ToolStart {
+                            message_id: id.clone(), // = tool_call_id
+                            tool_name: tc.fn_name.clone(),
+                        })
                         .await;
                     }
                     // 参数增量——genai 返回累积值，提取本次新增部分
@@ -263,13 +249,10 @@ impl GenaiProvider {
                     if full_args.len() > prev_len {
                         let delta = full_args[prev_len..].to_string();
                         tool_args_sent.insert(id.clone(), full_args.len());
-                        emit_or_warn(
-                            sink,
-                            AgentStreamEvent::ToolDelta {
-                                message_id: id.clone(),
-                                delta,
-                            },
-                        )
+                        emit_event(sink, AgentStreamEvent::ToolDelta {
+                            message_id: id.clone(),
+                            delta,
+                        })
                         .await;
                     }
                 }
@@ -306,6 +289,9 @@ impl GenaiProvider {
             })
             .collect();
 
+        // 提取推理内容（DeepSeek thinking mode）——多轮对话中必须回传给 API
+        let reasoning = end.captured_reasoning_content.clone();
+
         // 计算成本
         let cost_usd = end
             .captured_usage
@@ -315,31 +301,22 @@ impl GenaiProvider {
 
         // 8. 发出各内容的 End 事件（如果曾 Started），TextEnd 携带 whole
         if let Some(msg_id) = &text_message_id {
-            emit_or_warn(
-                sink,
-                AgentStreamEvent::TextEnd {
-                    message_id: msg_id.clone(),
-                    whole: text.clone(), // 从聚合结果填充完整文本
-                },
-            )
+            emit_event(sink, AgentStreamEvent::TextEnd {
+                message_id: msg_id.clone(),
+                whole: text.clone(), // 从聚合结果填充完整文本
+            })
             .await;
         }
         if let Some(msg_id) = &reason_message_id {
-            emit_or_warn(
-                sink,
-                AgentStreamEvent::ReasonEnd {
-                    message_id: msg_id.clone(),
-                },
-            )
+            emit_event(sink, AgentStreamEvent::ReasonEnd {
+                message_id: msg_id.clone(),
+            })
             .await;
         }
         for id in tool_args_sent.keys() {
-            emit_or_warn(
-                sink,
-                AgentStreamEvent::ToolEnd {
-                    message_id: id.clone(),
-                },
-            )
+            emit_event(sink, AgentStreamEvent::ToolEnd {
+                message_id: id.clone(),
+            })
             .await;
         }
 
@@ -350,12 +327,9 @@ impl GenaiProvider {
             StopReason::MaxTokens => "max_tokens",
             StopReason::Other(s) => s,
         };
-        emit_or_warn(
-            sink,
-            AgentStreamEvent::StreamEnd {
-                stop_reason: stop_reason_str.to_string(),
-            },
-        )
+        emit_event(sink, AgentStreamEvent::StreamEnd {
+            stop_reason: stop_reason_str.to_string(),
+        })
         .await;
 
         // 10. 返回 ProviderResponse（与 chat() 返回值格式完全一致）
@@ -364,17 +338,52 @@ impl GenaiProvider {
             text,
             tool_calls,
             cost_usd,
+            reasoning,
         })
     }
 }
 
-/// emit 失败时 warn 日志但不中断
+/// 发布流式事件——根据事件类型自动选择重试策略
 ///
-/// redis 连接闪断不应导致 agent 核心推理中断——
-/// 流式事件是 UX 优化，丢失几个 chunk 不应影响核心流程。
-async fn emit_or_warn(sink: &dyn StreamEventSink, event: AgentStreamEvent) {
-    if let Err(e) = sink.emit(event).await {
-        tracing::warn!(error = %e, "流式事件发布失败");
+/// - **Delta 类事件**（TextDelta / ReasonDelta / ToolDelta / StateDelta）：
+///   publish 失败时 warn 但不中断——丢失少量字符/片段对用户体验影响极小
+/// - **关键事件**（Start / End / Result / Suspended / StreamStart / StreamEnd / StreamError 等）：
+///   publish 失败时 retry 最多 3 次（间隔 200ms / 500ms / 1s），
+///   全部失败后 warn 但不中断——丢失关键事件会导致前端状态机错乱（如无 TOOL_CALL_START 则 TOOL_CALL_ARGS 报错）
+pub(crate) async fn emit_event(sink: &dyn StreamEventSink, event: AgentStreamEvent) {
+    if event.is_delta() {
+        // Delta 事件：warn 不重试
+        if let Err(e) = sink.emit(event).await {
+            tracing::warn!(error = %e, "Delta 流式事件发布失败（已丢弃）");
+        }
+    } else {
+        // 关键事件：retry 最多 3 次
+        let max_retries = 3;
+        let backoffs = [200, 500, 1000]; // 毫秒
+        for attempt in 0..=max_retries {
+            match sink.emit(event.clone()).await {
+                Ok(()) => return,
+                Err(e) if attempt < max_retries => {
+                    tracing::warn!(
+                        error = %e,
+                        attempt = attempt + 1,
+                        max = max_retries + 1,
+                        "关键流式事件发布失败，准备重试"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        backoffs[attempt],
+                    ))
+                    .await;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        attempts = max_retries + 1,
+                        "关键流式事件重试全部失败（已丢弃）"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -470,6 +479,10 @@ fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPart> {
                 fn_name: None,
                 content: content.clone(),
             }),
+            // 推理内容回传——genai OpenAI 适配器将其提升为 assistant 消息的 reasoning_content 字段
+            ContentBlock::Reasoning { reasoning } => {
+                ContentPart::ReasoningContent(reasoning.clone())
+            }
         })
         .collect()
 }
@@ -520,11 +533,15 @@ fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
         );
     }
 
+    // 提取推理内容（DeepSeek thinking mode）——多轮对话中必须回传给 API
+    let reasoning = res.reasoning_content.clone();
+
     ProviderResponse {
         stop_reason,
         text,
         tool_calls,
         cost_usd,
+        reasoning,
     }
 }
 

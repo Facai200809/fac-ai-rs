@@ -72,6 +72,8 @@ fn estimate_content_block_tokens(block: &ContentBlock) -> usize {
             content,
             ..
         } => estimate_tokens(tool_use_id) + estimate_tokens(content) + 4,
+        // 推理内容也计入 token 估算（压缩决策需要准确计量）
+        ContentBlock::Reasoning { reasoning } => estimate_tokens(reasoning),
     }
 }
 
@@ -140,6 +142,8 @@ pub(crate) fn serialize_history_for_summary(history: &ConversationHistory) -> St
                         truncate_text(content, 500, "[工具结果: ", "]")
                     }
                 }
+                // 推理内容跳过——不参与摘要生成
+                ContentBlock::Reasoning { .. } => continue,
             };
             // 截断超长单行（避免单条消息过长，按 char 边界安全截断）
             let truncated = truncate_text(&text, 2000, "", "...(已截断)");

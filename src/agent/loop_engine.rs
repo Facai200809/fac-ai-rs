@@ -159,59 +159,21 @@ impl LoopEngine {
         }
     }
 
-    /// 经 sink 发布一个流式事件（P2-04 MESSAGES_SNAPSHOT 等非 Provider 事件入口）
+    /// 经 sink 发布一个流式事件（非 Provider 事件入口）
     ///
-    /// AgentSession 的 `emit_messages_snapshot` 等方法通过此入口发布事件，
+    /// AgentSession 等外部方法通过此入口发布事件，
     /// 避免暴露 `event_sink` Arc 给外部。
+    /// 复用 provider::core::emit_event 的 retry 策略（Delta warn / 关键事件 retry）。
     pub async fn emit_stream_event(&self, event: AgentStreamEvent) {
-        let _ = self.event_sink.emit(event).await;
+        self.emit_event(event).await;
     }
 
-    /// 推送历史消息快照（P2-04 MESSAGES_SNAPSHOT）
+    /// 发布流式事件——委托 provider::emit_event 统一 retry 策略
     ///
-    /// 从 session.history 加载消息，转换为 AG-UI Message 格式后经 sink 发布。
-    /// 在 run() 内部 checkpoint 恢复后调用，确保 history 已加载完整。
-    async fn emit_messages_snapshot(&self, session: &Session) {
-        use crate::shared::schema::chat::{ContentBlock, MessageRole};
-
-        let messages: Vec<serde_json::Value> = session
-            .history
-            .messages
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !matches!(m.role, MessageRole::System))
-            .map(|(idx, m)| {
-                let role = match m.role {
-                    MessageRole::User => "user",
-                    MessageRole::Assistant => "assistant",
-                    MessageRole::System => "system",
-                    MessageRole::Tool => "tool",
-                };
-                let content: String = m
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("");
-                serde_json::json!({
-                    "id": format!("msg_{idx}"),
-                    "role": role,
-                    "content": content,
-                })
-            })
-            .collect();
-
-        if messages.is_empty() {
-            return;
-        }
-
-        let _ = self
-            .event_sink
-            .emit(AgentStreamEvent::MessagesSnapshot { messages })
-            .await;
+    /// Delta 事件 warn 不重试；关键事件 retry 最多 3 次（200ms / 500ms / 1s 退避）。
+    /// 全部逻辑在 provider::core::emit_event 中实现，避免重复。
+    async fn emit_event(&self, event: AgentStreamEvent) {
+        crate::agent::provider::emit_event(self.event_sink.as_ref(), event).await;
     }
 
     /// 工具注册表清单：(名称, 是否只读, 是否终止) 按名称排序
@@ -290,11 +252,10 @@ impl LoopEngine {
         }
 
         // ── StreamStart：确保 RUN_STARTED 是 SSE 流的第一个事件 ──
-        // AG-UI 协议要求每个 run 以 RUN_STARTED 开头；后续 MESSAGES_SNAPSHOT /
-        // Suspended 等事件必须在 RUN_STARTED 之后。
+        // AG-UI 协议要求每个 run 以 RUN_STARTED 开头；后续 Suspended 等事件必须在 RUN_STARTED 之后。
         // stream_sink 首次收到 StreamStart 时分配 runId 并发 RUN_STARTED；
         // provider.chat_stream 内部的后续 StreamStart 被抑制（run_id 已非空）。
-        let _ = self.event_sink.emit(AgentStreamEvent::StreamStart).await;
+        self.emit_event(AgentStreamEvent::StreamStart).await;
 
         // ── 闭环兜底：run_core 出错时补发 StreamError 确保流正常关闭 ──
         // StreamStart 已发（RUN_STARTED），如果后续 consume_and_replay /
@@ -305,12 +266,10 @@ impl LoopEngine {
             Err(e) => {
                 let reason = format!("{e:#}");
                 tracing::error!(error = %reason, "run_core 出错，补发 StreamError 闭环");
-                let _ = self
-                    .event_sink
-                    .emit(AgentStreamEvent::StreamError {
-                        error: reason.clone(),
-                    })
-                    .await;
+                self.emit_event(AgentStreamEvent::StreamError {
+                    error: reason.clone(),
+                })
+                .await;
                 // 持久化 failed 状态（best-effort，失败仅 warn）
                 if let Some(ref store) = self.store {
                     let _ = store
@@ -340,7 +299,7 @@ impl LoopEngine {
 
     /// run 主流程核心逻辑（StreamStart 之后的部分）
     ///
-    /// 从 P2-04 历史消息快照到最终 checkpoint 落盘，包含所有业务逻辑。
+    /// 从 batch 边界到最终 checkpoint 落盘，包含所有业务逻辑。
     /// 调用方（`run`）负责在调用前发 StreamStart，并在本方法返回 Err 时
     /// 补发 StreamError 确保流闭环。
     async fn run_core(
@@ -348,13 +307,6 @@ impl LoopEngine {
         session: &mut Session,
         effective_input: &str,
     ) -> anyhow::Result<LoopOutcome> {
-        // ── P2-04: 推送历史消息快照 ──
-        // 持久化模式 + 非恢复路径（非 Waiting 状态）+ 有历史消息时推送 MESSAGES_SNAPSHOT。
-        // resume 场景（Waiting 状态）前端已有历史，不重复推送。
-        if self.store.is_some() && session.run_status != RunStatus::Waiting {
-            self.emit_messages_snapshot(session).await;
-        }
-
         // ── batch 边界（ADR-006 唯一触发点，修订 2026-08-11）──
         // 仅非空用户输入触发 start_batch；Waiting（ask_user 恢复）不再触发，
         // 恢复回放轮次继续在原 batch 内递增，保持同一用户输入的 batch 连续性。
@@ -420,22 +372,18 @@ impl LoopEngine {
             LoopOutcome::Suspended { suspended_calls, .. } => {
                 let calls: Vec<SuspendedCallData> =
                     suspended_calls.iter().map(|c| c.clone().into()).collect();
-                let _ = self
-                    .event_sink
-                    .emit(AgentStreamEvent::Suspended {
-                        suspended_calls: calls,
-                    })
-                    .await;
+                self.emit_event(AgentStreamEvent::Suspended {
+                    suspended_calls: calls,
+                })
+                .await;
             }
 
             // 正常结束 / 预算耗尽 → 补发 StreamEnd
             _ => {
-                let _ = self
-                    .event_sink
-                    .emit(AgentStreamEvent::StreamEnd {
-                        stop_reason: "end_turn".into(),
-                    })
-                    .await;
+                self.emit_event(AgentStreamEvent::StreamEnd {
+                    stop_reason: "end_turn".into(),
+                })
+                .await;
             }
         }
 
@@ -777,12 +725,10 @@ impl LoopEngine {
                     );
 
                     // 1. 推送 StreamError 事件（前端可感知并展示错误）
-                    let _ = self
-                        .event_sink
-                        .emit(AgentStreamEvent::StreamError {
-                            error: reason.clone(),
-                        })
-                        .await;
+                    self.emit_event(AgentStreamEvent::StreamError {
+                        error: reason.clone(),
+                    })
+                    .await;
 
                     // 2. 已落盘的 delta_messages 先 checkpoint（保证审计完整性）
                     self.persist_step(
@@ -925,14 +871,12 @@ impl LoopEngine {
                     .truncate(tool_name, &result.content, &session.workspace);
 
                 // P2-02: 发布 TOOL_CALL_RESULT（截断后文本）
-                let _ = self
-                    .event_sink
-                    .emit(AgentStreamEvent::ToolResult {
-                        tool_call_id: result.tool_use_id.clone(),
-                        content: truncated.text.clone(),
-                        is_error: result.is_error,
-                    })
-                    .await;
+                self.emit_event(AgentStreamEvent::ToolResult {
+                    tool_call_id: result.tool_use_id.clone(),
+                    content: truncated.text.clone(),
+                    is_error: result.is_error,
+                })
+                .await;
 
                 // 用截断后文本构造 tool_result 消息，并标记所属坐标（窗口裁剪依据）
                 let msg = Message::tool_result_with_content(

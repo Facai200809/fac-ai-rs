@@ -896,6 +896,8 @@ fn format_message(m: &Message) -> String {
                 if *is_error { "[err] " } else { "" },
                 content
             ),
+            // 推理内容不在 history 命令中显示（流式输出已展示）
+            ContentBlock::Reasoning { .. } => String::new(),
         })
         .collect();
     format!("[{:>4}] {:<10} {}", m.turn.unwrap_or(-1), role, body.join(" | "))

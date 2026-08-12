@@ -10,7 +10,7 @@
 // selfcheck:ignore-coverage
 
 use crate::agent::tool::ToolSpec;
-use crate::shared::schema::chat::{ConversationHistory, Message, ToolCall};
+use crate::shared::schema::chat::{ContentBlock, ConversationHistory, Message, MessageRole, ToolCall};
 use crate::shared::schema::stream::AgentStreamEvent;
 
 /// LLM 推理的停止原因
@@ -40,18 +40,51 @@ pub struct ProviderResponse {
 
     /// 本次推理消耗的成本（美元）
     pub cost_usd: f64,
+
+    /// 推理内容（如 DeepSeek thinking mode 的 reasoning_content）
+    ///
+    /// 多轮对话中必须原样回传给 API（DeepSeek 要求），否则返回 400。
+    /// 存入 Assistant 消息的 [`ContentBlock::Reasoning`] 块，持久化到 DB。
+    pub reasoning: Option<String>,
 }
 
 impl ProviderResponse {
     /// 转为 Assistant Message 追加到 history
     ///
     /// `EndTurn` 时生成纯文本助手消息；其他情况生成工具调用消息。
+    /// 若含 reasoning，则在内容块最前面插入 [`ContentBlock::Reasoning`]。
     /// LoopEngine 负责在调用前判断 `stop_reason`，此方法仅做消息包装。
     pub fn to_message(&self) -> Message {
+        let mut content: Vec<ContentBlock> = Vec::new();
+
+        // 推理内容（如有）——放在最前面，与 API 响应顺序一致
+        if let Some(reasoning) = &self.reasoning {
+            if !reasoning.is_empty() {
+                content.push(ContentBlock::Reasoning {
+                    reasoning: reasoning.clone(),
+                });
+            }
+        }
+
         if self.stop_reason == StopReason::EndTurn {
-            Message::assistant_text(self.text.as_deref().unwrap_or(""))
+            content.push(ContentBlock::Text {
+                text: self.text.as_deref().unwrap_or("").to_string(),
+            });
         } else {
-            Message::assistant_tool_use(self.tool_calls.clone())
+            for tc in &self.tool_calls {
+                content.push(ContentBlock::ToolUse {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    input: tc.args.clone(),
+                });
+            }
+        }
+
+        Message {
+            role: MessageRole::Assistant,
+            content,
+            batch: None,
+            turn: None,
         }
     }
 }

@@ -59,6 +59,7 @@ impl LlmProvider for MockProvider {
             text: Some("mock fallback".into()),
             tool_calls: vec![],
             cost_usd: 0.0,
+            reasoning: None,
         }))
     }
 }
@@ -196,6 +197,7 @@ fn end_turn(text: &str) -> ProviderResponse {
         text: Some(text.into()),
         tool_calls: vec![],
         cost_usd: 0.01,
+        reasoning: None,
     }
 }
 
@@ -206,6 +208,7 @@ fn tool_use(calls: Vec<ToolCall>) -> ProviderResponse {
         text: None,
         tool_calls: calls,
         cost_usd: 0.01,
+        reasoning: None,
     }
 }
 
@@ -216,6 +219,7 @@ fn max_tokens(text: &str) -> ProviderResponse {
         text: Some(text.into()),
         tool_calls: vec![],
         cost_usd: 0.01,
+        reasoning: None,
     }
 }
 
@@ -582,6 +586,7 @@ async fn 空工具调用列表_提前终止不产生脏消息() {
             text: None,
             tool_calls: vec![],
             cost_usd: 0.01,
+            reasoning: None,
         },
         end_turn("不应到达"),
     ]);
@@ -611,6 +616,7 @@ async fn 空文本响应_提前终止不产生空消息() {
         text: Some(String::new()),
         tool_calls: vec![],
         cost_usd: 0.01,
+        reasoning: None,
     }]);
     let engine = LoopEngine::new(
         Box::new(provider),

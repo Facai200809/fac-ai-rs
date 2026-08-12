@@ -643,6 +643,7 @@ impl LlmProvider for RecordingProvider {
             text: Some("完成".into()),
             tool_calls: vec![],
             cost_usd: 0.0,
+            reasoning: None,
         })
     }
 }
@@ -672,6 +673,7 @@ impl LlmProvider for ActivateThenEndProvider {
                     args: json!({"name": "data-analysis"}),
                 }],
                 cost_usd: 0.0,
+                reasoning: None,
             })
         } else {
             Ok(ProviderResponse {
@@ -679,6 +681,7 @@ impl LlmProvider for ActivateThenEndProvider {
                 text: Some("已按技能指令完成".into()),
                 tool_calls: vec![],
                 cost_usd: 0.0,
+                reasoning: None,
             })
         }
     }
@@ -868,6 +871,7 @@ impl LlmProvider for ActivateThenBlockedThenEndProvider {
             text: None,
             tool_calls: calls,
             cost_usd: 0.0,
+            reasoning: None,
         })
     }
 }

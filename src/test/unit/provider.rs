@@ -43,6 +43,7 @@ fn 响应消息_endturn生成纯文本助手消息() {
         text: Some("这是最终回答".into()),
         tool_calls: vec![],
         cost_usd: 0.01,
+        reasoning: None,
     };
     let msg = resp.to_message();
     assert!(matches!(msg.role, MessageRole::Assistant));
@@ -60,6 +61,7 @@ fn 响应消息_endturn无文本时生成空字符串消息() {
         text: None,
         tool_calls: vec![],
         cost_usd: 0.0,
+        reasoning: None,
     };
     let msg = resp.to_message();
     assert!(matches!(
@@ -80,6 +82,7 @@ fn 响应消息_tooluse生成工具调用消息() {
         text: Some("正在查询".into()),
         tool_calls: tool_calls.clone(),
         cost_usd: 0.005,
+        reasoning: None,
     };
     let msg = resp.to_message();
     assert!(matches!(msg.role, MessageRole::Assistant));
@@ -100,6 +103,7 @@ fn 响应消息_maxtokens走工具调用分支() {
         text: Some("被截断的文本".into()),
         tool_calls: vec![],
         cost_usd: 0.0,
+        reasoning: None,
     };
     let msg = resp.to_message();
     // 无 tool_calls 时 content 为空 Vec（LoopEngine 负责处理此边缘情况）
@@ -234,6 +238,7 @@ impl crate::agent::provider::LlmProvider for MockProvider {
             text: Some("mock 回答".into()),
             tool_calls: vec![],
             cost_usd: 0.0,
+            reasoning: None,
         })
     }
 }

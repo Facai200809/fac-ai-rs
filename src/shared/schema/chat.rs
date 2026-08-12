@@ -41,6 +41,11 @@ pub enum ContentBlock {
         content: String,
         is_error: bool,
     },
+    /// 推理内容（如 DeepSeek thinking mode 的 reasoning_content）
+    ///
+    /// 多轮对话中必须原样回传给 API（DeepSeek 要求），否则返回 400。
+    /// 仅 Assistant 消息携带；序列化为 JSONB 时 tag = `reasoning`。
+    Reasoning { reasoning: String },
 }
 
 /// 消息角色

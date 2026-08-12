@@ -190,6 +190,23 @@ pub enum AgentStreamEvent {
     },
 }
 
+impl AgentStreamEvent {
+    /// 是否为增量事件（Delta 类）
+    ///
+    /// Delta 事件丢失少量字符/片段对用户体验影响极小，publish 失败时 warn 即可；
+    /// 非 Delta 事件（Start/End/Result 等生命周期关键事件）丢失会导致前端状态机错乱，
+    /// publish 失败时必须 retry。
+    pub fn is_delta(&self) -> bool {
+        matches!(
+            self,
+            AgentStreamEvent::TextDelta { .. }
+                | AgentStreamEvent::ReasonDelta { .. }
+                | AgentStreamEvent::ToolDelta { .. }
+                | AgentStreamEvent::StateDelta { .. }
+        )
+    }
+}
+
 /// 挂起工具调用的传输 DTO（shared 层，不依赖 agent 层）
 ///
 /// 与 `agent::session::SuspendedCall` 字段一一对应，
