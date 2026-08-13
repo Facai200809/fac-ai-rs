@@ -1,9 +1,7 @@
 //! HTML → Markdown 格式压缩（不裁剪、不折叠）
 //!
 //! 复用 scraper 解析，把常用 HTML 标签映射为 Markdown，完整保留正文与结构。
-// selfcheck:ignore-unwrap
-// 静态选择器/结构构造：Selector::parse("body") 为合法静态选择器，parse_document 恒生成 body，
-// 均为结构性不变式，expect 为安全惯用法（运行期不可能失败）。
+//! 优先渲染正文容器（article/main），减少导航/页脚噪声。
 
 use scraper::{ElementRef, Html, Node, Selector};
 
@@ -14,11 +12,21 @@ use super::SKIP_TAGS;
 /// 完整保留正文与结构，不做文本截断与重复折叠。
 pub(crate) fn html_to_markdown(html: &str) -> String {
     let doc = Html::parse_document(html);
-    let selector = Selector::parse("body").expect("body 为内置合法选择器");
-    let body = doc.select(&selector).next().expect("parse_document 必含 body");
+    // 优先正文容器（article/main），减少导航/页脚噪声；无则回退 body
+    let root = Selector::parse("article, main")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .or_else(|| {
+            Selector::parse("body")
+                .ok()
+                .and_then(|sel| doc.select(&sel).next())
+        });
+    let Some(root) = root else {
+        return String::new();
+    };
 
     let mut out = String::new();
-    render_children(&body, &mut out);
+    render_children(&root, &mut out);
     normalize(&out)
 }
 

@@ -216,7 +216,7 @@ LoopEngine 的 `dispatch_tools` **MUST** 按 `read_only()` 分两组执行：
 - `Modify` 时 **MUST** 用 `new_args` 替换原始参数后正常执行。
 - `Allow` 时正常执行。
 
-### 工具路径解析（read_data / write_data / ls_dir）
+### 工具路径解析（read_file / write_file / ls_dir）
 
 - 相对路径 **MUST** 自动拼接会话工作目录前缀（如 `data.json` → `{workspace}/data.json`）。
 - workspace 前缀内的绝对路径 **MAY** 直接使用；其余绝对路径与 `../` 穿越 **MUST** 被拒绝。
@@ -512,7 +512,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 ### workspace 路径安全
 
-- `read_data` / `write_data` / `run_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
+- `read_file` / `write_file` / `run_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
 - 路径安全检查 **MUST** 使用词法分析（逐组件跟踪深度），阻止 `../` 目录穿越。
 - 符号链接 **SHOULD** 被拒绝或解析后重新验证。
 
@@ -525,8 +525,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | 工具 | 模块 | `read_only` | `is_terminal` | 安全约束 |
 |------|------|:-----------:|:-------------:|----------|
 | `run_script` | script | ✗ | | Deno 沙箱 + 依赖白名单 + 静态校验 |
-| `read_data` | data | ✓ | | 路径限制在 workspace 内，相对路径自动拼接 |
-| `write_data` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接 |
+| `read_file` | data | ✓ | | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型） |
+| `write_file` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型 |
 | `ls_dir` | data | ✓ | | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内 |
 | `http_request` | http | ✗ | | 域名白名单（支持子域名后缀匹配） |
 | `web_structure` | web | ✓ | | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文 |

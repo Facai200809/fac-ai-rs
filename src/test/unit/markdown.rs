@@ -78,3 +78,17 @@ fn 文本不截断() {
     assert!(out.contains(long), "长文本应完整保留：\n{out}");
     assert!(!out.contains('…'), "不应出现截断省略号：\n{out}");
 }
+
+#[test]
+fn 优先提取article正文容器() {
+    let html = r#"<body>
+        <nav>导航噪声</nav>
+        <article><h1>正文标题</h1><p>正文内容</p></article>
+        <footer>页脚噪声</footer>
+    </body>"#;
+    let out = html_to_markdown(html);
+    assert!(out.contains("正文标题"), "应提取 article 内正文：\n{out}");
+    assert!(out.contains("正文内容"), "应提取 article 内正文：\n{out}");
+    assert!(!out.contains("导航噪声"), "应忽略 article 外的导航：\n{out}");
+    assert!(!out.contains("页脚噪声"), "应忽略 article 外的页脚：\n{out}");
+}

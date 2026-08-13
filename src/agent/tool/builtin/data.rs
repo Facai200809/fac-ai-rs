@@ -1,8 +1,9 @@
-//! 数据读写工具（read_data / write_data / ls_dir）——步骤 8
+//! 文件读写工具（read_file / write_file / ls_dir）——步骤 8
 //!
-//! workspace 内的 key-value + 文件读写。`read_data` / `ls_dir` 是只读工具（可并行），
-//! `write_data` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
+//! workspace 内的文件读写。`read_file` / `ls_dir` 是只读工具（可并行），
+//! `write_file` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
 //! 并做路径边界检查，防止 `../` 穿越。
+//! `write_file` 仅允许写入 md / json / html / ts / tsx / svg 文件。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -14,20 +15,20 @@ use serde_json::json;
 /// 文件内容截断阈值（10KB）
 const MAX_CONTENT_BYTES: usize = 10_240;
 
-/// 读取 workspace 内的数据文件
+/// 读取 workspace 内的文件（不限文件类型）
 ///
-/// 支持 JSON/CSV/文本格式，返回文件内容（大文件自动截断到 10KB）。
+/// 返回文件内容（大文件自动截断到 10KB）。
 /// workspace 从 [`ToolContext`] 动态获取（per-conversation 隔离）。
-pub struct ReadDataTool;
+pub struct ReadFileTool;
 
 #[async_trait::async_trait]
-impl Tool for ReadDataTool {
+impl Tool for ReadFileTool {
     fn name(&self) -> &str {
-        "read_data"
+        "read_file"
     }
 
     fn description(&self) -> &str {
-        "读取 workspace 内的数据文件。支持 JSON/CSV/文本格式。\
+        "读取 workspace 内的文件（不限文件类型）。\
          大文件（超过 10KB）会自动截断。"
     }
 
@@ -143,19 +144,22 @@ impl Tool for LsDirTool {
     }
 }
 
-/// 写入数据到 workspace
+/// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / svg）
 ///
 /// 将内容写入 workspace 内的指定路径。workspace 从 [`ToolContext`] 动态获取。
-pub struct WriteDataTool;
+pub struct WriteFileTool;
+
+/// write_file 允许的文件扩展名
+const ALLOWED_WRITE_EXTENSIONS: &[&str] = &["md", "json", "html", "ts", "tsx", "svg"];
 
 #[async_trait::async_trait]
-impl Tool for WriteDataTool {
+impl Tool for WriteFileTool {
     fn name(&self) -> &str {
-        "write_data"
+        "write_file"
     }
 
     fn description(&self) -> &str {
-        "写入数据到 workspace 内的文件。\
+        "写入文件到 workspace。仅支持 md / json / html / ts / tsx / svg 文件类型。\
          用于在工具间传递中间结果或保存处理后的数据。"
     }
 
@@ -195,6 +199,14 @@ impl Tool for WriteDataTool {
             Some(p) => p,
             None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
         };
+
+        // 文件类型限制：仅允许 md / json / html / ts / tsx / svg
+        if !is_allowed_write_extension(path) {
+            return ToolResult::error(
+                &ctx.session_id,
+                "文件类型不支持：仅允许写入 md / json / html / ts / tsx / svg 文件",
+            );
+        }
 
         // 确保父目录存在
         if let Some(parent) = full.parent() {
@@ -239,6 +251,15 @@ fn resolve_workspace_path(workspace: &Path, path: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// 校验 write_file 的文件扩展名（仅允许 md / json / html / ts / tsx / svg）
+fn is_allowed_write_extension(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let ext = ext.to_ascii_lowercase();
+    ALLOWED_WRITE_EXTENSIONS.contains(&ext.as_str())
 }
 
 /// 递归生成目录树（ASCII 树形：├── / └── / │）

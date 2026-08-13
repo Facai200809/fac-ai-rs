@@ -27,7 +27,7 @@ pub const BUILTIN_SKILLS: &[BuiltinSkillSeed] = &[
 
 ## 步骤
 1. 用 run_script 执行 scripts/aggregate.ts 对数据聚合统计
-2. 用 read_data 读取聚合结果文件
+2. 用 read_file 读取聚合结果文件
 3. 向用户输出结构化摘要（总数、均值、Top N）
 
 ## 边界情况

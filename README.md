@@ -143,8 +143,8 @@ src/
 | 工具 | 模块 | 只读 | 终止 | 说明 |
 |------|------|:----:|:----:|------|
 | `run_script` | script | | | Deno 沙箱执行 LLM 生成代码 |
-| `read_data` | data | ✓ | | 读取工作区文件（路径安全检查） |
-| `write_data` | data | | | 写入工作区文件 |
+| `read_file` | data | ✓ | | 读取工作区文件（路径安全检查，不限类型） |
+| `write_file` | data | | | 写入工作区文件（仅限 md/json/html/ts/tsx/svg） |
 | `http_request` | http | | | 受限 HTTP 调用（域名白名单） |
 | `web_search` | search | ✓ | | 网页搜索 |
 | `web_fetch` | search | ✓ | | 网页内容抓取 |

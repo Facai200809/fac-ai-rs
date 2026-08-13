@@ -261,7 +261,8 @@ impl Tool for WebStructureTool {
 
     fn description(&self) -> &str {
         "抓取指定 URL 并返回其 DOM 结构摘要（Markdown 格式），供编写爬虫代码使用。\
-         只返回标签层级、CSS 选择器、关键属性（href/src/data-* 等）、文本截断示例与重复结构折叠标注，\
+         当 web_fetch 返回空内容或超限提示时，先用本工具查看页面结构、定位正文容器或数据字段，\
+         再编写爬虫提取数据。只返回标签层级、CSS 选择器、关键属性（href/src/data-* 等）与重复结构折叠标注，\
          不返回业务数据正文。"
     }
 

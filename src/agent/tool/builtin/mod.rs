@@ -2,7 +2,7 @@
 //!
 //! 步骤 7~8 的内置工具统一归入此模块：
 //! - [`script`]（步骤 7）：`run_script` 脚本执行工具（Deno 沙箱）
-//! - [`data`]（步骤 8）：`read_data` / `write_data` 数据读写
+//! - [`data`]（步骤 8）：`read_file` / `write_file` 文件读写
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
 //! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取 + `web_search` 元搜索
 //! - [`memory`]（步骤 8）：`memory_read` / `memory_write` 持久记忆
@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// 脚本运行时工具（run_script + Deno 沙箱）
 pub mod script;
 
-/// 数据读写工具（read_data / write_data）
+/// 文件读写工具（read_file / write_file）
 pub mod data;
 
 /// HTTP 请求工具（http_request）
@@ -46,8 +46,8 @@ pub mod control;
 /// | 工具 | 模块 | read_only | terminal | 条件 |
 /// |------|------|:-:|:-:|------|
 /// | `run_script` | script | ✗ | | |
-/// | `read_data` | data | ✓ | | |
-/// | `write_data` | data | ✗ | | |
+/// | `read_file` | data | ✓ | | |
+/// | `write_file` | data | ✗ | | |
 /// | `ls_dir` | data | ✓ | | |
 /// | `http_request` | http | ✗ | | |
 /// | `web_structure` | web | ✓ | | |
@@ -68,9 +68,9 @@ pub fn register_builtin_tools(
         deno_path.to_path_buf(),
     )));
 
-    // 数据读写 + 目录树
-    registry.register(Arc::new(data::ReadDataTool));
-    registry.register(Arc::new(data::WriteDataTool));
+    // 文件读写 + 目录树
+    registry.register(Arc::new(data::ReadFileTool));
+    registry.register(Arc::new(data::WriteFileTool));
     registry.register(Arc::new(data::LsDirTool));
 
     // 网络

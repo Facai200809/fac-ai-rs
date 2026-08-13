@@ -1,21 +1,21 @@
-//! `web_search` 工具结果格式化纯函数（format_search_results）单元测试。
+//! `web_search` 工具 SearXNG 结果解析纯函数（format_search_results）单元测试。
 
 use crate::agent::tool::builtin::web::search::format_search_results;
 
 #[test]
 fn format_search_results正常结果输出markdown() {
     let body = r#"{
-        "query": "姬子",
+        "query": "kubernetes",
         "results": [
-            {"title": "姬子攻略", "url": "https://example.com/a", "content": "内容摘要A"},
-            {"title": "姬子配队", "url": "https://example.com/b", "content": "内容摘要B"}
+            {"title": "Kubernetes历史", "url": "https://example.com/a", "content": "摘要A"},
+            {"title": "容器编排演进", "url": "https://example.com/b", "content": "摘要B"}
         ]
     }"#;
     let out = format_search_results(body, 10).unwrap();
-    assert!(out.contains("[姬子攻略](https://example.com/a)"));
-    assert!(out.contains("[姬子配队](https://example.com/b)"));
-    assert!(out.contains("内容摘要A"));
-    assert!(out.contains("内容摘要B"));
+    assert!(out.contains("[Kubernetes历史](https://example.com/a)"));
+    assert!(out.contains("[容器编排演进](https://example.com/b)"));
+    assert!(out.contains("摘要A"));
+    assert!(out.contains("摘要B"));
 }
 
 #[test]

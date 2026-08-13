@@ -16,10 +16,10 @@ const MAX_RESULT_LIMIT: usize = 20;
 
 /// 网页搜索工具
 ///
-/// 调用自托管 SearXNG 实例的 JSON API 执行元搜索，返回结果列表（标题 + URL + 摘要）。
-/// 未配置 SearXNG 实例时调用返回降级错误提示。
+/// 调用自托管 SearXNG 实例的 JSON API 执行元搜索（聚合多引擎去重），
+/// 返回结果列表（标题 + URL + 摘要）。未配置 SearXNG 实例时调用返回降级错误提示。
 pub struct WebSearchTool {
-    /// HTTP 客户端（复用连接池）
+    /// HTTP 客户端（复用连接池，带浏览器 UA）
     client: reqwest::Client,
     /// SearXNG 实例地址（None 表示未配置，调用时降级报错）
     searxng_url: Option<String>,
@@ -48,9 +48,10 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "联网搜索关键词，返回结果列表（标题 + URL + 摘要）。\
-         用于从问题出发发现候选网页，再配合 web_fetch 抓取正文、web_structure 查看结构。\
-         依赖自托管 SearXNG 实例，未配置时返回错误提示。"
+        "联网搜索关键词（调用自托管 SearXNG 元搜索引擎，聚合多引擎去重），返回结果列表（标题 + URL + 摘要）。\
+         用于从问题出发发现候选网页，再配合 web_fetch 抓取正文。\
+         关键词建议更精确（如「崩坏星穹铁道 姬子启行 攻略」），避免歧义；\
+         搜最新资讯时用 time 参数限定时间范围（day/week/month/year）。"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -59,11 +60,16 @@ impl Tool for WebSearchTool {
             "properties": {
                 "q": {
                     "type": "string",
-                    "description": "搜索关键词"
+                    "description": "搜索关键词（建议精确，含作品名/站点名）"
                 },
                 "num": {
                     "type": "integer",
                     "description": "返回条数（默认 10，上限 20）"
+                },
+                "time": {
+                    "type": "string",
+                    "enum": ["day", "week", "month", "year"],
+                    "description": "时间范围过滤（可选）：day/week/month/year，搜最新资讯时建议 day 或 week"
                 }
             },
             "required": ["q"]
@@ -92,11 +98,14 @@ impl Tool for WebSearchTool {
         };
 
         let encoded = utf8_percent_encode(q, NON_ALPHANUMERIC);
-        let url = format!(
+        let mut url = format!(
             "{}/search?q={}&format=json",
             base.trim_end_matches('/'),
             encoded
         );
+        if let Some(time) = args["time"].as_str() {
+            url.push_str(&format!("&time_range={time}"));
+        }
 
         let (status, _content_type, body) =
             match fetch_html(&self.client, &url, &ctx.session_id).await {

@@ -1,7 +1,7 @@
 //! 内置工具集单元测试（步骤 8）
 //!
 //! 测试覆盖：
-//! - ReadDataTool / WriteDataTool：文件读写、路径越界、截断
+//! - ReadFileTool / WriteFileTool：文件读写、路径越界、截断、文件类型限制
 //! - HttpRequestTool：域名白名单拒绝、参数校验
 //! - WebFetchTool：url 参数校验
 //! - MemoryReadTool / MemoryWriteTool：纯内存模式降级
@@ -10,7 +10,7 @@
 //! - truncate_text：截断逻辑
 
 use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
-use crate::agent::tool::builtin::data::{LsDirTool, ReadDataTool, WriteDataTool};
+use crate::agent::tool::builtin::data::{LsDirTool, ReadFileTool, WriteFileTool};
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
 use crate::agent::tool::builtin::web::{WebFetchTool, WebSearchTool};
@@ -52,16 +52,16 @@ fn cleanup_workspace(dir: &PathBuf) {
 }
 
 // ════════════════════════════════════════════════════════════════
-// ReadDataTool 测试
+// ReadFileTool 测试
 // ════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn read_data读取已有文件() {
+async fn read_file读取已有文件() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
     std::fs::write(ws.join("data.json"), r#"{"key":"value"}"#).unwrap();
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool
         .call(json!({"path": "data.json"}), &ctx)
         .await;
@@ -72,11 +72,11 @@ async fn read_data读取已有文件() {
 }
 
 #[tokio::test]
-async fn read_data文件不存在返回错误() {
+async fn read_file文件不存在返回错误() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool.call(json!({"path": "missing.txt"}), &ctx).await;
 
     assert!(result.is_error, "文件不存在应为 is_error");
@@ -85,11 +85,11 @@ async fn read_data文件不存在返回错误() {
 }
 
 #[tokio::test]
-async fn read_data路径越界被拒绝() {
+async fn read_file路径越界被拒绝() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool.call(json!({"path": "../../../etc/passwd"}), &ctx).await;
 
     assert!(result.is_error, "路径越界应为 is_error");
@@ -98,11 +98,11 @@ async fn read_data路径越界被拒绝() {
 }
 
 #[tokio::test]
-async fn read_data绝对路径被拒绝() {
+async fn read_file绝对路径被拒绝() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool.call(json!({"path": "/etc/passwd"}), &ctx).await;
 
     assert!(result.is_error, "绝对路径应为 is_error");
@@ -110,11 +110,11 @@ async fn read_data绝对路径被拒绝() {
 }
 
 #[tokio::test]
-async fn read_data缺少path参数() {
+async fn read_file缺少path参数() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool.call(json!({}), &ctx).await;
 
     assert!(result.is_error);
@@ -123,13 +123,13 @@ async fn read_data缺少path参数() {
 }
 
 #[tokio::test]
-async fn read_data工作区内绝对路径允许() {
+async fn read_file工作区内绝对路径允许() {
     // 路径自动拼接：workspace 前缀内的绝对路径可直接使用
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
     std::fs::write(ws.join("abs.txt"), "绝对路径内容").unwrap();
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let abs = ws.join("abs.txt");
     let result = tool
         .call(json!({ "path": abs.to_str().unwrap() }), &ctx)
@@ -197,14 +197,14 @@ async fn ls_dir路径越界被拒绝() {
 }
 
 #[tokio::test]
-async fn read_data大文件截断() {
+async fn read_file大文件截断() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
     // 写入 20KB 数据（超过 10KB 阈值）
     let big_content = "A".repeat(20_000);
     std::fs::write(ws.join("big.txt"), &big_content).unwrap();
 
-    let tool = ReadDataTool;
+    let tool = ReadFileTool;
     let result = tool.call(json!({"path": "big.txt"}), &ctx).await;
 
     assert!(!result.is_error);
@@ -213,33 +213,33 @@ async fn read_data大文件截断() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// WriteDataTool 测试
+// WriteFileTool 测试
 // ════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn write_data写入文件成功() {
+async fn write_file写入文件成功() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = WriteDataTool;
+    let tool = WriteFileTool;
     let result = tool
-        .call(json!({"path": "output.txt", "content": "hello"}), &ctx)
+        .call(json!({"path": "output.json", "content": "hello"}), &ctx)
         .await;
 
     assert!(!result.is_error);
     assert!(result.content.contains("写入成功"));
     // 验证文件确实被写入
-    let content = std::fs::read_to_string(ws.join("output.txt")).unwrap();
+    let content = std::fs::read_to_string(ws.join("output.json")).unwrap();
     assert_eq!(content, "hello");
     cleanup_workspace(&ws);
 }
 
 #[tokio::test]
-async fn write_data自动创建子目录() {
+async fn write_file自动创建子目录() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = WriteDataTool;
+    let tool = WriteFileTool;
     let result = tool
         .call(
             json!({"path": "sub/dir/data.json", "content": "{}"}),
@@ -253,13 +253,13 @@ async fn write_data自动创建子目录() {
 }
 
 #[tokio::test]
-async fn write_data路径越界被拒绝() {
+async fn write_file路径越界被拒绝() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = WriteDataTool;
+    let tool = WriteFileTool;
     let result = tool
-        .call(json!({"path": "../../escape.txt", "content": "evil"}), &ctx)
+        .call(json!({"path": "../../escape.json", "content": "evil"}), &ctx)
         .await;
 
     assert!(result.is_error, "路径越界应为 is_error");
@@ -267,15 +267,46 @@ async fn write_data路径越界被拒绝() {
 }
 
 #[tokio::test]
-async fn write_data缺少content参数() {
+async fn write_file缺少content参数() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = WriteDataTool;
-    let result = tool.call(json!({"path": "out.txt"}), &ctx).await;
+    let tool = WriteFileTool;
+    let result = tool.call(json!({"path": "out.json"}), &ctx).await;
 
     assert!(result.is_error);
     assert!(result.content.contains("content"));
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn write_file拒绝不支持的文件类型() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+
+    let tool = WriteFileTool;
+    let result = tool
+        .call(json!({"path": "output.txt", "content": "hello"}), &ctx)
+        .await;
+
+    assert!(result.is_error, "不支持的文件类型应报错");
+    assert!(result.content.contains("文件类型不支持"));
+    assert!(!ws.join("output.txt").exists(), "不应写入不支持的文件");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn write_file允许的文件类型全部放行() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let tool = WriteFileTool;
+
+    for ext in ["md", "json", "html", "ts", "tsx", "svg"] {
+        let path = format!("out.{ext}");
+        let result = tool.call(json!({"path": path, "content": "x"}), &ctx).await;
+        assert!(!result.is_error, "{ext} 应被允许，实际：{}", result.content);
+        assert!(ws.join(&path).exists(), "{ext} 文件应写入");
+    }
     cleanup_workspace(&ws);
 }
 
@@ -587,8 +618,8 @@ async fn ask_user_tool非法type报错() {
 
 #[tokio::test]
 async fn 普通工具is_terminal默认false() {
-    let read_tool = ReadDataTool;
-    let write_tool = WriteDataTool;
+    let read_tool = ReadFileTool;
+    let write_tool = WriteFileTool;
     let http_tool = HttpRequestTool::new();
     let fetch_tool = WebFetchTool::new();
     let search_tool = WebSearchTool::new(None);
@@ -620,8 +651,8 @@ fn register_builtin_tools注册内置工具() {
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
     for expected in [
         "run_script",
-        "read_data",
-        "write_data",
+        "read_file",
+        "write_file",
         "ls_dir",
         "http_request",
         "web_structure",

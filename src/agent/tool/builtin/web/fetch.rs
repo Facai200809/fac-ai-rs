@@ -45,6 +45,7 @@ impl Tool for WebFetchTool {
 
     fn description(&self) -> &str {
         "抓取指定 URL 的网页内容，HTML 转换为 Markdown 返回（保留结构、不裁剪正文）。\
+         对 JS 渲染的 SPA 页面可能返回空内容，此时改用 web_structure 查看结构、或 run_script 调站点 API。\
          输出超过 200KB 时返回引导提示，建议改用 web_structure 编写爬虫提取数据。"
     }
 

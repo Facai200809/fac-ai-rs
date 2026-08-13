@@ -572,26 +572,26 @@ async fn activated_manager(tag: &str, frontmatter_extra: &str) -> Arc<SkillManag
 async fn allowed_tools_未激活时全部放行() {
     let manager = manager_of(vec![valid_meta()], 0);
     assert!(manager.check_tool_allowed("http_request", false).is_ok());
-    assert!(manager.check_tool_allowed("write_data", false).is_ok());
+    assert!(manager.check_tool_allowed("write_file", false).is_ok());
     assert!(manager.check_tool_allowed("finish", false).is_ok());
 }
 
 #[tokio::test]
 async fn allowed_tools_声明清单内放行_清单外拦截() {
-    let manager = activated_manager("at-declare", "allowed-tools: read_data run_script\n").await;
-    assert!(manager.check_tool_allowed("read_data", true).is_ok(), "清单内只读工具放行");
+    let manager = activated_manager("at-declare", "allowed-tools: read_file run_script\n").await;
+    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "清单内只读工具放行");
     assert!(manager.check_tool_allowed("run_script", false).is_ok(), "清单内 run_script 放行");
     let err = manager.check_tool_allowed("http_request", false).unwrap_err();
     assert!(err.contains("allowed-tools 白名单禁止调用工具 http_request"), "清单外工具拦截：{err}");
-    assert!(manager.check_tool_allowed("write_data", false).is_err(), "未声明工具拦截");
+    assert!(manager.check_tool_allowed("write_file", false).is_err(), "未声明工具拦截");
 }
 
 #[tokio::test]
 async fn allowed_tools_未声明按默认策略_只读与run_script放行_有状态拦截() {
     let manager = activated_manager("at-default", "").await;
-    assert!(manager.check_tool_allowed("read_data", true).is_ok(), "只读工具默认放行");
+    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "只读工具默认放行");
     assert!(manager.check_tool_allowed("run_script", false).is_ok(), "run_script 默认放行");
-    assert!(manager.check_tool_allowed("write_data", false).is_err(), "有状态工具默认拦截");
+    assert!(manager.check_tool_allowed("write_file", false).is_err(), "有状态工具默认拦截");
     assert!(manager.check_tool_allowed("http_request", false).is_err(), "有状态工具默认拦截");
 }
 
@@ -606,7 +606,7 @@ async fn allowed_tools_控制工具与激活工具豁免() {
 #[tokio::test]
 async fn allowed_tools_多技能交集_任一禁止即拦截() {
     let root = temp_dir("at-multi");
-    for (dir, fm) in [("a-skill", "allowed-tools: read_data\n"), ("b-skill", "")] {
+    for (dir, fm) in [("a-skill", "allowed-tools: read_file\n"), ("b-skill", "")] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(
             root.join(dir).join("SKILL.md"),
@@ -619,7 +619,7 @@ async fn allowed_tools_多技能交集_任一禁止即拦截() {
     manager.activate("a-skill").unwrap();
     manager.activate("b-skill").unwrap();
     // 交集语义：b 默认放行 run_script，但 a 的声明清单不含 → 拦截
-    assert!(manager.check_tool_allowed("read_data", true).is_ok(), "双方策略都允许只读工具");
+    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "双方策略都允许只读工具");
     assert!(manager.check_tool_allowed("run_script", false).is_err(), "任一技能禁止即拦截");
 }
 
@@ -825,7 +825,7 @@ struct DummyStatefulTool;
 #[async_trait::async_trait]
 impl Tool for DummyStatefulTool {
     fn name(&self) -> &str {
-        "write_data"
+        "write_file"
     }
     fn description(&self) -> &str {
         "测试用有状态工具"
@@ -860,7 +860,7 @@ impl LlmProvider for ActivateThenBlockedThenEndProvider {
                 StopReason::ToolUse,
                 vec![ToolCall {
                     id: "call_2".into(),
-                    name: "write_data".into(),
+                    name: "write_file".into(),
                     args: json!({"path": "x.txt", "content": "y"}),
                 }],
             ),
@@ -915,7 +915,7 @@ async fn integration_用户显式激活_首轮system_prompt即含技能正文() 
 async fn integration_白名单拦截_错误反馈给模型() {
     let root = temp_dir("e2e-block");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
-    // 未声明 allowed-tools → 默认策略：write_data（有状态）应被拦截
+    // 未声明 allowed-tools → 默认策略：write_file（有状态）应被拦截
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
     let scanned = loader::scan_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
@@ -925,7 +925,7 @@ async fn integration_白名单拦截_错误反馈给模型() {
         histories: histories.clone(),
         calls: AtomicUsize::new(0),
     };
-    // 手动装配 registry：激活工具 + 桩 write_data（未声明 allowed-tools 时默认策略拦截）
+    // 手动装配 registry：激活工具 + 桩 write_file（未声明 allowed-tools 时默认策略拦截）
     let mut registry = ToolRegistry::new();
     manager.register_activator(&mut registry);
     registry.register(Arc::new(DummyStatefulTool));
@@ -966,7 +966,7 @@ async fn integration_白名单拦截_错误反馈给模型() {
             }
             _ => None,
         })
-        .find(|t| t.contains("allowed-tools 白名单禁止调用工具 write_data"));
+        .find(|t| t.contains("allowed-tools 白名单禁止调用工具 write_file"));
     assert!(blocked_msg.is_some(), "被拦截结果应作为 tool_result 反馈给模型");
 }
 

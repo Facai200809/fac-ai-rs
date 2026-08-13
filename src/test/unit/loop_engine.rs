@@ -117,7 +117,7 @@ struct StatefulTool;
 #[async_trait::async_trait]
 impl Tool for StatefulTool {
     fn name(&self) -> &str {
-        "write_data"
+        "write_file"
     }
     fn description(&self) -> &str {
         "写入数据"
@@ -182,7 +182,7 @@ fn make_session(max_turns: usize) -> Session {
     Session::new_in_memory(config, 1, 1)
 }
 
-/// 创建带 echo + write_data 的 ToolRegistry
+/// 创建带 echo + write_file 的 ToolRegistry
 fn make_registry() -> ToolRegistry {
     let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
@@ -555,7 +555,7 @@ async fn 多轮工具调用闭环() {
     // 连续 3 轮 tool_use，第 4 轮 EndTurn
     let provider = MockProvider::new(vec![
         tool_use(vec![tc("c1", "echo")]),
-        tool_use(vec![tc("c2", "write_data")]),
+        tool_use(vec![tc("c2", "write_file")]),
         tool_use(vec![tc("c3", "echo")]),
         end_turn("全部完成"),
     ]);

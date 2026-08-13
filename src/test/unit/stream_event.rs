@@ -180,7 +180,7 @@ fn 全部变体_反序列化往返一致() {
         },
         AgentStreamEvent::ToolStart {
             message_id: "call_1".to_string(),
-            tool_name: "read_data".to_string(),
+            tool_name: "read_file".to_string(),
         },
         AgentStreamEvent::ToolDelta {
             message_id: "call_1".to_string(),

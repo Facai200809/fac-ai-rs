@@ -13,6 +13,9 @@ use crate::shared::schema::chat::ToolResult;
 /// 网页抓取超时（30 秒）
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 浏览器 User-Agent（缓解反爬，避免被识别为默认 reqwest UA）
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
 /// 原始响应体上限（5MB，超限直接报错，不解析）
 const FETCH_MAX_BYTES: usize = 5 * 1024 * 1024;
 
@@ -31,10 +34,11 @@ pub use fetch::WebFetchTool;
 pub use search::WebSearchTool;
 pub use structure::WebStructureTool;
 
-/// 构造带 30s 超时的 HTTP 客户端（连接池复用）
+/// 构造带 30s 超时 + 浏览器 UA 的 HTTP 客户端（连接池复用）
 fn new_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
+        .user_agent(BROWSER_UA)
         .build()
         .unwrap_or_default()
 }
