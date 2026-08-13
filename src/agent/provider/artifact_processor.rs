@@ -271,6 +271,7 @@ fn args_match(ctx: &TrackContext, rule: &CompiledRule) -> bool {
 /// start 事件
 fn make_start(event_prefix: &str, artifact_id: &str) -> AgentStreamEvent {
     AgentStreamEvent::Custom {
+        source: "artifact".into(),
         event_type: format!("{event_prefix}-start"),
         payload: serde_json::json!({ "artifactId": artifact_id }),
     }
@@ -279,6 +280,7 @@ fn make_start(event_prefix: &str, artifact_id: &str) -> AgentStreamEvent {
 /// content 事件
 fn make_content(event_prefix: &str, artifact_id: &str, delta: &str) -> AgentStreamEvent {
     AgentStreamEvent::Custom {
+        source: "artifact".into(),
         event_type: format!("{event_prefix}-content"),
         payload: serde_json::json!({ "artifactId": artifact_id, "delta": delta }),
     }
@@ -297,6 +299,7 @@ fn make_end(
         }
     }
     AgentStreamEvent::Custom {
+        source: "artifact".into(),
         event_type: format!("{event_prefix}-end"),
         payload,
     }

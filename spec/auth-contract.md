@@ -169,7 +169,26 @@ pub struct AuthUser {
 
 ---
 
-## 7. 角色鉴权
+## 7. MCP 密钥加密（ADR-009 / ADR-024）
+
+### 加密函数
+
+- MCP server 的 `auth_secret`（Bearer / API Key）**MUST** 加密存储，**MUST NOT** 明文落库。
+- 加密函数：`shared::auth::encrypt_secret(plain, key_hex) → String`（AES-256-GCM）。
+- 解密函数：`shared::auth::decrypt_secret(encoded, key_hex) → String`。
+- 输出格式：`base64(nonce || ciphertext)`，nonce 为 12 字节随机值。
+- 主密钥 `key_hex` 来自配置 `[agent] mcp-secret-key`（hex 编码 32 字节）。
+
+### Gateway API 管理通道（ADR-024）
+
+- `POST /mcp/create` **MUST** 先做连接测试（一次性 rmcp 握手），成功后加密密钥落库。
+- `GET /mcp/{id}/inspect` **MUST** 解密密钥后做连接测试，返回工具清单。
+- 密钥明文 **MUST NOT** 出现在 API 响应、日志、错误信息中。
+- gateway handler 直接操作 `agent_mcp_server::Entity`（与 CLI 共用同一 DB 真相源）。
+
+---
+
+## 8. 角色鉴权
 
 ### 静态三角色模型
 
@@ -197,7 +216,7 @@ pub struct AuthUser {
 
 ---
 
-## 8. 配置依赖
+## 9. 配置依赖
 
 认证行为依赖以下配置项（`config.toml` `[gateway]` 段）：
 

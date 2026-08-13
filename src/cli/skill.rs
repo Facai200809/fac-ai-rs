@@ -19,7 +19,6 @@ use crate::agent::external::skill::audit::{audit_skill, check_installable};
 use crate::agent::external::skill::builtin;
 use crate::agent::external::skill::loader;
 use crate::agent::external::skill::store::{delete_skill, list_skills, upsert_skill};
-use crate::agent::external::skill::remote;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::schema::skill::SkillSource;
 
@@ -35,9 +34,9 @@ pub struct SkillArgs {
 pub enum SkillSubCommand {
     /// 列出可用技能（来源/信任级/启用状态）
     List,
-    /// 安装技能（本地目录或 Git URL；Git 受 skill-remote-enabled 门禁）
+    /// 安装技能（本地目录）
     Install {
-        /// 技能来源路径（本地目录或 Git URL）
+        /// 技能来源路径（本地目录）
         source: String,
         /// 目标租户（默认 0 = 平台级）
         #[arg(long, default_value = "0")]
@@ -45,9 +44,6 @@ pub enum SkillSubCommand {
         /// 低信任来源跳过交互确认（审计仍留痕）
         #[arg(long)]
         yes: bool,
-        /// 技能集合仓库中指定技能名（Git 安装用）
-        #[arg(long)]
-        skill_name: Option<String>,
     },
     /// 移除技能（软删除元数据，沙箱目录保留供审计追溯）
     Remove {
@@ -85,31 +81,9 @@ async fn run_inner(cfg: &AppConfig, args: SkillArgs) -> anyhow::Result<()> {
             source,
             tenant_id,
             yes,
-            skill_name,
         } => {
             let db = connect(cfg).await?;
-            if is_git_url(&source) {
-                if !cfg.agent.skill_remote_enabled {
-                    anyhow::bail!(
-                        "远程安装未开启：请设置 [agent] skill-remote-enabled = true 后重试"
-                    );
-                }
-                let meta = remote::install_from_git(
-                    &db,
-                    tenant_id,
-                    &skills_root(cfg),
-                    &source,
-                    skill_name.as_deref(),
-                    yes,
-                )
-                .await?;
-                println!("安装完成：{}（tenant={tenant_id}，source=remote，trust=low）", meta.name);
-                if !yes {
-                    println!("提示：远程技能信任级为 low，建议先 `mas skill audit {}` 复核。", meta.name);
-                }
-            } else {
-                install_local(cfg, &db, &source, tenant_id, yes).await?;
-            }
+            install_local(cfg, &db, &source, tenant_id, yes).await?;
             Ok(())
         }
         SkillSubCommand::Remove { name, tenant_id } => {
@@ -150,7 +124,7 @@ async fn install_local(
     if skill_dirs.is_empty() {
         anyhow::bail!("目录中未找到技能（期望含 SKILL.md）：{source}");
     }
-    let dest_root = skills_root(cfg).join(format!("tenant-{tenant_id}"));
+    let dest_root = skills_root(cfg);
     for skill_dir in skill_dirs {
         let report = audit_skill(&skill_dir)?;
         check_installable(&report)?;
@@ -158,9 +132,9 @@ async fn install_local(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // 拷贝到沙箱目录（复用 remote::copy_dir，避免重复实现）
+        // 拷贝到沙箱目录（复用 loader::copy_dir，避免重复实现）
         let dest = dest_root.join(&name);
-        remote::copy_dir(&skill_dir, &dest)?;
+        loader::copy_dir(&skill_dir, &dest)?;
         // 重新解析元数据（base_dir 指向沙箱位置）
         let content = std::fs::read_to_string(dest.join("SKILL.md"))?;
         let Some(parsed) = crate::agent::external::skill::parser::parse_skill_md(
@@ -198,26 +172,20 @@ fn locate_local_skills(src: &PathBuf) -> Vec<PathBuf> {
     out
 }
 
-/// 判断是否 Git URL
-fn is_git_url(source: &str) -> bool {
-    source.starts_with("https://") || source.starts_with("git@")
-}
-
 /// 连接 DB
 async fn connect(cfg: &AppConfig) -> anyhow::Result<sea_orm::DatabaseConnection> {
     crate::shared::db::connector::connect(&cfg.database).await
 }
 
-/// 技能根目录（与 agent 装配一致）
+/// 技能根目录（与 agent 装配一致，取自 skills-dir 配置项）
 fn skills_root(cfg: &AppConfig) -> PathBuf {
-    PathBuf::from(&cfg.agent.workspace).join("skills")
+    PathBuf::from(&cfg.agent.skills_dir)
 }
 
 /// 内置种子登记到平台级（tenant=0）：落盘 → 扫描 → upsert（幂等）
 async fn seed_builtin(db: &sea_orm::DatabaseConnection, root: &PathBuf) -> anyhow::Result<()> {
-    let builtin_root = root.join("builtin");
-    builtin::ensure_builtin_skills(&builtin_root).await?;
-    for p in loader::scan_skills(&builtin_root).await {
+    builtin::ensure_builtin_skills(root).await?;
+    for p in loader::scan_all_skills(root).await {
         upsert_skill(db, 0, &p.meta).await?;
     }
     Ok(())

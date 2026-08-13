@@ -16,43 +16,12 @@ use crate::shared::schema::skill::{SkillSource, SkillTrustLevel};
 /// 扫描子目录数量上限（防失控扫描）
 const MAX_SCAN_DIRS: usize = 2000;
 
-/// 扫描技能根目录下的所有技能（深度 1）
+/// 扫描技能根目录下的所有技能（深度 1，平铺不分子目录）
 ///
-/// 返回按 name 排序的技能列表（ParsedSkill 含 meta + body + warnings）。
-pub async fn scan_skills(root: &Path) -> Vec<ParsedSkill> {
+/// 返回按 name 排序的技能列表。source / trust 为默认值（Builtin / High），
+/// 实际来源由 DB 记录决定（load_all_skills 合并时覆盖）。
+pub async fn scan_all_skills(root: &Path) -> Vec<ParsedSkill> {
     scan_with_source(root, SkillSource::Builtin, SkillTrustLevel::High).await
-}
-
-/// 扫描租户技能目录：`{skills_root}/tenant-{tenant_id}/`（source=Tenant, trust=Medium）
-///
-/// 目录不存在时返回空列表（不报错）。
-pub async fn scan_tenant_dir(root: &Path, tenant_id: i64) -> Vec<ParsedSkill> {
-    scan_with_source(
-        &root.join(format!("tenant-{tenant_id}")),
-        SkillSource::Tenant,
-        SkillTrustLevel::Medium,
-    )
-    .await
-}
-
-/// 扫描 workspace 内 `.agents/skills/`（source=Remote, trust=Low）
-///
-/// - 仅当 `trust_workspace` 为 true 时启用（安全默认关，ADR-008 决策 2）
-/// - 加载时打审计日志（trust=low 标记）
-pub async fn scan_workspace_dir(workspace: &Path, trust_workspace: bool) -> Vec<ParsedSkill> {
-    if !trust_workspace {
-        return Vec::new();
-    }
-    let root = workspace.join(".agents").join("skills");
-    let skills = scan_with_source(&root, SkillSource::Remote, SkillTrustLevel::Low).await;
-    for s in &skills {
-        warn!(
-            skill = %s.meta.name,
-            source = ?SkillSource::Remote,
-            "workspace 内技能已加载（trust=low，需人工确认来源可信）"
-        );
-    }
-    skills
 }
 
 /// 通用扫描实现（来源与信任由调用方注入，技能文件无权声明）
@@ -124,4 +93,25 @@ async fn scan_with_source(root: &Path, source: SkillSource, trust: SkillTrustLev
 
     out.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     out
+}
+
+/// 递归拷贝目录（覆盖语义：目标存在先清空）
+///
+/// CLI 本地安装（install_local）依赖此函数。
+pub fn copy_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {
+    if dest.exists() {
+        std::fs::remove_dir_all(dest)?;
+    }
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
 }

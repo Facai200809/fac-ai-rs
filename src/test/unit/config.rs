@@ -32,9 +32,8 @@ fn valid_config() -> AppConfig {
         agent: AgentConfig {
             mcp_enable: true,
             skill_enable: true,
-            skill_remote_enabled: false,
             skill_max_catalog: 50,
-            skill_trust_workspace: false,
+            skills_dir: "skills".into(),
             mcp_max_servers: 10,
             mcp_secret_key: None,
             a2a_enable: true,
@@ -461,10 +460,8 @@ db = 0
 fn toml解析_无skill新字段时使用默认值() {
     let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_without_skill_fields())
         .unwrap();
-    // 向后兼容：既有配置文件缺省时取安全默认（远程安装关、catalog 上限 50、workspace 不信任）
-    assert!(!cfg.agent.skill_remote_enabled);
+    // 向后兼容：既有配置文件缺省时取安全默认（catalog 上限 50）
     assert_eq!(cfg.agent.skill_max_catalog, 50);
-    assert!(!cfg.agent.skill_trust_workspace);
     assert!(cfg.collect_errors().is_empty());
 }
 
@@ -486,9 +483,7 @@ jwt-exp-hours = 24
 [agent]
 mcp-enable = true
 skill-enable = true
-skill-remote-enabled = true
 skill-max-catalog = 100
-skill-trust-workspace = true
 a2a-enable = true
 workspace = "./workspace"
 deno-path = "deno"
@@ -524,9 +519,7 @@ password = ""
 db = 0
 "#;
     let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
-    assert!(cfg.agent.skill_remote_enabled);
     assert_eq!(cfg.agent.skill_max_catalog, 100);
-    assert!(cfg.agent.skill_trust_workspace);
     assert!(cfg.collect_errors().is_empty());
 }
 

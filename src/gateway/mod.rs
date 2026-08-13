@@ -41,6 +41,12 @@ pub struct AppState {
     pub jwt_exp_hours: i64,
     /// Redis 连接 URL（SSE bridge 创建 pub/sub 专用连接用）
     pub redis_url: String,
+    /// 技能根目录（来自配置 agent.skills-dir，upload handler 写入文件用）
+    pub skills_dir: String,
+    /// MCP 密钥加密主密钥（来自配置 agent.mcp-secret-key，MCP add/inspect 用）
+    pub mcp_secret_key: Option<String>,
+    /// 工具超时秒数（来自配置 agent.tool-timeout-secs，MCP 连接测试用）
+    pub tool_timeout_secs: u64,
 }
 
 /// Gateway 服务启动入口。
@@ -60,6 +66,9 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             jwt_secret: cfg.gateway.jwt_secret.clone(),
             jwt_exp_hours: cfg.gateway.jwt_exp_hours,
             redis_url,
+            skills_dir: cfg.agent.skills_dir.clone(),
+            mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
+            tool_timeout_secs: cfg.agent.tool_timeout_secs,
         };
         let app = crate::gateway::router::build_router(state);
 

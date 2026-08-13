@@ -162,28 +162,19 @@ pub async fn set_skill_enabled(
     Ok(())
 }
 
-/// 汇总技能元数据：内置目录 + 租户目录 + workspace 目录 + DB 记录合并（加载全部可用技能）
+/// 汇总技能元数据：平铺目录扫描 + DB 记录合并（加载全部可用技能）
 ///
 /// 合并按来源分层（低 → 高）：内置(0) < 租户(1) < 远程(2)；
 /// 同层冲突 DB 记录胜出（启用状态以 DB 为准），低层 DB 记录（如平台登记的内置行）
 /// 不覆盖高层目录扫描（租户目录覆盖内置、workspace 覆盖租户的 shadow 语义保持）。
 /// `db` 为 None 时仅返回目录扫描结果（纯内存模式）。
-/// `trust_workspace`：是否信任并加载 `{workspace}/.agents/skills/`（安全默认关）。
 pub async fn load_all_skills(
     db: Option<&DatabaseConnection>,
     tenant_id: i64,
     skills_root: &std::path::Path,
-    trust_workspace: bool,
 ) -> anyhow::Result<Vec<SkillMeta>> {
-    // 1. 目录扫描（内置 + 租户 + workspace）
-    let builtin_root = skills_root.join("builtin");
-    let mut scanned = super::loader::scan_skills(&builtin_root).await;
-    scanned.extend(super::loader::scan_tenant_dir(skills_root, tenant_id).await);
-    if trust_workspace {
-        if let Some(workspace) = skills_root.parent() {
-            scanned.extend(super::loader::scan_workspace_dir(workspace, true).await);
-        }
-    }
+    // 1. 单次平铺扫描
+    let scanned = super::loader::scan_all_skills(skills_root).await;
 
     // 2. 内置种子登记到平台级（tenant=0）：DB 是元数据唯一真相源（plan 08 步骤 7 设计要点 1），
     //    CLI list / 多实例展示一致；upsert 幂等

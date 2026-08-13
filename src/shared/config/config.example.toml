@@ -13,12 +13,10 @@ jwt-exp-hours = 24
 [agent]
 mcp-enable = true
 skill-enable = true
-# 是否允许远程安装技能（安全默认关，需显式开启）
-skill-remote-enabled = false
+# 技能目录路径（相对于项目根目录），默认 "skills"
+skills-dir = "skills"
 # skill catalog 注入上限（0 = 不限制），默认 50
 skill-max-catalog = 50
-# 是否信任 workspace 内 .agents/skills/ 目录（安全默认关，开启后按 trust=low 审计加载）
-skill-trust-workspace = false
 a2a-enable = true
 
 # 运行时配置

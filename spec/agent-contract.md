@@ -101,6 +101,14 @@ StepEnd checkpoint()（唯一写入口，单事务：
 - 旧快照 `batch = 0` **MUST** 归一为 batch 1（旧数据视为 batch 1，后续新输入从 batch 2 起）；无快照保持 0（首次输入 = batch 1）。
 - `restore_from_snapshot()` **MUST** 将 batch / turns / total_turns / cost_usd 全部还原到 `Budget`。
 
+### 首轮 batch 自动标题（ADR-023）
+
+- 持久化模式下，`run()` 收到首个非空 `user_input`（`start_batch()` 后 `budget.batch == 1`）时 **MUST** 触发一次标题生成：由大模型根据用户输入生成简洁标题，经 `ConversationContext::update_title()` 更新 `conversation.title`。
+- 标题生成是**旁路动作**：**MUST NOT** 写 `messages` / `tool_executions`。
+- 触发条件（三者同时满足）：`has_input == true`、持久化模式（`store.is_some()`）、`budget.batch == 1`；从第二个 batch 起不再触发，ask_user 恢复（空输入）不触发。
+- 标题生成 / 写入失败 **MUST** 仅 `warn!` 日志并跳过，**MUST NOT** 阻断主循环。
+- 标题写入 DB 后 **MUST** 发一个 `Custom` 事件（`source = "title"`、`event_type = "title-updated"`、`payload = { "title": "..." }`），单条完整事件，**非三段式**（非 start/content/end 序列）。DB 写入失败时 **MUST NOT** 发事件。
+
 ---
 
 ## 2. 双模式运行
@@ -370,7 +378,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段 |
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
-| `Custom { event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source: "artifact" }` | ArtifactSink 旁路产出（ADR-013）；event 合并 type + payload 字段，source 固定 `"artifact"` |
+| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（ArtifactSink = `"artifact"`，标题更新 = `"title"`）；event 合并 type + payload 字段 |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
 | **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |

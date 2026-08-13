@@ -134,13 +134,16 @@ pub enum AgentStreamEvent {
         message_id: String,
     },
 
-    /// 自定义产物事件（ArtifactSink 产出，翻译为 AG-UI RAW）
+    /// 自定义事件（翻译为 AG-UI RAW）
     ///
-    /// source 固定为 "artifact"（本链路专用，不做自定义）。
+    /// 通用自定义通道：`source` 标识产出方（如 "artifact" / "title"），
+    /// `event_type` 为事件类型，`payload` 为载荷。
     Custom {
-        /// 自定义事件 type（如 "artifact-class-plan-start"）
+        /// 产出方标识（如 "artifact" / "title"）
+        source: String,
+        /// 自定义事件 type（如 "artifact-class-plan-start" / "title-updated"）
         event_type: String,
-        /// 事件载荷（start 带 artifact_id；content 带 artifact_id + delta；end 带完整 args）
+        /// 事件载荷
         payload: Value,
     },
 

@@ -244,8 +244,38 @@ HTTP Request
 
 ### 技能管理（`/skill`）
 
-- 技能管理当前 **无 HTTP 端点**——仅 CLI 命令 `mas skill`（list / install / remove / audit，见 [agent-contract.md](./agent-contract.md) §10）。
-- 共享 DTO（`shared/schema/skill.rs` 的 `SkillMeta` / `SkillSource` / `SkillTrustLevel`）为 CLI 与 agent 运行时内部使用，**MUST NOT** 作为 HTTP 请求/响应体对外暴露；未来开放网关端点时再登记本契约。
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/skill/list` | 需要 | 分页查询技能列表（合并 tenant_id=0 平台级） |
+| GET | `/skill/{id}` | 需要 | 查询单条技能详情 |
+| POST | `/skill/upload` | 需要 | 上传技能（multipart/form-data，白名单校验） |
+| DELETE | `/skill/{id}` | 需要 | 删除技能（软删 + 删文件目录） |
+| PUT | `/skill/{id}/enable` | 需要 | 启用技能 |
+| PUT | `/skill/{id}/disable` | 需要 | 停用技能 |
+
+> **list 合并 tenant_id=0**：`GET /skill/list` 查询条件为 `tenant_id IN (auth.tenant_id, 0)`，合并平台级内置技能与租户技能（与标准 List View 的单值过滤不同）。
+>
+> **upload 文件白名单**：`POST /skill/upload` 接收 `multipart/form-data`，仅允许 md / json / xls / xlsx / ppt / pptx / doc / docx / ts / html 扩展名；SKILL.md 必须存在，frontmatter 需含合法 `name` 字段。
+>
+> **upload / enable / disable 为非标准端点**：这三个端点不经过声明式 Endpoint 框架（multipart / PUT 无请求体），在 `router.rs` 中手动注册路由。
+
+### MCP server 管理（`/mcp`）
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/mcp/list` | 需要 | 分页查询 MCP server 列表（合并 tenant_id=0） |
+| GET | `/mcp/{id}` | 需要 | 查询单条 MCP server 详情 |
+| POST | `/mcp/create` | 需要 | 注册 MCP server（连接测试 + 加密落库） |
+| DELETE | `/mcp/{id}` | 需要 | 删除 MCP server（软删） |
+| PUT | `/mcp/{id}/enable` | 需要 | 启用 MCP server |
+| PUT | `/mcp/{id}/disable` | 需要 | 停用 MCP server |
+| GET | `/mcp/{id}/inspect` | 需要 | 重新握手并返回工具清单 |
+
+> **list 合并 tenant_id=0**：同 skill list，查询条件为 `tenant_id IN (auth.tenant_id, 0)`。
+>
+> **create 连接测试**：`POST /mcp/create` 先做一次性 MCP 握手（initialize + tools/list）验证可达性，失败返回 422；成功后加密 auth_secret 落库。密钥明文 **MUST NOT** 入库或入日志。
+>
+> **enable / disable / inspect 为非标准端点**：PUT 无请求体与 inspect 需独立 axum handler，在 `router.rs` 中手动注册路由。
 
 ### 智能体对话（`/chat`）
 

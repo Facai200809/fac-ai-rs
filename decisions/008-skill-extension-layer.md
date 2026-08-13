@@ -64,3 +64,4 @@
 | 2026-08-07 | 初次建档（依据 docs/design/skill-扩展层-方案设计.md） |
 | 2026-08-08 | 决策 3 辅路径落地：用户显式激活（输入 `/技能名` 前缀 → LoopEngine 入口拦截直接激活，不进 LLM 决策）实现并纳入 plan 08 步骤 10 |
 | 2026-08-08 | 决策 5 补充「allowed-tools 从严」执行期校验：声明清单则激活期间按清单校验，未声明按默认策略（全部只读工具 + run_script），多技能取交集，控制工具豁免；实现并纳入 plan 08 步骤 10（mas-review 复核补齐） |
+| 2026-08-13 | ADR-024 调整：决策 2 存储位置从 `{workspace}/skills/` 迁移至项目根目录 `skills/`（平铺不按来源分子目录）；remote 来源（Git URL 安装）现阶段移除，只保留 builtin + tenant；新增 Gateway API 上传文件格式白名单（md/json/xls(x)/ppt(x)/doc(x)/ts/html） |

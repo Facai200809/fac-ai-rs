@@ -29,6 +29,8 @@ pub mod context;
 pub mod external;
 /// 可复用会话（交互式验证 REPL / 多轮对话）：AgentSession
 pub mod repl;
+/// 对话标题自动生成（ADR-023）：首轮 batch 时根据用户输入生成标题
+pub mod title;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -272,13 +274,12 @@ pub(crate) async fn build_skills(
     if !cfg.agent.skill_enable {
         return Ok(None);
     }
-    let skills_root = PathBuf::from(&cfg.agent.workspace).join("skills");
+    let skills_root = PathBuf::from(&cfg.agent.skills_dir);
     match external::skill::build_manager(
         db,
         tenant_id,
         &skills_root,
         cfg.agent.skill_max_catalog,
-        cfg.agent.skill_trust_workspace,
     )
     .await
     {

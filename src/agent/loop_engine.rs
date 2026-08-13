@@ -176,6 +176,37 @@ impl LoopEngine {
         crate::agent::provider::emit_event(self.event_sink.as_ref(), event).await;
     }
 
+    /// 首轮 batch 开始时生成并持久化对话标题（ADR-023，旁路动作，失败不阻断）
+    ///
+    /// 标题生成与写入均为 best-effort：任一失败仅 `warn!` 日志，不影响主循环。
+    /// 不写 `messages` / `tool_executions`；标题更新后发一个 Custom 事件（AG-UI RAW，
+    /// source = "title"），供前端实时感知标题变更。
+    async fn generate_and_persist_title(&self, user_input: &str) {
+        let title = match crate::agent::title::generate_title(self.provider.as_ref(), user_input).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "标题生成失败，跳过");
+                return;
+            }
+        };
+
+        if let Some(ref store) = self.store {
+            if let Err(e) = store.update_title(&title).await {
+                tracing::warn!(error = %format!("{e:#}"), "标题写入失败，跳过");
+                return;
+            }
+            tracing::info!(title = %title, "首轮 batch 自动标题已更新");
+        }
+
+        // 发 Custom 事件（单条，非三段式），source = "title"
+        self.emit_event(AgentStreamEvent::Custom {
+            source: "title".into(),
+            event_type: "title-updated".into(),
+            payload: serde_json::json!({ "title": title }),
+        })
+        .await;
+    }
+
     /// 工具注册表清单：(名称, 是否只读, 是否终止) 按名称排序
     ///
     /// 诊断 / 展示用（如 REPL 的 `tools` 命令），不参与执行调度。
@@ -314,6 +345,12 @@ impl LoopEngine {
         let has_input = !effective_input.is_empty();
         if has_input {
             session.start_batch();
+
+            // ── 首轮 batch 自动标题（ADR-023）──
+            // 仅持久化模式 + 首个 batch（首次用户输入）触发一次；失败 warn 不阻断。
+            if self.store.is_some() && session.budget.batch == 1 {
+                self.generate_and_persist_title(effective_input).await;
+            }
         }
 
         // ── 挂起恢复（演进重构步骤 5）──

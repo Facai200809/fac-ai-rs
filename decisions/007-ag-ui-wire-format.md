@@ -63,7 +63,8 @@
 
 **Phase 2 范围**（总纲：`docs/design/ag-ui-phase2-总纲设计.md`，2026-08-09 修订）：
 - **纳入 Phase 2（4 项）**：Interrupt/Resume（人机协同审批）、TOOL_CALL_RESULT（工具结果推送）、STATE_SNAPSHOT/DELTA（状态同步）、MESSAGES_SNAPSHOT（消息快照）
-- **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五
+- **明确不做（11 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、META_EVENT、protobuf 出口——不做理由见总纲 §五
+- **CUSTOM 事件修订（2026-08-13）**：此前的「CUSTOM 不做」指 AG-UI 官方 `CUSTOM` 事件类型（`name` + `value`），项目选择用 `RAW` 事件承载自定义扩展。内部的 `AgentStreamEvent::Custom` 变体翻译为 `RAW`（`source` + `event`），一直是活跃通道（ArtifactSink 使用）。ADR-023 将 Custom 变体从 artifact 专用通用化为多 source 通道（`source` 字段可变），标题更新等非 artifact 场景也可复用。
 
 ---
 
@@ -73,3 +74,4 @@
 |------|---------|
 | 2026-08-07 | 初次建档：流式输出载荷切换 AG-UI 事件 JSON（核验官方 spec 后取代旧 parts 方案方向） |
 | 2026-08-09 | Phase 2 范围明确：4 项纳入（Interrupt/Resume、TOOL_CALL_RESULT、STATE_SNAPSHOT/DELTA、MESSAGES_SNAPSHOT），12 个事件变体明确不做，总纲见 `docs/design/ag-ui-phase2-总纲设计.md` |
+| 2026-08-13 | CUSTOM 修订：Custom 变体从 artifact 专用通用化为多 source 通道（`source` 字段可变），不再列入「不做」清单 |

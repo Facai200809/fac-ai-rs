@@ -38,6 +38,8 @@
 | 020 | [Web Fetch Markdown 化并删除 Web Search](./020-web-fetch-markdown-drop-web-search.md) | Accepted | 2026-08-13 | 删除 web_search，web_fetch 改 Markdown 压缩限 200k |
 | 021 | [重新引入 Web Search（SearXNG 后端）](./021-web-search-searxng-backend.md) | Accepted | 2026-08-13 | 重新引入 web_search，后端接自建 SearXNG 元搜索 |
 | 022 | [文件读写工具重命名并限制写入类型](./022-file-tools-rename-write-whitelist.md) | Accepted | 2026-08-13 | read_data/write_data 更名 read_file/write_file，写入限白名单 |
+| 023 | [首轮 batch 开始时自动生成对话标题](./023-auto-title-generation.md) | Accepted | 2026-08-13 | 首个 batch 开始时由大模型生成标题并更新 DB，仅触发一次，不写消息/工具表、不发 SSE |
+| 024 | [Skill 与 MCP 的 Gateway API 管理](./024-skill-mcp-gateway-api-management.md) | Accepted | 2026-08-13 | Gateway 增加 Skill/MCP 管理 API；Skill 存储迁移至根目录；上传白名单；移除 Git URL |
 
 ## 历史决策前身（docs/design/，不迁移）
 

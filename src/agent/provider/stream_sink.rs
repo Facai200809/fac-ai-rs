@@ -218,7 +218,7 @@ impl RunState {
             AgentStreamEvent::ToolEnd { message_id } => vec![wrap(AguiEvent::ToolCallEnd {
                 tool_call_id: message_id.clone(),
             })],
-            AgentStreamEvent::Custom { event_type, payload } => {
+            AgentStreamEvent::Custom { source, event_type, payload } => {
                 // 构造 RAW 事件的 event 对象：合并 type + payload 字段
                 let mut event = serde_json::json!({ "type": event_type });
                 if let Some(obj) = payload.as_object() {
@@ -228,7 +228,7 @@ impl RunState {
                 }
                 vec![wrap(AguiEvent::Raw {
                     event,
-                    source: Some("artifact".into()),
+                    source: Some(source.clone()),
                 })]
             }
 

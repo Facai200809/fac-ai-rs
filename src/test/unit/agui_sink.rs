@@ -470,6 +470,7 @@ fn custom事件_翻译为raw且source为artifact() {
     let customs = run.on_event(
         &meta(1),
         &AgentStreamEvent::Custom {
+            source: "artifact".into(),
             event_type: "artifact-class-plan-start".into(),
             payload: serde_json::json!({ "artifactId": "artifact_abc123" }),
         },
@@ -494,6 +495,7 @@ fn custom事件_content合并payload字段到raw_event() {
     let customs = run.on_event(
         &meta(2),
         &AgentStreamEvent::Custom {
+            source: "artifact".into(),
             event_type: "artifact-class-plan-content".into(),
             payload: serde_json::json!({
                 "artifactId": "artifact_abc123",

@@ -63,3 +63,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-07 | 初次建档（依据 docs/design/mcp-扩展层-方案设计.md） |
+| 2026-08-13 | ADR-024 关联：新增 Gateway HTTP API 管理通道（与 CLI 并行，共享 mcp_store 层），MCP server CRUD 可通过前端管理 |

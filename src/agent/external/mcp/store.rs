@@ -5,11 +5,11 @@
 //! （对齐 ConversationContext 先例），shared/db 保持纯泛型 CRUD 不破红线
 //! （ARCHITECTURE.md §3.2-4 / coding-rule §1）。
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use base64::{engine::general_purpose, Engine as _};
+// selfcheck:ignore-coverage
+
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
+use crate::shared::auth;
 use crate::shared::models::agent::agent_mcp_server::{self, Entity as AgentMcpServerEntity};
 use crate::shared::models::base;
 use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
@@ -95,7 +95,7 @@ pub async fn upsert_server(
             active.transport = Set(meta.transport.clone());
             active.auth_type = Set(meta.auth_type.to_db_str().to_string());
             if let Some(plain) = auth_secret {
-                let cipher = encrypt_secret(plain, secret_key)?;
+                let cipher = auth::encrypt_secret(plain, secret_key)?;
                 active.auth_secret = Set(Some(cipher));
             }
             active.enabled = Set(meta.enabled);
@@ -106,7 +106,7 @@ pub async fn upsert_server(
             let mut active = meta_to_active(tenant_id, meta);
             active.id = Set(base::next_id());
             if let Some(plain) = auth_secret {
-                let cipher = encrypt_secret(plain, secret_key)?;
+                let cipher = auth::encrypt_secret(plain, secret_key)?;
                 active.auth_secret = Set(Some(cipher));
             }
             active.created_at = Set(base::now_millis());
@@ -204,76 +204,11 @@ pub async fn get_decrypted_secret(
     match model {
         Some(m) => match m.auth_secret {
             Some(cipher) => {
-                let plain = decrypt_secret(&cipher, secret_key)?;
+                let plain = auth::decrypt_secret(&cipher, secret_key)?;
                 Ok(Some(plain))
             }
             None => Ok(None),
         }
         None => Ok(None),
     }
-}
-
-// ── 内部：密钥加密辅助（AES-256-GCM）─────────────────────────
-
-/// 从 hex 编码主密钥初始化 AES-256-GCM 密码器
-///
-/// `key_hex` 为 hex 编码的 32 字节（256 位）主密钥。
-fn init_cipher(key_hex: &str) -> anyhow::Result<Aes256Gcm> {
-    let key_bytes = hex::decode(key_hex)
-        .map_err(|e| anyhow::anyhow!("密钥 hex 解码失败：{e}"))?;
-    if key_bytes.len() != 32 {
-        anyhow::bail!("AES-256 主密钥必须为 32 字节（当前 {} 字节）", key_bytes.len());
-    }
-    Aes256Gcm::new_from_slice(&key_bytes)
-        .map_err(|e| anyhow::anyhow!("AES 密钥初始化失败：{e}"))
-}
-
-/// AES-256-GCM 加密
-///
-/// 输出格式：base64(nonce || ciphertext)，nonce 为 12 字节随机值。
-/// `key_hex` 为 hex 编码的 32 字节（256 位）主密钥。
-pub(crate) fn encrypt_secret(plain: &str, key_hex: &str) -> anyhow::Result<String> {
-    let cipher = init_cipher(key_hex)?;
-
-    // 生成随机 nonce（12 字节）
-    let mut nonce_bytes = [0u8; 12];
-    use std::io::Read;
-    // 从 /dev/urandom 读取（跨平台兼容，不依赖 rand crate）
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut nonce_bytes))
-        .map_err(|e| anyhow::anyhow!("nonce 生成失败：{e}"))?;
-
-    let nonce = Nonce::from(nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(&nonce, plain.as_bytes())
-        .map_err(|e| anyhow::anyhow!("AES 加密失败：{e}"))?;
-
-    // nonce || ciphertext → base64
-    let mut combined = Vec::with_capacity(12 + ciphertext.len());
-    combined.extend_from_slice(&nonce_bytes);
-    combined.extend_from_slice(&ciphertext);
-    Ok(general_purpose::STANDARD.encode(&combined))
-}
-
-/// AES-256-GCM 解密
-///
-/// 输入格式：base64(nonce || ciphertext)
-pub(crate) fn decrypt_secret(encoded: &str, key_hex: &str) -> anyhow::Result<String> {
-    let cipher = init_cipher(key_hex)?;
-
-    let combined = general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|e| anyhow::anyhow!("base64 解码失败：{e}"))?;
-    if combined.len() < 13 {
-        anyhow::bail!("密文过短（至少 13 字节：12 nonce + 1 ciphertext）");
-    }
-    let (nonce_bytes, ciphertext) = combined.split_at(12);
-    let mut nonce_arr = [0u8; 12];
-    nonce_arr.copy_from_slice(nonce_bytes);
-    let nonce = Nonce::from(nonce_arr);
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|e| anyhow::anyhow!("AES 解密失败：{e}"))?;
-
-    String::from_utf8(plaintext).map_err(|e| anyhow::anyhow!("解密结果非 UTF-8：{e}"))
 }

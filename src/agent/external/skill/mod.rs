@@ -14,7 +14,6 @@ pub mod audit;
 pub mod builtin;
 pub mod loader;
 pub mod parser;
-pub mod remote;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -291,19 +290,16 @@ pub fn user_activation(manager: &SkillManager, input: &str) -> Option<(String, S
 
 /// 便捷构造：确保内置种子落盘 → 汇总技能元数据（目录 + DB）→ 构建 SkillManager
 ///
-/// - `skills_root`：{workspace_root}/skills（内置目录 = skills_root/builtin）
+/// - `skills_root`：技能根目录（平铺，不分子目录）
 /// - `db` 为 None 时仅目录扫描（纯内存模式）；Some 时合并租户技能（含平台级 tenant 0）
-/// - `trust_workspace`：是否信任并加载 `{workspace}/.agents/skills/`（安全默认关）
 pub async fn build_manager(
     db: Option<&sea_orm::DatabaseConnection>,
     tenant_id: i64,
     skills_root: &Path,
     max_catalog: usize,
-    trust_workspace: bool,
 ) -> anyhow::Result<Arc<SkillManager>> {
-    let builtin_root = skills_root.join("builtin");
-    builtin::ensure_builtin_skills(&builtin_root).await?;
-    let metas = store::load_all_skills(db, tenant_id, skills_root, trust_workspace).await?;
+    builtin::ensure_builtin_skills(skills_root).await?;
+    let metas = store::load_all_skills(db, tenant_id, skills_root).await?;
     Ok(Arc::new(SkillManager::new(metas, max_catalog)))
 }
 

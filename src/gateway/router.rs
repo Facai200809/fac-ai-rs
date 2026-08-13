@@ -13,7 +13,9 @@ use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
 use utoipa::OpenApi as OpenApiDerive;
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::gateway::handler::business::{auth, chat, conversation, group, log, memory, message, tenant, user};
+use crate::gateway::handler::business::{
+    auth, chat, conversation, group, log, mcp, memory, message, skill, tenant, user,
+};
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
@@ -43,6 +45,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat", axum::routing::post(chat::chat_run))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
+    // skill 独立路由（multipart / PUT 无请求体，不经过 Endpoint 框架）
+    router = router
+        .route("/skill/upload", axum::routing::post(skill::upload_skill))
+        .route("/skill/{id}/enable", axum::routing::put(skill::enable_skill))
+        .route("/skill/{id}/disable", axum::routing::put(skill::disable_skill));
+
+    // mcp 独立路由（PUT 无请求体 / inspect 需 Extension）
+    router = router
+        .route("/mcp/{id}/enable", axum::routing::put(mcp::enable_server))
+        .route("/mcp/{id}/disable", axum::routing::put(mcp::disable_server))
+        .route("/mcp/{id}/inspect", axum::routing::get(mcp::inspect_server));
+
     // Swagger UI 文档界面（/swagger-ui）+ OpenAPI JSON（/api-docs/openapi.json）
     let swagger = SwaggerUi::new("/swagger-ui")
         .url("/api-docs/openapi.json", openapi);
@@ -70,6 +84,8 @@ pub fn namespaces() -> Vec<Namespace<AppState>> {
         log::access(),
         log::agent(),
         memory::group(),
+        skill::group(),
+        mcp::group(),
     ]
 }
 

@@ -6,6 +6,7 @@
 //! selfcheck:ignore-contract
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 认证方式（决定 add 时如何注入 Authorization header）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,4 +103,47 @@ pub struct McpServerMeta {
     pub last_error: Option<String>,
     /// 最近一次成功 tools/list 时间戳（毫秒，None = 未同步）
     pub last_synced_at: Option<i64>,
+}
+
+/// MCP server API 响应 DTO（不含 auth_secret 密文）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpApiDTO {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub endpoint: String,
+    pub transport: String,
+    pub auth_type: String,
+    pub enabled: bool,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub last_synced_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// MCP server 注册请求
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateMcpRequest {
+    pub name: String,
+    pub endpoint: String,
+    pub description: Option<String>,
+    pub auth_type: Option<String>,
+    pub auth_secret: Option<String>,
+}
+
+/// MCP 工具清单项（inspect 返回）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpToolInfo {
+    pub name: String,
+    pub description: String,
+}
+
+/// MCP inspect 响应
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpToolListResponse {
+    pub server_name: String,
+    pub status: String,
+    pub tools: Vec<McpToolInfo>,
+    pub error: Option<String>,
 }

@@ -53,6 +53,7 @@ fn extract_custom(ev: &AgentStreamEvent) -> (&str, &serde_json::Value) {
         AgentStreamEvent::Custom {
             event_type,
             payload,
+            ..
         } => (event_type, payload),
         _ => panic!("期望 Custom 事件，实际 {ev:?}"),
     }

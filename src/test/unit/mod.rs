@@ -68,3 +68,4 @@ pub mod chat_handler;
 pub mod sse_bridge;
 pub mod worker_job;
 pub mod snowflake_serde;
+pub mod title;

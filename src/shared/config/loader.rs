@@ -46,18 +46,16 @@ pub struct AgentConfig {
     pub mcp_enable: bool,
     #[serde(rename = "skill-enable")]
     pub skill_enable: bool,
-    /// 是否允许远程安装技能（安全默认关，serde default 兼容既有配置文件）
-    #[serde(rename = "skill-remote-enabled", default)]
-    pub skill_remote_enabled: bool,
     /// catalog 注入上限（防技能目录膨胀），默认 50
     #[serde(rename = "skill-max-catalog", default = "default_skill_max_catalog")]
     pub skill_max_catalog: usize,
-    /// 是否信任 workspace 内 .agents/skills/ 目录（安全默认关，plan 08 步骤 9）
-    #[serde(rename = "skill-trust-workspace", default)]
-    pub skill_trust_workspace: bool,
     #[serde(rename = "a2a-enable")]
     pub a2a_enable: bool,
     pub llm: LlmConfig,
+
+    /// 技能目录路径（相对于项目根目录），默认 "skills"
+    #[serde(rename = "skills-dir", default = "default_skills_dir")]
+    pub skills_dir: String,
 
     /// 沙箱 workspace 根目录
     pub workspace: String,
@@ -115,6 +113,11 @@ fn default_skill_max_catalog() -> usize {
 /// MCP server 装配上限的默认值（10）
 fn default_mcp_max_servers() -> usize {
     10
+}
+
+/// skills-dir 默认值
+fn default_skills_dir() -> String {
+    "skills".to_string()
 }
 
 /// 上下文压缩 token 阈值的默认值（400000）

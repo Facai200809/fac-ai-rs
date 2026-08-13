@@ -5,6 +5,7 @@
 //! 本模块只定义数据结构（纯数据、无 IO），解析与校验在 agent 层完成。
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// skill 来源（决定供给路径与默认信任级）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,4 +55,27 @@ pub struct SkillMeta {
     pub version: String,
     /// 作者（frontmatter metadata.author，缺省 "unknown"）
     pub author: String,
+}
+
+/// Skill API 响应 DTO（不含 base_dir / location 等内部路径）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkillApiDTO {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub trust: String,
+    pub enabled: bool,
+    pub version: String,
+    pub author: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Skill 上传响应
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UploadSkillResponse {
+    pub name: String,
+    pub description: String,
+    pub file_count: usize,
 }

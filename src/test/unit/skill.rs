@@ -14,7 +14,6 @@ use crate::agent::external::skill::audit::{audit_skill, check_installable, confi
 use crate::agent::external::skill::builtin;
 use crate::agent::external::skill::loader;
 use crate::agent::external::skill::parser;
-use crate::agent::external::skill::remote::locate_skill_dirs;
 use crate::agent::external::skill::{audit_marked_args, build_manager, SkillManager};
 use crate::agent::loop_engine::{LoopEngine, LoopOutcome};
 use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
@@ -284,42 +283,11 @@ async fn loader_扫描发现技能目录并跳过噪音() {
     std::fs::create_dir_all(root.join("bad-skill")).unwrap();
     std::fs::write(root.join("bad-skill").join("SKILL.md"), "no frontmatter here").unwrap();
 
-    let skills = loader::scan_skills(&root).await;
+    let skills = loader::scan_all_skills(&root).await;
     assert_eq!(skills.len(), 1, "只应发现 data-analysis");
     assert_eq!(skills[0].meta.name, "data-analysis");
     assert_eq!(skills[0].meta.source, SkillSource::Builtin);
     assert_eq!(skills[0].meta.trust, SkillTrustLevel::High);
-}
-
-#[tokio::test]
-async fn loader_租户目录扫描_注入租户来源与信任级() {
-    let root = temp_dir("tenant");
-    std::fs::create_dir_all(root.join("tenant-7").join("t-skill")).unwrap();
-    std::fs::write(
-        root.join("tenant-7").join("t-skill").join("SKILL.md"),
-        VALID_SKILL_MD,
-    )
-    .unwrap();
-    let skills = loader::scan_tenant_dir(&root, 7).await;
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].meta.source, SkillSource::Tenant);
-    assert_eq!(skills[0].meta.trust, SkillTrustLevel::Medium);
-}
-
-#[tokio::test]
-async fn loader_workspace目录_默认不扫描_开启后低信任加载() {
-    let ws = temp_dir("ws");
-    std::fs::create_dir_all(ws.join(".agents").join("skills").join("proj-skill")).unwrap();
-    std::fs::write(
-        ws.join(".agents").join("skills").join("proj-skill").join("SKILL.md"),
-        VALID_SKILL_MD,
-    )
-    .unwrap();
-    assert!(loader::scan_workspace_dir(&ws, false).await.is_empty(), "默认不加载");
-    let skills = loader::scan_workspace_dir(&ws, true).await;
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].meta.source, SkillSource::Remote);
-    assert_eq!(skills[0].meta.trust, SkillTrustLevel::Low);
 }
 
 #[tokio::test]
@@ -332,7 +300,7 @@ async fn loader_同名技能_保留后扫描到的() {
         );
         std::fs::write(root.join(dir).join("SKILL.md"), md).unwrap();
     }
-    let skills = loader::scan_skills(&root).await;
+    let skills = loader::scan_all_skills(&root).await;
     assert_eq!(skills.len(), 1, "同名去重后只剩一个");
     assert!(skills[0].meta.description.contains("b-skill"), "应保留后扫描到的");
 }
@@ -395,7 +363,7 @@ async fn manager_激活返回正文与资源清单_二次激活去重() {
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
     std::fs::write(root.join("data-analysis").join("scripts").join("aggregate.ts"), "// x").unwrap();
 
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let act = manager.activate("data-analysis").unwrap();
@@ -417,7 +385,7 @@ async fn manager_激活后段落含正文与技能目录() {
     let root = temp_dir("section");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     manager.activate("data-analysis").unwrap();
 
@@ -438,7 +406,7 @@ async fn manager_未激活时激活段为空() {
 async fn build_manager_内置种子落盘并构建catalog() {
     let root = temp_dir("build");
     let skills_root = root.join("skills");
-    let manager = build_manager(None, 0, &skills_root, 0, false).await.unwrap();
+    let manager = build_manager(None, 0, &skills_root, 0).await.unwrap();
     assert_eq!(
         manager.names(),
         builtin::BUILTIN_SKILLS.iter().map(|s| s.name.to_string()).collect::<Vec<_>>(),
@@ -481,7 +449,7 @@ async fn activator_激活返回结构化包装内容() {
     let root = temp_dir("act-tool");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     let tool = ActivateSkillTool::new(manager.clone());
 
@@ -497,7 +465,7 @@ async fn activator_二次激活返回已加载提示() {
     let root = temp_dir("act-dup");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     let tool = ActivateSkillTool::new(manager.clone());
 
@@ -562,7 +530,7 @@ async fn activated_manager(tag: &str, frontmatter_extra: &str) -> Arc<SkillManag
         "---\nname: data-analysis\ndescription: 数据分析。\n{frontmatter_extra}---\n# 数据分析\n## 步骤\n"
     );
     std::fs::write(root.join("data-analysis").join("SKILL.md"), md).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     manager.activate("data-analysis").unwrap();
     manager
@@ -614,7 +582,7 @@ async fn allowed_tools_多技能交集_任一禁止即拦截() {
         )
         .unwrap();
     }
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     manager.activate("a-skill").unwrap();
     manager.activate("b-skill").unwrap();
@@ -736,7 +704,7 @@ async fn integration_catalog注入system_prompt且激活后正文入上下文() 
     let root = temp_dir("e2e");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let histories: Arc<Mutex<Vec<ConversationHistory>>> = Arc::new(Mutex::new(Vec::new()));
@@ -779,7 +747,7 @@ async fn integration_activate_skill注册后可被调度() {
     let root = temp_dir("e2e-reg");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let mut registry = ToolRegistry::new();
@@ -802,7 +770,7 @@ async fn integration_工具注册表含activate_skill时schema包含技能名() 
     let root = temp_dir("e2e-schema");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let mut registry = ToolRegistry::new();
@@ -881,7 +849,7 @@ async fn integration_用户显式激活_首轮system_prompt即含技能正文() 
     let root = temp_dir("e2e-ua");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let histories: Arc<Mutex<Vec<ConversationHistory>>> = Arc::new(Mutex::new(Vec::new()));
@@ -917,7 +885,7 @@ async fn integration_白名单拦截_错误反馈给模型() {
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
     // 未声明 allowed-tools → 默认策略：write_file（有状态）应被拦截
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let scanned = loader::scan_skills(&root).await;
+    let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
 
     let histories: Arc<Mutex<Vec<ConversationHistory>>> = Arc::new(Mutex::new(Vec::new()));
@@ -976,20 +944,19 @@ async fn integration_白名单拦截_错误反馈给模型() {
 // ════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn store_load_all_skills_无DB时合并内置与租户目录() {
+async fn store_load_all_skills_无DB时合并平铺目录扫描() {
     let root = temp_dir("load-all");
-    // 内置目录
-    std::fs::create_dir_all(root.join("skills").join("builtin").join("data-analysis")).unwrap();
+    // 技能直接放在 skills_root 下（平铺结构）
+    std::fs::create_dir_all(root.join("skills").join("data-analysis")).unwrap();
     std::fs::write(
-        root.join("skills").join("builtin").join("data-analysis").join("SKILL.md"),
+        root.join("skills").join("data-analysis").join("SKILL.md"),
         VALID_SKILL_MD,
     )
     .unwrap();
-    // 租户目录
-    std::fs::create_dir_all(root.join("skills").join("tenant-7").join("t-skill")).unwrap();
-    let md = "---\nname: t-skill\ndescription: 租户技能。\n---\n正文";
+    std::fs::create_dir_all(root.join("skills").join("extra-skill")).unwrap();
+    let md = "---\nname: extra-skill\ndescription: 额外技能。\n---\n正文";
     std::fs::write(
-        root.join("skills").join("tenant-7").join("t-skill").join("SKILL.md"),
+        root.join("skills").join("extra-skill").join("SKILL.md"),
         md,
     )
     .unwrap();
@@ -998,61 +965,15 @@ async fn store_load_all_skills_无DB时合并内置与租户目录() {
         None,
         7,
         &root.join("skills"),
-        false,
     )
     .await
     .unwrap();
     let names: Vec<&str> = metas.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, vec!["data-analysis", "t-skill"], "内置与租户目录应合并且按名排序");
-    let tenant = metas.iter().find(|m| m.name == "t-skill").unwrap();
-    assert_eq!(tenant.source, crate::shared::schema::skill::SkillSource::Tenant);
-    assert_eq!(tenant.trust, crate::shared::schema::skill::SkillTrustLevel::Medium);
-}
-
-#[tokio::test]
-async fn store_load_all_skills_workspace信任开关合并() {
-    let root = temp_dir("ws-trust");
-    // 内置目录 + workspace 内 .agents/skills/（模拟随项目代码带入的技能）
-    std::fs::create_dir_all(root.join("skills").join("builtin").join("data-analysis")).unwrap();
-    std::fs::write(
-        root.join("skills").join("builtin").join("data-analysis").join("SKILL.md"),
-        VALID_SKILL_MD,
-    )
-    .unwrap();
-    std::fs::create_dir_all(root.join(".agents").join("skills").join("proj-tool")).unwrap();
-    let md = "---\nname: proj-tool\ndescription: 项目内技能。\n---\n正文";
-    std::fs::write(
-        root.join(".agents").join("skills").join("proj-tool").join("SKILL.md"),
-        md,
-    )
-    .unwrap();
-
-    // 默认不信任：workspace 技能不加载
-    let off = crate::agent::external::skill::store::load_all_skills(
-        None,
-        0,
-        &root.join("skills"),
-        false,
-    )
-    .await
-    .unwrap();
-    let names_off: Vec<&str> = off.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names_off, vec!["data-analysis"], "默认不加载 workspace 技能");
-
-    // 显式信任：加载且 trust=low / source=remote
-    let on = crate::agent::external::skill::store::load_all_skills(
-        None,
-        0,
-        &root.join("skills"),
-        true,
-    )
-    .await
-    .unwrap();
-    let names_on: Vec<&str> = on.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names_on, vec!["data-analysis", "proj-tool"]);
-    let ws = on.iter().find(|m| m.name == "proj-tool").unwrap();
-    assert_eq!(ws.source, crate::shared::schema::skill::SkillSource::Remote);
-    assert_eq!(ws.trust, crate::shared::schema::skill::SkillTrustLevel::Low);
+    assert_eq!(names, vec!["data-analysis", "extra-skill"], "平铺目录扫描应发现全部技能且按名排序");
+    // 无 DB 时 source/trust 均为默认值（Builtin / High）
+    let skill = metas.iter().find(|m| m.name == "data-analysis").unwrap();
+    assert_eq!(skill.source, crate::shared::schema::skill::SkillSource::Builtin);
+    assert_eq!(skill.trust, crate::shared::schema::skill::SkillTrustLevel::High);
 }
 
 #[test]
@@ -1084,7 +1005,7 @@ fn store_merge_优先级_租户目录覆盖内置_低层DB不降级() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// 技能审计与远程安装（audit / remote，plan 08 步骤 8/9）
+// 技能审计（audit，plan 08 步骤 8）
 // ════════════════════════════════════════════════════════════════
 
 /// 构造含违规脚本的技能目录（Deno.Command 进程创建属禁止 API）
@@ -1137,39 +1058,6 @@ fn confirm_install_用户拒绝返回false() {
     let report = crate::agent::external::skill::audit::AuditReport::default();
     let meta = valid_meta();
     assert!(!confirm_install(&meta, &report, false, false).unwrap(), "用户拒绝应返回 false");
-}
-
-#[test]
-fn remote_locate_单技能仓库_根含技能文件() {
-    let root = temp_dir("locate-single");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("SKILL.md"), VALID_SKILL_MD).unwrap();
-    let dirs = locate_skill_dirs(&root, None).unwrap();
-    assert_eq!(dirs.len(), 1, "根含 SKILL.md 视为单技能仓库");
-    assert_eq!(dirs[0], root);
-}
-
-#[test]
-fn remote_locate_集合仓库_skills子目录与skill_name过滤() {
-    let root = temp_dir("locate-coll");
-    for name in ["alpha", "beta"] {
-        std::fs::create_dir_all(root.join("skills").join(name)).unwrap();
-        std::fs::write(
-            root.join("skills").join(name).join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: 技能 {name}。\n---\n正文"),
-        )
-        .unwrap();
-    }
-    // 全部候选
-    let dirs = locate_skill_dirs(&root, None).unwrap();
-    assert_eq!(dirs.len(), 2, "集合仓库应发现全部技能");
-    // skill_name 过滤
-    let dirs = locate_skill_dirs(&root, Some("beta")).unwrap();
-    assert_eq!(dirs.len(), 1);
-    assert_eq!(dirs[0].file_name().unwrap().to_string_lossy(), "beta");
-    // 指定不存在的技能 → 空
-    let dirs = locate_skill_dirs(&root, Some("nope")).unwrap();
-    assert!(dirs.is_empty());
 }
 
 #[test]

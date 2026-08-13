@@ -47,9 +47,8 @@ fn test_config() -> AppConfig {
         agent: AgentConfig {
             mcp_enable: false,
             skill_enable: false,
-            skill_remote_enabled: false,
             skill_max_catalog: 50,
-            skill_trust_workspace: false,
+            skills_dir: "skills".into(),
             mcp_max_servers: 10,
             mcp_secret_key: None,
             a2a_enable: false,
