@@ -4,8 +4,7 @@
 //! - [`script`]（步骤 7）：`run_script` 脚本执行工具（Deno 沙箱）
 //! - [`data`]（步骤 8）：`read_data` / `write_data` 数据读写
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
-//! - [`structure`]：`web_structure` 结构提取（供 LLM 据结构写爬虫）
-//! - [`search`]（步骤 8）：`web_search` / `web_fetch` 检索
+//! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取（Markdown 化）
 //! - [`memory`]（步骤 8）：`memory_read` / `memory_write` 持久记忆
 //! - [`control`]（步骤 8）：`finish` / `ask_user` 循环控制
 
@@ -26,11 +25,8 @@ pub mod data;
 /// HTTP 请求工具（http_request）
 pub mod http;
 
-/// 结构提取工具（web_structure）
-pub mod structure;
-
-/// 检索工具（web_search / web_fetch）
-pub mod search;
+/// Web 工具（web_structure / web_fetch）
+pub mod web;
 
 /// 记忆工具（memory_read / memory_write）
 pub mod memory;
@@ -46,10 +42,6 @@ pub mod control;
 /// - `Some`（持久化模式）→ memory_read / memory_write 读写 mem_hot 表
 /// - `None`（纯内存模式）→ 降级为空读/跳过（不连 DB）
 ///
-/// `search_api_key` 为搜索服务 API key：
-/// - `Some` → 注册 web_search 工具
-/// - `None` → 不注册 web_search（避免模型调用未配置工具报错）
-///
 /// # 注册清单
 /// | 工具 | 模块 | read_only | terminal | 条件 |
 /// |------|------|:-:|:-:|------|
@@ -58,9 +50,8 @@ pub mod control;
 /// | `write_data` | data | ✗ | | |
 /// | `ls_dir` | data | ✓ | | |
 /// | `http_request` | http | ✗ | | |
-/// | `web_structure` | structure | ✓ | | |
-/// | `web_search` | search | ✓ | | 需配置 search-api-key |
-/// | `web_fetch` | search | ✓ | | |
+/// | `web_structure` | web | ✓ | | |
+/// | `web_fetch` | web | ✓ | | |
 /// | `memory_read` | memory | ✓ | | |
 /// | `memory_write` | memory | ✗ | | |
 /// | `finish` | control | ✗ | ✓ | |
@@ -69,7 +60,6 @@ pub fn register_builtin_tools(
     registry: &mut ToolRegistry,
     deno_path: &Path,
     db: Option<DatabaseConnection>,
-    search_api_key: Option<&str>,
 ) {
     // 脚本运行时（步骤 7）
     registry.register(Arc::new(script::ScriptTool::new(
@@ -84,16 +74,9 @@ pub fn register_builtin_tools(
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
 
-    // 结构提取（web_structure，只读，无条件注册）
-    registry.register(Arc::new(structure::WebStructureTool::new()));
-
-    // 检索：web_search 仅在配置了搜索 API key 时加载
-    if let Some(key) = search_api_key {
-        registry.register(Arc::new(search::WebSearchTool::with_api_key(
-            key.to_string(),
-        )));
-    }
-    registry.register(Arc::new(search::WebFetchTool::new()));
+    // Web 工具（web_structure + web_fetch，只读，无条件注册）
+    registry.register(Arc::new(web::WebStructureTool::new()));
+    registry.register(Arc::new(web::WebFetchTool::new()));
 
     // 记忆（有 DB 连接时读写 mem_hot 表；纯内存模式降级为空读/跳过）
     match db {

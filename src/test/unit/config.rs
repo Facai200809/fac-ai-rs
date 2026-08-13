@@ -46,7 +46,6 @@ fn valid_config() -> AppConfig {
             compaction_threshold: 400_000,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
-            search_api_key: None,
             llm: LlmConfig {
                 base_url: "http://localhost:11434".into(),
                 provider: "openai".into(),

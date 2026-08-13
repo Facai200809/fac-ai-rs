@@ -35,6 +35,7 @@
 | 017 | [项目更名为 FacAI](./017-project-rename-facai.md) | Accepted | 2026-08-10 | MAS/fac-ai-rs 全面更名 FacAI，包名 fac_ai、CLI fac、skill 前缀 facai- |
 | 018 | [停止发送 MESSAGES_SNAPSHOT](./018-stop-messages-snapshot.md) | Accepted | 2026-08-12 | 快照实现粗糙数据不符，移除发送逻辑，协议位保留 |
 | 019 | [Web Structure 结构提取工具](./019-web-structure-tool.md) | Accepted | 2026-08-13 | 新增 web_structure 结构提取工具，移植 TS 为 Rust |
+| 020 | [Web Fetch Markdown 化并删除 Web Search](./020-web-fetch-markdown-drop-web-search.md) | Accepted | 2026-08-13 | 删除 web_search，web_fetch 改 Markdown 压缩限 200k |
 
 ## 历史决策前身（docs/design/，不迁移）
 

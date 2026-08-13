@@ -18,7 +18,7 @@
 //! - [`provider`]：Provider trait（StopReason/ProviderResponse/cost）。
 //! - [`loop_engine`]：LoopEngine 状态机（EndTurn/ToolUse/预算耗尽/Hook 拦截）。
 //! - [`script_runtime`]：脚本运行时（DependencyAllowlist/ScriptValidator/ScriptTool）。
-//! - [`builtin_tools`]：内置工具集（ReadDataTool/WriteDataTool/HttpRequestTool/WebSearchTool/FinishTool 等）。
+//! - [`builtin_tools`]：内置工具集（ReadDataTool/WriteDataTool/HttpRequestTool/WebFetchTool/FinishTool 等）。
 //! - [`agent_repl`]：AgentSession（agent/repl 模块，多轮对话 / 挂起流程 / 工具清单）。
 //! - [`repl_stream`]：REPL 流式事件渲染（cli/repl.rs 的 render_stream_event）。
 //! - [`agui_schema`]：AG-UI wire 类型（shared/schema/agui.rs 序列化/信封）。
@@ -52,6 +52,7 @@ pub mod loop_engine;
 pub mod script_runtime;
 pub mod builtin_tools;
 pub mod web_structure;
+pub mod markdown;
 pub mod stream_event;
 pub mod redis_publisher;
 pub mod repl_stream;

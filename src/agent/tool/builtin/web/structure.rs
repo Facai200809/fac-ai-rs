@@ -1,12 +1,18 @@
-//! 结构提取纯函数核心（HTML → 精简结构 Markdown）
+//! web_structure 工具 + 结构提取纯函数
 //!
-//! 等价移植自 structure.ts（Deno + cheerio），并扩展「关键属性」提取：
-//! 解析 DOM → 递归简化 → 签名比对重复折叠 → Markdown 渲染。不涉及网络。
+//! HTML → 精简结构 Markdown：签名比对重复折叠 + 关键属性提取。只返回结构、不返回正文。
 // selfcheck:ignore-unwrap
 // 静态选择器/结构构造：Selector::parse("body") 为合法静态选择器，parse_document 恒生成 body，
 // simplify 对非忽略标签恒返回 Some——均为结构性不变式，expect 为安全惯用法（运行期不可能失败）。
 
 use scraper::{ElementRef, Html, Node, Selector};
+
+use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::chat::ToolResult;
+
+use super::{fetch_html, new_client, SKIP_TAGS};
+
+use serde_json::json;
 
 /// 文本示例截断长度（字符数，非字节）
 const TEXT_PREVIEW_LEN: usize = 25;
@@ -20,11 +26,8 @@ const MAX_DEPTH: usize = 8;
 /// 重复折叠阈值：连续相同签名的 sibling 数量 >= 该值即折叠
 const REPEAT_THRESHOLD: usize = 2;
 
-/// 忽略标签：不进入结构树
-const IGNORED_TAGS: &[&str] = &[
-    "script", "style", "meta", "link", "noscript",
-    "svg", "iframe", "video", "canvas",
-];
+/// 结构输出截断上限（10KB）
+const MAX_OUTPUT_BYTES: usize = 10_240;
 
 /// 展示用关键属性（定位 + 语义 + 值样本；`data-*` 前缀匹配，其余精确匹配）
 const SIGNIFICANT_ATTRS: &[&str] = &[
@@ -34,7 +37,7 @@ const SIGNIFICANT_ATTRS: &[&str] = &[
 
 /// 结构签名属性（「字段身份」属性，参与重复折叠判定）
 ///
-/// - name / type：表单字段身份（`<input type=text name=q>` ≠ `<input type=password name=pass>`）
+/// - name / type：表单字段身份
 /// - role / aria-label：无障碍语义身份
 /// - 不含 href / src / value / data-*：这些是「每条数据值」，纳入会破坏列表折叠
 const IDENTITY_ATTRS: &[&str] = &["name", "type", "role", "aria-label"];
@@ -84,7 +87,7 @@ fn signature(el: &ElementRef) -> String {
         .children()
         .filter_map(ElementRef::wrap)
         .map(|c| c.value().name())
-        .filter(|t| !IGNORED_TAGS.contains(t))
+        .filter(|t| !SKIP_TAGS.contains(t))
         .collect();
     let identity: Vec<String> = IDENTITY_ATTRS
         .iter()
@@ -110,11 +113,11 @@ fn extract_attrs(el: &ElementRef) -> Vec<(String, String)> {
 
 /// 递归简化节点（`depth` 用于 MAX_DEPTH 截断）
 ///
-/// 忽略 IGNORED_TAGS 节点；提取直接文本预览与关键属性；对 children 做签名连续分组折叠。
+/// 忽略 SKIP_TAGS 节点；提取直接文本预览与关键属性；对 children 做签名连续分组折叠。
 /// 返回 None 表示该节点被忽略。
 fn simplify(el: &ElementRef, depth: usize) -> Option<SimpleNode> {
     let tag = el.value().name();
-    if IGNORED_TAGS.contains(&tag) {
+    if SKIP_TAGS.contains(&tag) {
         return None;
     }
 
@@ -225,4 +228,76 @@ fn render(node: &SimpleNode, depth: usize) -> String {
         line.push_str(&render(child, depth + 1));
     }
     line
+}
+
+/// Web 结构提取工具
+///
+/// 复用 reqwest 连接池；`read_only = true`（只读，可并行 batch 调度）。
+pub struct WebStructureTool {
+    /// HTTP 客户端（复用连接池）
+    client: reqwest::Client,
+}
+
+impl WebStructureTool {
+    /// 创建实例
+    pub fn new() -> Self {
+        Self {
+            client: new_client(),
+        }
+    }
+}
+
+impl Default for WebStructureTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for WebStructureTool {
+    fn name(&self) -> &str {
+        "web_structure"
+    }
+
+    fn description(&self) -> &str {
+        "抓取指定 URL 并返回其 DOM 结构摘要（Markdown 格式），供编写爬虫代码使用。\
+         只返回标签层级、CSS 选择器、关键属性（href/src/data-* 等）、文本截断示例与重复结构折叠标注，\
+         不返回业务数据正文。"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "目标网页 URL"
+                }
+            },
+            "required": ["url"]
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        true // 只读，可并行 batch 调度
+    }
+
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let url = match args["url"].as_str() {
+            Some(u) => u,
+            None => return ToolResult::error(&ctx.session_id, "缺少 url 参数"),
+        };
+
+        let (status, _, html) = match fetch_html(&self.client, url, &ctx.session_id).await {
+            Ok(x) => x,
+            Err(e) => return e,
+        };
+
+        let structure = html_to_structure(&html);
+        let truncated = crate::agent::tool::builtin::truncate_text(&structure, MAX_OUTPUT_BYTES);
+        ToolResult::ok(
+            &ctx.session_id,
+            format!("HTTP {status}\n\n{truncated}"),
+        )
+    }
 }

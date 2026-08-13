@@ -253,7 +253,6 @@ fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::Tool
         &mut registry,
         &deno_path,
         db,
-        cfg.agent.search_api_key.as_deref(),
     );
     registry
 }

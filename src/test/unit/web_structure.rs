@@ -2,7 +2,7 @@
 //!
 //! 覆盖重复折叠、关键属性展示、表单字段不折叠、文本截断、忽略标签、深度限制、空页。
 
-use crate::agent::tool::builtin::structure::extractor::html_to_structure;
+use crate::agent::tool::builtin::web::structure::html_to_structure;
 
 /// 商品列表页 fixture（3 个同构 product-card，data-id/href 各不相同）
 fn product_list_html() -> String {

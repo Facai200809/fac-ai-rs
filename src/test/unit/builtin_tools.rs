@@ -3,7 +3,7 @@
 //! 测试覆盖：
 //! - ReadDataTool / WriteDataTool：文件读写、路径越界、截断
 //! - HttpRequestTool：域名白名单拒绝、参数校验
-//! - WebSearchTool：未配置 API key
+//! - WebFetchTool：url 参数校验
 //! - MemoryReadTool / MemoryWriteTool：纯内存模式降级
 //! - FinishTool / AskUserTool：is_terminal、参数校验
 //! - register_builtin_tools：注册数量
@@ -13,7 +13,7 @@ use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
 use crate::agent::tool::builtin::data::{LsDirTool, ReadDataTool, WriteDataTool};
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
-use crate::agent::tool::builtin::search::{WebFetchTool, WebSearchTool};
+use crate::agent::tool::builtin::web::WebFetchTool;
 use crate::agent::tool::builtin::truncate_text;
 use crate::agent::tool::builtin::register_builtin_tools;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
@@ -334,32 +334,6 @@ async fn http_request白名单域名通过校验() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// WebSearchTool 测试
-// ════════════════════════════════════════════════════════════════
-
-#[tokio::test]
-async fn web_search未配置返回错误() {
-    let tool = WebSearchTool::new();
-    let ctx = make_ctx(PathBuf::from("/tmp"));
-
-    let result = tool.call(json!({"query": "test"}), &ctx).await;
-
-    assert!(result.is_error);
-    assert!(result.content.contains("未配置"));
-}
-
-#[tokio::test]
-async fn web_search缺少query参数() {
-    let tool = WebSearchTool::new();
-    let ctx = make_ctx(PathBuf::from("/tmp"));
-
-    let result = tool.call(json!({}), &ctx).await;
-
-    assert!(result.is_error);
-    assert!(result.content.contains("query"));
-}
-
-// ════════════════════════════════════════════════════════════════
 // WebFetchTool 测试
 // ════════════════════════════════════════════════════════════════
 
@@ -616,7 +590,6 @@ async fn 普通工具is_terminal默认false() {
     let read_tool = ReadDataTool;
     let write_tool = WriteDataTool;
     let http_tool = HttpRequestTool::new();
-    let search_tool = WebSearchTool::new();
     let fetch_tool = WebFetchTool::new();
     let mem_read = MemoryReadTool::new();
     let mem_write = MemoryWriteTool::new();
@@ -624,7 +597,6 @@ async fn 普通工具is_terminal默认false() {
     assert!(!read_tool.is_terminal());
     assert!(!write_tool.is_terminal());
     assert!(!http_tool.is_terminal());
-    assert!(!search_tool.is_terminal());
     assert!(!fetch_tool.is_terminal());
     assert!(!mem_read.is_terminal());
     assert!(!mem_write.is_terminal());
@@ -635,15 +607,13 @@ async fn 普通工具is_terminal默认false() {
 // ════════════════════════════════════════════════════════════════
 
 #[test]
-fn register_builtin_tools未配置key注册九工具() {
-    // 未配置搜索 API key：不注册 web_search；新增 ls_dir、web_structure
+fn register_builtin_tools注册内置工具() {
     let mut registry = ToolRegistry::new();
-    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
+    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None);
 
-    assert_eq!(registry.len(), 11, "应注册 11 个内置工具（含 ls_dir、web_structure，不含 web_search）");
+    assert_eq!(registry.len(), 11, "应注册 11 个内置工具");
 
     let names = registry.names();
-    assert!(!names.contains(&"web_search".to_string()), "未配置 key 不应注册 web_search");
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
     for expected in [
         "run_script",
@@ -663,22 +633,6 @@ fn register_builtin_tools未配置key注册九工具() {
             "缺少工具：{expected}"
         );
     }
-}
-
-#[test]
-fn register_builtin_tools配置key注册web_search() {
-    // 配置搜索 API key：web_search 正常注册
-    let mut registry = ToolRegistry::new();
-    register_builtin_tools(
-        &mut registry,
-        std::path::Path::new("deno"),
-        None,
-        Some("test-search-key"),
-    );
-
-    let names = registry.names();
-    assert!(names.contains(&"web_search".to_string()), "配置 key 后应注册 web_search");
-    assert_eq!(registry.len(), 12, "配置 key 后共 12 个工具");
 }
 
 // ════════════════════════════════════════════════════════════════

@@ -100,14 +100,6 @@ pub struct AgentConfig {
     /// 工具输出最大字节数（超出则截断 + 落盘），默认 51200（50KB）
     #[serde(rename = "tool-output-max-bytes")]
     pub tool_output_max_bytes: usize,
-
-    /// 搜索服务 API key（未配置则不注册 web_search 工具，避免模型调用报错）
-    #[serde(
-        rename = "search-api-key",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub search_api_key: Option<String>,
 }
 
 /// skill catalog 注入上限的默认值（50）
