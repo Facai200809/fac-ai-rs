@@ -253,6 +253,7 @@ fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::Tool
         &mut registry,
         &deno_path,
         db,
+        cfg.agent.searxng_url.clone(),
     );
     registry
 }

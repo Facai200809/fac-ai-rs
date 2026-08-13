@@ -13,7 +13,7 @@ use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
 use crate::agent::tool::builtin::data::{LsDirTool, ReadDataTool, WriteDataTool};
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
-use crate::agent::tool::builtin::web::WebFetchTool;
+use crate::agent::tool::builtin::web::{WebFetchTool, WebSearchTool};
 use crate::agent::tool::builtin::truncate_text;
 use crate::agent::tool::builtin::register_builtin_tools;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
@@ -591,6 +591,7 @@ async fn 普通工具is_terminal默认false() {
     let write_tool = WriteDataTool;
     let http_tool = HttpRequestTool::new();
     let fetch_tool = WebFetchTool::new();
+    let search_tool = WebSearchTool::new(None);
     let mem_read = MemoryReadTool::new();
     let mem_write = MemoryWriteTool::new();
 
@@ -598,6 +599,8 @@ async fn 普通工具is_terminal默认false() {
     assert!(!write_tool.is_terminal());
     assert!(!http_tool.is_terminal());
     assert!(!fetch_tool.is_terminal());
+    assert!(!search_tool.is_terminal());
+    assert!(search_tool.read_only(), "web_search 应为只读工具");
     assert!(!mem_read.is_terminal());
     assert!(!mem_write.is_terminal());
 }
@@ -609,9 +612,9 @@ async fn 普通工具is_terminal默认false() {
 #[test]
 fn register_builtin_tools注册内置工具() {
     let mut registry = ToolRegistry::new();
-    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None);
+    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
 
-    assert_eq!(registry.len(), 11, "应注册 11 个内置工具");
+    assert_eq!(registry.len(), 12, "应注册 12 个内置工具");
 
     let names = registry.names();
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
@@ -623,6 +626,7 @@ fn register_builtin_tools注册内置工具() {
         "http_request",
         "web_structure",
         "web_fetch",
+        "web_search",
         "memory_read",
         "memory_write",
         "finish",

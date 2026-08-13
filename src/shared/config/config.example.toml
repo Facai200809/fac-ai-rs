@@ -40,6 +40,8 @@ compaction-threshold = 400000
 max-warm-records = 10
 # 单次工具输出最大字节数，超出截断 + 落盘，默认 51200（50KB）
 tool-output-max-bytes = 51200
+# 自托管 SearXNG 元搜索引擎实例地址（可选，缺省则不启用 web_search）
+# searxng-url = "http://localhost:8080"
 
 [agent.llm]
 # provider 可选值：openai / deepseek / anthropic / gemini / ollama

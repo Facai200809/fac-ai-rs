@@ -53,6 +53,7 @@ pub mod script_runtime;
 pub mod builtin_tools;
 pub mod web_structure;
 pub mod markdown;
+pub mod web_search;
 pub mod stream_event;
 pub mod redis_publisher;
 pub mod repl_stream;

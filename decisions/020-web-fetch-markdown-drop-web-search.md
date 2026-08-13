@@ -59,3 +59,4 @@
 |------|---------|
 | 2026-08-13 | 初次建档 |
 | 2026-08-13 | 决策 3 新增「模块归并」：structure/ 更名 web/，web_fetch 并入 web 模块，删除 search 模块 |
+| 2026-08-13 | 决策 1（删除 web_search）被 ADR-021 部分取代：web_search 以 SearXNG 后端重新引入 |

@@ -61,6 +61,7 @@ fn test_config() -> AppConfig {
             compaction_threshold: 400_000,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
+            searxng_url: None,
             llm: LlmConfig {
                 base_url: "http://localhost:11434".into(),
                 provider: "openai".into(),
@@ -291,11 +292,11 @@ async fn 工具清单_包含全部内置工具() {
     let session = make_session(&cfg, vec![]).await;
 
     let entries = session.tool_entries();
-    // 注册 11 个内置工具（含 ls_dir、web_structure、web_fetch）
-    assert_eq!(entries.len(), 11, "应注册 11 个内置工具，实际 {}", entries.len());
+    // 注册 12 个内置工具（含 ls_dir、web_structure、web_fetch、web_search）
+    assert_eq!(entries.len(), 12, "应注册 12 个内置工具，实际 {}", entries.len());
 
     let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
-    for expect in ["run_script", "read_data", "write_data", "ls_dir", "http_request", "web_structure", "web_fetch", "memory_read", "memory_write", "finish", "ask_user"] {
+    for expect in ["run_script", "read_data", "write_data", "ls_dir", "http_request", "web_structure", "web_fetch", "web_search", "memory_read", "memory_write", "finish", "ask_user"] {
         assert!(names.contains(&expect), "缺少内置工具 {expect}");
     }
 }
@@ -316,10 +317,11 @@ async fn 工具清单_终止与只读标记正确() {
     // 终止工具：仅 finish（ask_user 已改为挂起工具，is_terminal = false）
     assert!(entry("finish").2, "finish 应为终止工具");
     assert!(!entry("ask_user").2, "ask_user 已改为挂起工具（非终止）");
-    // 只读工具：read_data / ls_dir / web_fetch / memory_read
+    // 只读工具：read_data / ls_dir / web_fetch / web_search / memory_read
     assert!(entry("read_data").1, "read_data 应为只读工具");
     assert!(entry("ls_dir").1, "ls_dir 应为只读工具");
     assert!(entry("web_fetch").1, "web_fetch 应为只读工具");
+    assert!(entry("web_search").1, "web_search 应为只读工具");
     assert!(entry("memory_read").1, "memory_read 应为只读工具");
     // 非只读：run_script
     assert!(!entry("run_script").1, "run_script 不应为只读工具");

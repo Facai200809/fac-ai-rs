@@ -36,6 +36,7 @@
 | 018 | [停止发送 MESSAGES_SNAPSHOT](./018-stop-messages-snapshot.md) | Accepted | 2026-08-12 | 快照实现粗糙数据不符，移除发送逻辑，协议位保留 |
 | 019 | [Web Structure 结构提取工具](./019-web-structure-tool.md) | Accepted | 2026-08-13 | 新增 web_structure 结构提取工具，移植 TS 为 Rust |
 | 020 | [Web Fetch Markdown 化并删除 Web Search](./020-web-fetch-markdown-drop-web-search.md) | Accepted | 2026-08-13 | 删除 web_search，web_fetch 改 Markdown 压缩限 200k |
+| 021 | [重新引入 Web Search（SearXNG 后端）](./021-web-search-searxng-backend.md) | Accepted | 2026-08-13 | 重新引入 web_search，后端接自建 SearXNG 元搜索 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

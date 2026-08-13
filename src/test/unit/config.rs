@@ -46,6 +46,7 @@ fn valid_config() -> AppConfig {
             compaction_threshold: 400_000,
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
+            searxng_url: None,
             llm: LlmConfig {
                 base_url: "http://localhost:11434".into(),
                 provider: "openai".into(),
@@ -534,5 +535,80 @@ fn skill_max_catalog为零时豁免校验() {
     let mut cfg = valid_config();
     // 0 = 不限制 catalog 上限（豁免名单，不参与"必须大于 0"校验）
     cfg.agent.skill_max_catalog = 0;
+    assert!(cfg.collect_errors().is_empty());
+}
+
+// ────────────────────────────────────────────────────────────────────
+// plan 16：searxng-url 配置项（Option 缺省 + kebab-case 映射）
+// ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn toml解析_searxng_url缺省为None() {
+    // 既有 TOML 不含 searxng-url，应解析为 None（向后兼容）
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_without_skill_fields())
+        .unwrap();
+    assert!(cfg.agent.searxng_url.is_none());
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
+fn toml解析_searxng_url_kebab_case映射正确() {
+    let toml_str = r#"
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1
+mode = "dev"
+
+[gateway]
+host = "0.0.0.0"
+port = 8080
+jwt-secret = "s"
+jwt-exp-hours = 24
+
+[agent]
+mcp-enable = true
+skill-enable = true
+a2a-enable = true
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-usd = 5.0
+tool-timeout-secs = 30
+compaction-threshold = 400000
+max-warm-records = 10
+tool-output-max-bytes = 51200
+searxng-url = "http://localhost:8080"
+
+[agent.llm]
+base-url = "http://localhost:11434"
+provider = "openai"
+api-key = "sk"
+model = "gpt-4"
+
+[worker]
+max-concurrency = 10
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "facai"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
+"#;
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
+    assert_eq!(
+        cfg.agent.searxng_url.as_deref(),
+        Some("http://localhost:8080"),
+        "searxng-url 应映射到 searxng_url"
+    );
     assert!(cfg.collect_errors().is_empty());
 }

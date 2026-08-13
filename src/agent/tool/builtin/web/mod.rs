@@ -1,9 +1,10 @@
-//! Web 工具模块（web_structure + web_fetch）
+//! Web 工具模块（web_structure + web_fetch + web_search）
 //!
 //! 归并 web 相关的抓取与解析工具，共享 fetch 脚手架、忽略标签。
 //! - `structure`：`web_structure` 结构提取（看结构写爬虫）
 //! - `markdown`：`html_to_markdown` 格式压缩（读正文）
 //! - `fetch`：`web_fetch` 抓取工具（读正文）
+//! - `search`：`web_search` 元搜索工具（找 URL）
 
 use std::time::Duration;
 
@@ -23,9 +24,11 @@ const SKIP_TAGS: &[&str] = &[
 
 pub(crate) mod fetch;
 pub(crate) mod markdown;
+pub(crate) mod search;
 pub(crate) mod structure;
 
 pub use fetch::WebFetchTool;
+pub use search::WebSearchTool;
 pub use structure::WebStructureTool;
 
 /// 构造带 30s 超时的 HTTP 客户端（连接池复用）

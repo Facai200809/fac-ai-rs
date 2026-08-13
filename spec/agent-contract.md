@@ -531,6 +531,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `http_request` | http | ✗ | | 域名白名单（支持子域名后缀匹配） |
 | `web_structure` | web | ✓ | | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文 |
 | `web_fetch` | web | ✓ | | 抓取 URL，HTML → Markdown 压缩（200KB 上限，超限引导） |
+| `web_search` | web | ✓ | | 调用自托管 SearXNG 元搜索 API（未配置后端时降级报错） |
 | `memory_read` | memory | ✓ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式降级为空读 |
 | `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式跳过写入 |
 | `finish` | control | ✗ | ✓ | 终止循环 |
@@ -546,8 +547,9 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 ### 注册保证
 
-- `register_builtin_tools(registry, deno_path, db)` **MUST** 在 agent 启动时调用一次。
-- 基础注册 11 个工具（含 `ls_dir`、`web_structure`、`web_fetch`；无 `web_search`）。
+- `register_builtin_tools(registry, deno_path, db, searxng_url)` **MUST** 在 agent 启动时调用一次。
+- 基础注册 12 个工具（含 `ls_dir`、`web_structure`、`web_fetch`、`web_search`）。
+- `searxng_url` 为 `None` 时 `web_search` 仍注册，调用时降级报错（不阻断 agent 启动）。
 - `db` 为 `Some`（持久化模式）时记忆工具注入 DB 连接读写 `mem_hot`；`None`（纯内存模式）时降级为空读/跳过。
 - 后续 MCP / A2A 工具 **MUST** 在内置工具之后追加注册。
 

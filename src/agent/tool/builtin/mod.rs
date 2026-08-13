@@ -4,7 +4,7 @@
 //! - [`script`]（步骤 7）：`run_script` 脚本执行工具（Deno 沙箱）
 //! - [`data`]（步骤 8）：`read_data` / `write_data` 数据读写
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
-//! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取（Markdown 化）
+//! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取 + `web_search` 元搜索
 //! - [`memory`]（步骤 8）：`memory_read` / `memory_write` 持久记忆
 //! - [`control`]（步骤 8）：`finish` / `ask_user` 循环控制
 
@@ -52,6 +52,7 @@ pub mod control;
 /// | `http_request` | http | ✗ | | |
 /// | `web_structure` | web | ✓ | | |
 /// | `web_fetch` | web | ✓ | | |
+/// | `web_search` | web | ✓ | | |
 /// | `memory_read` | memory | ✓ | | |
 /// | `memory_write` | memory | ✗ | | |
 /// | `finish` | control | ✗ | ✓ | |
@@ -60,6 +61,7 @@ pub fn register_builtin_tools(
     registry: &mut ToolRegistry,
     deno_path: &Path,
     db: Option<DatabaseConnection>,
+    searxng_url: Option<String>,
 ) {
     // 脚本运行时（步骤 7）
     registry.register(Arc::new(script::ScriptTool::new(
@@ -74,9 +76,10 @@ pub fn register_builtin_tools(
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
 
-    // Web 工具（web_structure + web_fetch，只读，无条件注册）
+    // Web 工具（web_structure + web_fetch + web_search，只读，无条件注册）
     registry.register(Arc::new(web::WebStructureTool::new()));
     registry.register(Arc::new(web::WebFetchTool::new()));
+    registry.register(Arc::new(web::WebSearchTool::new(searxng_url)));
 
     // 记忆（有 DB 连接时读写 mem_hot 表；纯内存模式降级为空读/跳过）
     match db {

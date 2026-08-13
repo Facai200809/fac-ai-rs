@@ -100,6 +100,11 @@ pub struct AgentConfig {
     /// 工具输出最大字节数（超出则截断 + 落盘），默认 51200（50KB）
     #[serde(rename = "tool-output-max-bytes")]
     pub tool_output_max_bytes: usize,
+
+    /// 自托管 SearXNG 实例地址（如 "http://localhost:8080"）
+    /// 未配置时为 None，web_search 调用时返回「未配置搜索后端」提示
+    #[serde(rename = "searxng-url", default, skip_serializing_if = "Option::is_none")]
+    pub searxng_url: Option<String>,
 }
 
 /// skill catalog 注入上限的默认值（50）
