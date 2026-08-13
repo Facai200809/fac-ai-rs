@@ -636,11 +636,11 @@ async fn 普通工具is_terminal默认false() {
 
 #[test]
 fn register_builtin_tools未配置key注册九工具() {
-    // 未配置搜索 API key：不注册 web_search；新增 ls_dir
+    // 未配置搜索 API key：不注册 web_search；新增 ls_dir、web_structure
     let mut registry = ToolRegistry::new();
     register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
 
-    assert_eq!(registry.len(), 10, "应注册 10 个内置工具（含 ls_dir，不含 web_search）");
+    assert_eq!(registry.len(), 11, "应注册 11 个内置工具（含 ls_dir、web_structure，不含 web_search）");
 
     let names = registry.names();
     assert!(!names.contains(&"web_search".to_string()), "未配置 key 不应注册 web_search");
@@ -651,6 +651,7 @@ fn register_builtin_tools未配置key注册九工具() {
         "write_data",
         "ls_dir",
         "http_request",
+        "web_structure",
         "web_fetch",
         "memory_read",
         "memory_write",
@@ -677,7 +678,7 @@ fn register_builtin_tools配置key注册web_search() {
 
     let names = registry.names();
     assert!(names.contains(&"web_search".to_string()), "配置 key 后应注册 web_search");
-    assert_eq!(registry.len(), 11, "配置 key 后共 11 个工具");
+    assert_eq!(registry.len(), 12, "配置 key 后共 12 个工具");
 }
 
 // ════════════════════════════════════════════════════════════════

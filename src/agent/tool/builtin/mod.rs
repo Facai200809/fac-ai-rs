@@ -4,6 +4,7 @@
 //! - [`script`]（步骤 7）：`run_script` 脚本执行工具（Deno 沙箱）
 //! - [`data`]（步骤 8）：`read_data` / `write_data` 数据读写
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
+//! - [`structure`]：`web_structure` 结构提取（供 LLM 据结构写爬虫）
 //! - [`search`]（步骤 8）：`web_search` / `web_fetch` 检索
 //! - [`memory`]（步骤 8）：`memory_read` / `memory_write` 持久记忆
 //! - [`control`]（步骤 8）：`finish` / `ask_user` 循环控制
@@ -24,6 +25,9 @@ pub mod data;
 
 /// HTTP 请求工具（http_request）
 pub mod http;
+
+/// 结构提取工具（web_structure）
+pub mod structure;
 
 /// 检索工具（web_search / web_fetch）
 pub mod search;
@@ -54,6 +58,7 @@ pub mod control;
 /// | `write_data` | data | ✗ | | |
 /// | `ls_dir` | data | ✓ | | |
 /// | `http_request` | http | ✗ | | |
+/// | `web_structure` | structure | ✓ | | |
 /// | `web_search` | search | ✓ | | 需配置 search-api-key |
 /// | `web_fetch` | search | ✓ | | |
 /// | `memory_read` | memory | ✓ | | |
@@ -78,6 +83,9 @@ pub fn register_builtin_tools(
 
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
+
+    // 结构提取（web_structure，只读，无条件注册）
+    registry.register(Arc::new(structure::WebStructureTool::new()));
 
     // 检索：web_search 仅在配置了搜索 API key 时加载
     if let Some(key) = search_api_key {

@@ -51,6 +51,7 @@ pub mod provider;
 pub mod loop_engine;
 pub mod script_runtime;
 pub mod builtin_tools;
+pub mod web_structure;
 pub mod stream_event;
 pub mod redis_publisher;
 pub mod repl_stream;

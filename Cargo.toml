@@ -59,6 +59,7 @@ genai = "0.6"
 uuid = { version = "1.24", features = ["v4"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+scraper = "0.20"
 
 # ── 认证 ──
 # jsonwebtoken 11 需显式启用 crypto 后端（rust_crypto = ring），否则运行时

@@ -292,11 +292,11 @@ async fn 工具清单_包含全部内置工具() {
     let session = make_session(&cfg, vec![]).await;
 
     let entries = session.tool_entries();
-    // 测试配置未设 search-api-key：注册 10 个（含 ls_dir，不含 web_search）
-    assert_eq!(entries.len(), 10, "应注册 10 个内置工具，实际 {}", entries.len());
+    // 测试配置未设 search-api-key：注册 11 个（含 ls_dir、web_structure，不含 web_search）
+    assert_eq!(entries.len(), 11, "应注册 11 个内置工具，实际 {}", entries.len());
 
     let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
-    for expect in ["run_script", "read_data", "write_data", "ls_dir", "http_request", "web_fetch", "memory_read", "memory_write", "finish", "ask_user"] {
+    for expect in ["run_script", "read_data", "write_data", "ls_dir", "http_request", "web_structure", "web_fetch", "memory_read", "memory_write", "finish", "ask_user"] {
         assert!(names.contains(&expect), "缺少内置工具 {expect}");
     }
     assert!(!names.contains(&"web_search"), "未配置 search-api-key 不应注册 web_search");

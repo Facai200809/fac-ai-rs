@@ -34,6 +34,7 @@
 | 016 | [Create 端点 user_id 从 AuthUser 取](./016-user-id-from-auth.md) | Accepted | 2026-08-09 | Create 请求 DTO 删 user_id，handler 统一从 auth 取，杜绝越权伪造 |
 | 017 | [项目更名为 FacAI](./017-project-rename-facai.md) | Accepted | 2026-08-10 | MAS/fac-ai-rs 全面更名 FacAI，包名 fac_ai、CLI fac、skill 前缀 facai- |
 | 018 | [停止发送 MESSAGES_SNAPSHOT](./018-stop-messages-snapshot.md) | Accepted | 2026-08-12 | 快照实现粗糙数据不符，移除发送逻辑，协议位保留 |
+| 019 | [Web Structure 结构提取工具](./019-web-structure-tool.md) | Accepted | 2026-08-13 | 新增 web_structure 结构提取工具，移植 TS 为 Rust |
 
 ## 历史决策前身（docs/design/，不迁移）
 
@@ -48,6 +49,7 @@
 | [origin-idea.md](../docs/design/origin-idea.md) | 原始构想 |
 | [skill-扩展层-方案设计.md](../docs/design/skill-扩展层-方案设计.md) | Skill 扩展层方案设计（调研 + 设计，ADR-008 依据） |
 | [mcp-扩展层-方案设计.md](../docs/design/mcp-扩展层-方案设计.md) | MCP 扩展层方案设计（调研 + 设计，ADR-009 依据） |
+| [web-structure-方案设计.md](../docs/design/web-structure-方案设计.md) | Web Structure 结构提取工具方案设计（调研 + 设计，ADR-019 依据） |
 
 ## 如何新增 / 更新决策
 
