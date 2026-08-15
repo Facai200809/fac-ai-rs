@@ -1,0 +1,94 @@
+# 计划 20：产物文件传输（一期极简：media 路由 + artifact_paths + 单发事件）
+
+> **决策依据**：[ADR-028](../../../decisions/028-artifact-file-transmission.md)（Q1-Q4 已定稿）、[ADR-013](../../../decisions/013-artifact-sink.md)（被废弃的旧机制，代码保留）
+>
+> **目标**：为 `write_file` 写入 workspace 的产物文件建立对外传输通道——gateway 静态 media 路由（`GET /media/{conversation_id}/{*path}`）直读 workspace 文件；`write_file` 完整成功后执行三动作（单发 RAW 产物事件 + assistant artifact 消息 + conversations.artifact_paths 追加，DB 侧随 StepEnd checkpoint 同事务原子落库）；旧 ArtifactSink 三段式产物事件与旁路停用装配、标记废弃。验证命令：`cargo build` + `cargo test --lib`（新增/更新单测全绿）+ `bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast`。
+
+---
+
+## 架构总览
+
+改动横跨 shared（类型）/ migration（表结构）/ agent（checkpoint + 事件）/ gateway（media 路由），全链路：
+
+```
+src/
+├── shared/
+│   ├── schema/
+│   │   ├── chat.rs            ← ContentBlock 新增 Artifact 变体 + Message::assistant_artifact
+│   │   │                        + Conversation DTO 新增 artifact_paths: Vec<String>
+│   │   └── artifact.rs        ← 产物域常量（WRITE_FILE_TOOL / ARTIFACT_EVENT_TYPE）
+│   │                            + 产物路径工具（resolve_workspace_path / 白名单，自 data.rs 下沉，方案 A 待确认）
+│   └── models/chat.rs         ← conversation entity 新增 artifact_paths: Vec<String>（text[]）
+├── migration/
+│   └── m20260816_000001_artifact_paths.rs   ← ALTER chat_conversations ADD artifact_paths text[]
+├── agent/
+│   ├── loop_engine.rs         ← 核心：FEEDBACK 循环 write_file 成功检测 → 三动作
+│   │                            （emit 单发事件 + artifact 消息 + delta_artifacts 收集）
+│   ├── store.rs               ← CheckpointDelta.artifact_paths + checkpoint() 同事务追加
+│   ├── tool/trait.rs          ← Tool trait 新增 produces_artifact() 标记（默认 false）
+│   ├── mod.rs / repl.rs       ← ArtifactSink 旁路装配移除（直连 RedisStreamSink）
+│   └── provider/
+│       ├── core.rs            ← convert_blocks_to_parts 过滤 Artifact 块（不进 LLM 上下文）
+│       ├── artifact_sink.rs   ← [DEPRECATED] 标记（代码保留）
+│       ├── artifact_processor.rs / json_extractor.rs / artifact_rule.rs ← [DEPRECATED] 标记
+│       └── stream_sink.rs     ← 零改动（Custom→RAW 翻译已存在，直接复用）
+├── context/compactor.rs       ← Artifact 块跳过 token 估算与摘要序列化（exhaustive match 适配）
+├── gateway/
+│   ├── mod.rs                 ← AppState 新增 workspace_root
+│   ├── router.rs              ← 注册 GET /media/{conversation_id}/{*path} + OpenAPI 存根
+│   └── handler/business/media.rs  ← 产物文件下载 handler（JWT + 会话归属 + 越界 + 白名单）
+├── cli/repl.rs                ← format_message 适配 Artifact 块展示
+└── test/unit/                 ← loop_engine 三动作 / checkpoint 追加 / media 路径解析 / agui 翻译 等
+```
+
+**未涉及**（显式排除）：
+- `src/agent/provider/stream_sink.rs` 与 `src/shared/schema/agui.rs`：**零改动**——`AgentStreamEvent::Custom` 与 `Custom → RAW` 翻译已存在（ADR-013 时期实现），新事件直接复用该通道，仅新增固定 `event_type = "artifact-file-written"` 约定（ADR-028 决策 3）
+- `src/worker/*`：worker 经 `AgentSession::new_persistent` 复用 repl.rs 装配逻辑，随步骤 6 一并停用旁路，无独立改动
+- `agent_artifact_rules` 表与 gateway 侧规则数据：保留不动（ADR-013「代码与数据保留不删」）
+- 对象存储 / 存储抽象接口：二期按需（ADR-028 备选 B/C 放弃）
+
+---
+
+## 步骤索引
+
+| 步骤 | 文件 | 内容摘要 | 依赖 |
+|------|------|---------|------|
+| 1 | [01-shared-types.md](./01-shared-types.md) | shared 基础类型：`ContentBlock::Artifact` + `Message::assistant_artifact` + `Conversation.artifact_paths` DTO + 全部 exhaustive match 适配（compactor/provider/store/cli）+ 产物路径工具下沉（方案 A 待用户确认） | 无 |
+| 2 | [02-migration-entity.md](./02-migration-entity.md) | `chat_conversations.artifact_paths text[]` 迁移 + conversation entity `Vec<String>` 字段 + sea-orm `postgres-array` feature | 1 |
+| 3 | [03-checkpoint-artifact-paths.md](./03-checkpoint-artifact-paths.md) | `CheckpointDelta.artifact_paths` + `checkpoint()` 事务内追加（SELECT→合并→Set）+ `persist_step` 签名扩展 | 2 |
+| 4 | [04-write-file-three-actions.md](./04-write-file-three-actions.md) | `write_file` 完整成功后三动作：单发 `artifact-file-written` 事件 + artifact 消息 + paths 收集（主路径 + replay 路径） | 1, 3 |
+| 5 | [05-media-route.md](./05-media-route.md) | gateway media 路由：`GET /media/{conversation_id}/{*path}`（JWT + 会话归属 + 路径越界 + 类型白名单 + MIME） | 1 |
+| 6 | [06-deprecate-artifact-sink.md](./06-deprecate-artifact-sink.md) | ArtifactSink 旁路停用装配（mod.rs / repl.rs）+ 旧机制代码废弃标记 | 无 |
+| 7 | [07-tests.md](./07-tests.md) | 单元测试：三动作断言 / checkpoint 追加 / 路径解析 / Custom→RAW 翻译 / Artifact 序列化 | 3, 4, 5, 6 |
+| 8 | [08-contract-sync-verify.md](./08-contract-sync-verify.md) | spec 四件套同步（经 /facai-contract）+ 编译/测试/selfcheck 验证 + 提交 | 全部 |
+
+---
+
+## 依赖关系图
+
+```
+步骤 1（shared 类型 + 路径工具下沉）─────────────┐
+   ├──→ 步骤 2（迁移 + entity）──→ 步骤 3（checkpoint）──→ 步骤 4（write_file 三动作）──┐
+   │                                                   │                              │
+   └──→ 步骤 5（media 路由）───────────────────────────┼──→ 步骤 7（测试）──→ 步骤 8（契约 + 验证 + 提交）
+                                                       │                              │
+步骤 6（ArtifactSink 停用，无依赖）───────────────────┘                              │
+                                                                                       ▲
+```
+
+- 步骤 1 → 2 → 3 → 4 串行（类型 → 表结构 → 写入口 → 业务动作，逐层叠加）
+- 步骤 5 依赖步骤 1 的路径工具（若用户选方案 A）；步骤 6 **无依赖、可与 3/4/5 并行**（只改装配点）
+- 步骤 7 汇聚 3/4/5/6 后统一补测试；步骤 8 汇合全部后契约同步 + 验证提交
+
+---
+
+## 约定
+
+- **依赖方向**：全部改动落在 `agent → shared`、`gateway → shared` 白名单内；media 路由**禁止** import agent 层（路径工具经 shared 中转或独立实现，见步骤 5 与用户问题）
+- **唯一写入口（红线）**：artifact 消息 + artifact_paths 落库**必须**经 `ConversationContext::checkpoint()`（随 StepEnd），禁止在循环体直调 `save_msg` / `update_status`（`coding-rule.md` §10.1）
+- **import 风格**：跨模块绝对路径 `use crate::shared::...`；`src/agent/` 新增 `use crate::shared::schema::artifact::*`
+- **命名**：wire 事件 `event_type = "artifact-file-written"`、`source = "artifact"`（固定常量）；辅助方法 `register_written_artifact` / `workspace_relative_path` / `is_media_allowed`（snake_case）
+- **注释语言**：中文，公开项带 `///` 文档注释；废弃代码统一「模块级 `//! [DEPRECATED（ADR-028）]` + 公开项 `#[deprecated]` 属性」双标记
+- **事件与 DB 同源**：单发事件 payload 的 `path` 与 artifact 消息 / artifact_paths 存的是同一份 workspace 相对路径（ADR-028 Q3：不存 URL、前端拼 media URL）
+- **协议合规（红线）**：不新增 AG-UI wire 事件类型——复用 `Custom → RAW` 通道（`coding-rule.md` §13 + ADR-007/012），新事件只是约定固定 `event_type`
+- **复用优先**：`Custom` 事件通道、`resolve_workspace_path` 校验思路、`OutputTruncator` 截断器、`persist_step` 薄封装全部复用，不另起炉灶；唯一待用户决策的复用点（路径工具下沉）见步骤 5 与最终结果中的 questions
