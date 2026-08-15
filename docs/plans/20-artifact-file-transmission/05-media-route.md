@@ -56,7 +56,11 @@ pub async fn get_media(
     axum::extract::Path((conversation_id, path)): axum::extract::Path<(i64, String)>,
 ) -> Result<Response, ApiError> {
     // 1. 查 conversation（tenant_id + deleted_at IS NULL），不存在 → NotFound
-    // 2. 归属校验：conv.user_id != auth.user_id → Unauthorized（管理员豁免：role == SuperAdmin/TenantAdmin 放行）
+    // 2. 归属校验：conv.user_id != auth.user_id → Unauthorized
+    //    ⚠️ [待用户确认 Q1] 是否保留管理员豁免（role == SuperAdmin/TenantAdmin 放行）：
+    //    review 发现 chat_run 实际无管理员豁免（chat.rs L48-50 纯 user_id 相等校验），
+    //    ADR-028 决策 1 原文为「会话归属校验（同其它业务端点）」——原计划声称
+    //    「管理员豁免对齐 chat_run 语义」与事实不符；是否豁免已提问用户，按答复定稿。
     // 3. conv_workspace = PathBuf::from(&state.workspace_root).join(format!("conv-{conversation_id}"))
     //    （对齐 session.rs derive_workspace 的隔离规则：{workspace_root}/conv-{id}/）
     // 4. full = crate::shared::schema::artifact::resolve_workspace_path(&conv_workspace, &path)
@@ -141,7 +145,7 @@ get_media
 
 2. **URL 形态 `{conversation_id}/{*path}` 与相对路径存储对齐**：事件与 `artifact_paths` 存 workspace 相对路径（Q3），前端已知 threadId（= conversation_id），拼 `GET /media/{threadId}/{path}` 即可。conversation_id 必须显式在 URL 中——媒体目录按 conversation 隔离（`{workspace_root}/conv-{id}/`，session.rs `derive_workspace` 同款规则），归属校验也需要它。
 
-3. **鉴权三层**：① JWT（全局中间件自动覆盖，/media 不进 `PUBLIC_PATHS`）；② 会话归属（tenant_id 匹配 + user_id 匹配，管理员豁免对齐 `chat_run` 语义——查 conversation 时 filter tenant_id，管理员跨用户放行）；③ 文件本身无附加权限——只要会话归属通过即可读该会话全部产物（一期极简，粒度到会话级）。media 路由返回 401/404 不泄露路径存在性。
+3. **鉴权三层**：① JWT（全局中间件自动覆盖，/media 不进 `PUBLIC_PATHS`）；② 会话归属（tenant_id 匹配 + user_id 匹配；⚠️ 管理员豁免**待用户确认 Q1**——review 核验 `chat_run`（gateway/handler/business/chat.rs L48-50）为纯 `conv.user_id != auth.user_id → 401`，全 gateway 无会话归属管理员豁免先例，ADR-028 决策 1 原文「同其它业务端点」；若用户选择豁免，需在 spec/auth-contract 显式登记该差异，否则严格对齐 chat_run 纯 user_id 校验）；③ 文件本身无附加权限——只要会话归属通过即可读该会话全部产物（一期极简，粒度到会话级）。media 路由返回 401/404 不泄露路径存在性。
 
 4. **越界防护与类型白名单直接复用 shared 路径工具（方案 A，用户已确认）**：ADR-028 Q1 原文「复用工具层路径校验思路」——`resolve_workspace_path` 覆盖「相对路径 `..` 越界（纯词法）+ workspace 内绝对路径放行 + 其余拒绝」；`is_allowed_artifact_extension` 覆盖产物类型白名单。两函数已在步骤 1 下沉到 `shared/schema/artifact.rs`（agent 工具与 gateway 共用一套），media handler 经 `gateway → shared` 合法依赖直接调用，**无重复实现、无两套规则漂移**——写入时校验过的路径，读取侧必然放行，两侧一致无「写得了读不了」或反向口子。用户选型理由（复用优先决策树第 3 分支）见步骤 1 设计要点 5。
 

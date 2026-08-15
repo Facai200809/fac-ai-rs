@@ -103,6 +103,14 @@ async fn artifact块不进provider序列化() {
     // convert_blocks_to_parts([Text, Artifact, ToolUse]) → 无 Artifact 对应 part
     { ... }
 }
+
+/// 纯 Artifact 消息在 convert_history_to_genai 整条跳过（不产生空 content 的 ChatMessage）
+async fn 纯artifact消息不产生空content请求() {
+    // history = [system, user(text), assistant([Artifact{path}])]
+    // convert_history_to_genai → messages 中不包含该 assistant 消息（parts 为空整条跳过）
+    // 断言：请求 messages 数 == 1（仅 user），无 content: [] 的 assistant 消息（review 修订：块级过滤的配套）
+    { ... }
+}
 ```
 
 ### 5. artifact_path.rs（新文件）——产物路径工具
