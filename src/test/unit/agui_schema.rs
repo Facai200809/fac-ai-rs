@@ -7,7 +7,10 @@
 //! - `skip_serializing_if`：可选字段为 None 时不出现
 //! - 反序列化 round-trip 与序列化形状一致
 
-use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiOutcome, RunAgentInput};
+use crate::shared::schema::agui::{
+    subscription_ready_raw, AguiEnvelope, AguiEvent, AguiOutcome, RunAgentInput,
+    SUBSCRIPTION_READY_EVENT_TYPE,
+};
 
 // ── 事件 type 与字段命名验证 ──
 
@@ -188,6 +191,34 @@ fn 运行错误_序列化为run_error且无thread_id_run_id() {
     assert!(json.get("threadId").is_none());
     assert!(json.get("runId").is_none());
     assert!(json.get("code").is_none());
+}
+
+// ── 订阅就绪事件（ADR-026）──
+
+#[test]
+fn 就绪事件_序列化为raw且内层type正确() {
+    // subscription_ready_raw(42) 序列化后：
+    //   json["type"] == "RAW"
+    //   json["event"]["type"] == "subscription-ready"（SUBSCRIPTION_READY_EVENT_TYPE）
+    //   json["event"]["conversationId"] == "42"（string，ADR-015 一致性）
+    //   json["source"] == "gateway"
+    let ready = subscription_ready_raw(42);
+    let json = serde_json::to_value(&ready).unwrap();
+    assert_eq!(json["type"], "RAW");
+    assert_eq!(json["event"]["type"], SUBSCRIPTION_READY_EVENT_TYPE);
+    assert_eq!(json["event"]["conversationId"], "42");
+    assert_eq!(json["source"], "gateway");
+}
+
+#[test]
+fn 就绪事件_不携带sequence扩展字段() {
+    // 序列化结果不含 "sequence" / "sessionId" / "turn" 键
+    // （就绪事件为订阅首事件，不编排序键，见计划步骤 01 设计要点 5）
+    let ready = subscription_ready_raw(42);
+    let json = serde_json::to_value(&ready).unwrap();
+    assert!(json.get("sequence").is_none());
+    assert!(json.get("sessionId").is_none());
+    assert!(json.get("turn").is_none());
 }
 
 // ── AguiEnvelope 信封测试 ──
