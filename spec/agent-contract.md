@@ -55,16 +55,16 @@ StepEnd checkpoint()（唯一写入口，单事务：
 |------|----------|-------------|
 | `Completed { text }` | `stop_reason == EndTurn` | `"completed"` |
 | `Completed { text }` | 终止工具（`finish`）触发 | `"completed"` |
-
-> **finish 物化不变式（ADR-027）**：`LoopOutcome::Completed { text }` 的最终文本
-> **MUST** 恒有一条 assistant text 消息承载——EndTurn 路径该消息天然存在；
-> finish 路径 **MUST** 将 `summary` 物化为独立 assistant text 消息（与 finish 轮同坐标同事务）。
-> `summary` 为空串时 **MUST** 跳过物化（不产生空消息），事件侧同样不发。
 | `Completed { text }` | `stop_reason` 非 `ToolUse` 非 `EndTurn`（如 `MaxTokens`） | `"completed"` |
 | `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限 | `"budget_exhausted"` |
 | `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
 | `Completed { text }` | 空响应防御：`ToolUse` 但无工具调用，或文本与工具调用均为空 | `"completed"` |
 | `Failed { reason, turns, cost_usd, partial }` | `provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断） | `"failed"` |
+
+> **finish 物化不变式（ADR-027）**：`LoopOutcome::Completed { text }` 的最终文本
+> **MUST** 恒有一条 assistant text 消息承载——EndTurn 路径该消息天然存在；
+> finish 路径 **MUST** 将 `summary` 物化为独立 assistant text 消息（与 finish 轮同坐标同事务）。
+> `summary` 为空串时 **MUST** 跳过物化（不产生空消息），事件侧同样不发。
 
 > `ask_user` 从终止工具改为挂起工具后，不再触发 `Completed`（见 §3 挂起信号）。
 >
