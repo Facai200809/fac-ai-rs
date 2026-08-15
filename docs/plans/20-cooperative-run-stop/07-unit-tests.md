@@ -59,6 +59,8 @@ fn 取消标志key_格式() { ... }   // cancel_key(42) == "agent:cancel:42"
 fn 轮头安全点_令牌置位返回stopped() {
     // 断言：LoopOutcome::Stopped { partial: None }
     // 断言：store 快照 status == "stopped"（持久化 Mock store 或经 checkpoint 追踪）
+    // 断言：首轮用户输入已随 stopped checkpoint 落盘（设计要点 6：用户消息不能丢）
+    //       —— 消息表含 1 条 user 消息（内容 == 本次输入），非空 delta 落盘
 }
 
 // 推理后安全点：Mock 的 chat_stream_cancellable 返回部分响应（模拟 chunk break）
@@ -68,7 +70,8 @@ fn 推理后安全点_部分文本按消息格式落盘() {
     // Mock 覆盖 chat_stream_cancellable：cancel 为 Some 且已置位 → 返回
     //   ProviderResponse { stop_reason: Other("cancelled"), text: Some("部分回答"), tool_calls: vec![], ... }
     // 测试将令牌预置 → run() 返回 Stopped { partial: Some("部分回答") }
-    // 断言：消息表含 1 条 assistant text 消息（内容 == "部分回答"），无空消息
+    // 断言：消息表含 1 条 assistant 消息（内容含 ContentBlock::Text == "部分回答"），
+    //       **content 非空**（禁止经 to_message() 组装——其会产出空 content，见步骤 5 设计要点 6）
     // 断言：快照 status == "stopped"
 }
 

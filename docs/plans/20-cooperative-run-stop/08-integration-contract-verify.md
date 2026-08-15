@@ -70,6 +70,8 @@ fn 入口即停_job完成且会话stopped() { ... }
 //   预置标志 + pending job → worker claim 执行 → 断言：
 //   job status == "completed"；conversation status == "stopped"；
 //   Redis 通道收到 RUN_STARTED + RUN_FINISHED（stopReason == "stopped"），流闭合
+//   **用户输入已随 stopped checkpoint 落盘**（消息表含本次输入 user 消息，无丢失——
+//   步骤 5 设计要点 6：首轮即停时用户消息不能丢）
 
 // chunk 级取消（如可注入短轮询间隔）：
 #[test]
@@ -84,7 +86,7 @@ fn 运行中停止_下一安全点收口() { ... }
 
 ### spec/agent-contract.md
 
-1. **§1 循环结果表**：新增一行 `| Stopped { partial } | /chat/stop 协作式停止（入口/轮头/chunk 安全点触发） | "stopped" |`；「loop MUST 永远以 Completed / Failed / Suspended / BudgetExhausted 之一收口」→ 加入 `Stopped`（六种收口）。
+1. **§1 循环结果表**：新增一行 `| Stopped { partial } | /chat/stop 协作式停止（入口/轮头/chunk 安全点触发） | "stopped" |`；「loop MUST 永远以 Completed / Failed / Suspended / BudgetExhausted 之一收口」→ 加入 `Stopped`（共五种收口变体）。
 2. **§1 最终状态落盘**：status 映射追加 `Stopped → "stopped"`；注明 Stopped 的收口 checkpoint 在安全点完成（run_core 跳过最终 checkpoint，对齐 Suspended）。
 3. **新增「协作式停止」小节**（或并入 §1）：三级安全点（入口原子 DEL / 轮头令牌 / LLM chunk 令牌）；信号载体 `agent:cancel:{conversation_id}`（带 TTL，与状态机解耦）；收口 MUST：部分输出按消息格式落盘、**不产生空消息**、**不破坏 content 结构**（部分工具调用丢弃不落盘，防配对断裂）；终态事件 `RUN_FINISHED { outcome: Success, stopReason: "stopped" }`（outcome 枚举不变）。
 4. **§6 流式事件映射**：`StreamEnd { stop_reason }` 行补注 `"stopped"` 取值（sink 翻译为 RUN_FINISHED + stopReason passthrough，机制已存在、仅取值新增）。
