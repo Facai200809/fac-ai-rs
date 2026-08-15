@@ -48,7 +48,7 @@ docs/external/
 **GET /chat/stream 流程描述**新增：
 
 ```
-1. conversation_id 必填（query 参数），缺失/非数字 → 422；不支持下空参隐式建会话
+1. conversation_id 必填（query 参数），缺失 → 400（axum Query 提取器拒绝）、非数字 → 422（handler 内 Validation）；不支持下空参隐式建会话
 2. 鉴权 + conversation 归属校验（tenant + user + 软删，同 POST）
 3. 订阅 Redis agent:stream:{conversation_id}，订阅建立后先推送一条订阅就绪 RAW 事件
    （{ "type": "RAW", "event": { "type": "subscription-ready", "conversationId": "..." }, "source": "gateway" }）
@@ -82,7 +82,7 @@ docs/external/
 覆盖以下变更（对齐 ADR-026 决策 4/6 与用户确认的产品定位）：
 
 - **新接口形态**：POST /chat 返回 JSON 受理响应（不再返回 SSE）；新增 GET /chat/stream 订阅端点。
-- **新聊天发送时序链**：`POST /conversation/create` 拿 conversation_id → GET /chat/stream 订阅（收到 RAW `subscription-ready` 就绪事件）→ POST /chat 发送 → 事件不漏收。
+- **新聊天发送时序链**：`POST /conversation/create` 拿 conversation_id（响应 DTO `Conversation` 为 snake_case，conversation_id 即 `id` 字段，ADR-015 string 序列化）→ GET /chat/stream 订阅（收到 RAW `subscription-ready` 就绪事件）→ POST /chat 发送 → 事件不漏收。
 - **切窗 / 断连重订阅**：切换历史会话窗口或断连后，重新 GET /chat/stream 即可收**后续**事件；窗口内已发生事件不补发（以 `GET /message/list` REST 拉取兜底）。
 - **SSE 生命周期**：收到 RUN_FINISHED / RUN_ERROR 后流关闭；无 run 期间 keep-alive 长挂；**无 idle 假 RUN_ERROR**——发送侧超时由前端基于 POST 受理响应自行控制。
 - **@ag-ui/client 适配结论**：官方 client 绑定「POST 返回事件流」假设，与新接口形态不符——能适配则适配，不能适配则弃用、前端自封装订阅层（EventSource 原生支持，就绪事件 + run 级关流语义清晰）。
@@ -106,8 +106,11 @@ TOKEN=$(curl -s -X POST http://localhost:8080/auth/login -H 'Content-Type: appli
   -d '{"username":"admin","password":"..."}' | jq -r .token)
 
 # 2. 建会话（POST /conversation/create，JWT 填充归属）
+#    注意：CreateConversationRequest 的 model 为必填字段（非 Option）；响应 DTO Conversation
+#    无 camelCase rename（shared/schema/chat.rs），conversation_id 对应字段为 snake_case 的 `id`
+#    （ADR-015 序列化为 string）。
 CID=$(curl -s -X POST http://localhost:8080/conversation/create -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"title":"时序验收"}' | jq -r .conversationId)
+  -H 'Content-Type: application/json' -d '{"title":"时序验收","model":"deepseek"}' | jq -r .id)
 
 # 3. 先订阅（后台挂起）：首条 data 应为 RAW 订阅就绪事件
 curl -N -H "Authorization: Bearer $TOKEN" "http://localhost:8080/chat/stream?conversation_id=$CID" &
@@ -136,3 +139,5 @@ curl -s -X POST http://localhost:8080/chat -H "Authorization: Bearer $TOKEN" \
 4. **验收覆盖三层**：编译与单测（①）、真库冒烟（②）、接口形态文档与端到端时序（③④）——分别对应「代码正确」、「链路正确」、「接口契约正确」，与 ADR-026 的交付边界（接口形态 + 事件透传正确性）一一对应。
 
 5. **不做（明确排除）**：不实现断连窗口事件补发（无回放，ADR-026 决策）；不实现前端订阅层（前端职责）；不新增任何 DB 表 / 迁移 / 配置项；不触碰 worker / redis 通道 / agent 层。
+
+6. **与 ADR-025 /chat/stop 的衔接（提示，非本计划范围）**：todos/README.md 将 ADR-025/026/027 列为「建议合并实施」，但用户本次需求仅覆盖 ADR-026 拆分；`/chat/stop` 端点当前未实现（src/ 无对应路由）。本计划 §5 端点表只写既有 + 本计划端点，**不**预写 `/chat/stop` 条目（避免契约声明未实现端点）；ADR-025 落地时 §5 端点表需再次更新，属既有迭代流程，本计划仅在此留痕提示。
