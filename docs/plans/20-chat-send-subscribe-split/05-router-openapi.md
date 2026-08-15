@@ -70,7 +70,8 @@ fn chat_run_doc() {}
     responses(
         (status = 200, description = "SSE 流（首条为订阅就绪 RAW 事件，随后为 AG-UI 协议事件，content-type: text/event-stream）",
          content_type = "text/event-stream"),
-        (status = 422, description = "conversation_id 缺失或非数字"),
+        (status = 400, description = "conversation_id 缺失（axum Query 提取器拒绝，handler 未执行）"),
+        (status = 422, description = "conversation_id 非数字"),
         (status = 401, description = "未登录或无权操作此 conversation"),
         (status = 404, description = "conversation 不存在"),
     ),

@@ -62,7 +62,12 @@ pub struct ChatAcceptResponse {
 /// conversation_id 必填，不支持下空参隐式建会话——新会话由前端显式调用
 /// 既有 POST /conversation/create 创建后，凭返回的 conversation_id 建立订阅。
 /// 查询参数沿用项目 snake_case 风格（对齐 /message/list 的 conversation_id 过滤）。
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+///
+/// 必须 derive `IntoParams`（而非仅 `ToSchema`）：步骤 05 的 `#[utoipa::path(params(ChatStreamQuery))]`
+/// 在编译期展开为 `<ChatStreamQuery as utoipa::IntoParams>::into_params(...)`，
+/// utoipa 5.5.0 不存在 `ToSchema → IntoParams` 的自动实现，缺 derive 会编译失败。
+/// 对齐项目既有查询参数模式（`mcp.rs` / `skill.rs` 的 `#[derive(Deserialize, IntoParams)]`）。
+#[derive(Debug, Clone, Deserialize, IntoParams, ToSchema)]
 pub struct ChatStreamQuery {
     /// 会话 ID（十进制字符串，与 ADR-015 string 序列化一致；handler 内 parse 为 i64）
     pub conversation_id: String,
@@ -120,7 +125,7 @@ SSE bridge（步骤 02） ──注入──► subscription_ready_raw()（agui.
 
 3. **雪花 ID string 序列化（ADR-015 红线）**：`conversation_id` / `job_id` 为 i64，序列化时经 `serialize_snowflake_id` 输出 string，OpenAPI 标注 `value_type = String`；请求/查询侧用 String 接收再 parse（与 POST `threadId` 的处理模式一致，请求侧仍按字符串解析避免精度问题）。
 
-4. **查询参数 snake_case**：`ChatStreamQuery` 字段名即 URL 参数名（`?conversation_id=xxx`），不套 camelCase rename——项目查询参数一贯 snake_case（`/message/list?conversation_id=`、`.filters(vec!["user_id"])`），与请求体 AG-UI camelCase（`threadId`）明确区分，前端接入成本最低。
+4. **查询参数 snake_case**：`ChatStreamQuery` 字段名即 URL 参数名（`?conversation_id=xxx`），不套 camelCase rename——项目查询参数一贯 snake_case（`/message/list?conversation_id=`、`.filters(vec!["user_id"])`），与请求体 AG-UI camelCase（`threadId`）明确区分，前端接入成本最低。**注意 `IntoParams` derive 是编译必需**（`params(ChatStreamQuery)` 展开为 `IntoParams::into_params`，utoipa 5.5.0 无 ToSchema 自动实现），实现时同步在 `router.rs` 引入 `use crate::shared::schema::chat::ChatStreamQuery;`。
 
 5. **就绪事件不编 sequence**：sink 侧事件序号从 0 递增（`AtomicU64::new(0)`，RUN_STARTED 即 0）。就绪事件由 gateway 注入、不经 sink，若也带 `sequence: 0` 会造成排序键冲突；且就绪事件恒为订阅首事件（前端收到后才 POST，时序上先于一切 run 事件），按到达顺序消费无歧义。若未来需要统一排序键，可升级为「gateway 维护独立序号空间」——本期不做，记录备查。
 
