@@ -8,7 +8,7 @@
 
 ## 目标
 
-在 shared 层建立产物域基础类型与共用工具：① `ContentBlock` 新增 `Artifact` 变体（消息流展示用）+ `Message::assistant_artifact` 构造器；② `Conversation` DTO 与 conversation entity 同步新增 `artifact_paths` 字段（`Vec<String>`，需 sea-orm `postgres-array` feature 一并开启）；③ 产物路径工具自 `agent/tool/builtin/data.rs` **下沉**到 `shared/schema/artifact.rs`（用户已确认方案 A，write_file/read_file/ls_dir 与 gateway media 路由共用一套），data.rs 改为 import 复用；④ 所有 `ContentBlock` 的 exhaustive match 补齐 Artifact 分支——推理上下文构建处**过滤**（ADR-028 决策 6），展示处**保留**。
+在 shared 层建立产物域基础类型与共用工具：① `ContentBlock` 新增 `Artifact` 变体（消息流展示用）+ `Message::assistant_artifact` 构造器；② `Conversation` DTO 与 conversation entity 同步新增 `artifact_paths` 字段（`Vec<String>`，需 sea-orm `postgres-array` feature 一并开启）；③ 产物路径工具自 `agent/tool/builtin/data.rs` **下沉**到 `shared/schema/artifact.rs`（用户已确认方案 A，write_file/read_file/ls_dir 与 gateway media 路由共用一套），data.rs 改为 import 复用；④ 所有 `ContentBlock` 的 exhaustive match 补齐 Artifact 分支——推理上下文构建处**过滤**（ADR-028 决策 6，块级过滤 + `convert_history_to_genai` 消息级跳过空 parts，见设计要点 2），展示处**保留**。
 
 ---
 
@@ -27,7 +27,7 @@ src/shared/models/
 └── chat.rs                      ← conversation entity 增 artifact_paths: Vec<String>（字段 + feature 同步骤落地）
 src/agent/
 ├── context/compactor.rs         ← estimate_content_block_tokens / serialize_history_for_summary 适配 Artifact（跳过）
-├── provider/core.rs             ← convert_blocks_to_parts 过滤 Artifact 块（不进 LLM 上下文）
+├── provider/core.rs             ← convert_blocks_to_parts 块级过滤 + convert_history_to_genai 消息级跳过空 parts（不进 LLM 上下文）
 ├── store.rs                     ← model_to_message 过滤 Artifact 块（load_recent_messages 恢复路径）
 ├── tool/trait.rs                ← Tool trait 新增 produces_artifact() 标记（默认 false）
 ├── tool/builtin/data.rs         ← 移除本地私有路径工具实现，改 import shared（方案 A）
@@ -170,7 +170,8 @@ fn produces_artifact(&self) -> bool { false }
 |-----------|------|------|
 | `agent/context/compactor.rs` `estimate_content_block_tokens` | `ContentBlock::Artifact { path } => estimate_tokens(path)` | exhaustive match 编译要求；路径极短，按文本估算即可 |
 | `agent/context/compactor.rs` `serialize_history_for_summary` | `ContentBlock::Artifact { .. } => continue`（同 Reasoning） | 产物路径不进摘要输入 |
-| `agent/provider/core.rs` `convert_blocks_to_parts` | 过滤：`filter(|b| !matches!(b, ContentBlock::Artifact { .. }))` | ADR-028 决策 6：run 内新写入的 artifact 消息在 session.history 中，推理前必须剔除，否则 genai 序列化未知块类型报错 |
+| `agent/provider/core.rs` `convert_blocks_to_parts` | 块级过滤：`filter(|b| !matches!(b, ContentBlock::Artifact { .. }))` | ADR-028 决策 6：run 内新写入的 artifact 消息在 session.history 中，推理前必须剔除，否则 genai 序列化未知块类型报错 |
+| `agent/provider/core.rs` `convert_history_to_genai` | **消息级跳过（新增）**：非 System 角色消息转换出的 parts 为空时 `continue` 整条跳过 | 纯 Artifact 消息（content 仅 `[Artifact{path}]`）经块级过滤后 parts = `[]`，若仍构造 `ChatMessage::assistant(MessageContent::from_parts(vec![]))`，genai `MessageContent` 是 `#[serde(transparent)] Vec<ContentPart>`，空 parts 序列化为 `content: []`——多数 provider 拒绝空 content 的 assistant 消息，正是 ADR-028 决策 6 要避免的「provider 序列化报错」变体；两级联：块级过滤保证不泄漏 Artifact 块，消息级跳过保证不产生空 content 请求 |
 | `agent/store.rs` `model_to_message` | 过滤 Artifact 块（`from_value` 后 filter） | ADR-028 决策 6：`load_recent_messages` 恢复路径同步过滤，DB 恢复的历史不含 Artifact 块 |
 | `cli/repl.rs` `format_message` | `ContentBlock::Artifact { path } => format!("[artifact] {path}")` | REPL history 命令可见性，保留展示 |
 
@@ -198,6 +199,7 @@ shared/schema/artifact.rs 路径工具（方案 A 已确认）
 1. **Artifact 块放 shared/schema/chat.rs 而非 agent 层另建**：`ContentBlock` 是 agent 与 gateway 共用的消息领域类型（历史教训：master loop 曾在 agent 另建 Message 造成双套脱节）。artifact 消息要同时被 messages 表 JSONB 存储、gateway `MessageRecord` 回放、前端展示消费——只有扩展现有 shared 类型才能三处同源（复用优先决策树第 2/4 分支：shared 已有实现，直接扩展，无需新建）。
 
 2. **决策 6 的过滤放两处（store 恢复路径 + provider 序列化路径）**：`load_recent_messages`（`model_to_message`）过滤保证跨 run 恢复的历史不含 Artifact 块；`convert_blocks_to_parts` 过滤保证**同一 run 内**新写入的 artifact 消息（已 `session.append`）在下一轮推理时不泄漏给 provider。两处缺一不可：只过滤前者，run 内第二轮推理就会带 Artifact 块；只过滤后者，恢复路径的 token 估算会虚高。
+   **⚠️ 必须配套消息级跳过（review 修订）**：`convert_history_to_genai`（provider/core.rs L396~L429）对每条非 System 消息无条件构造 `ChatMessage`，不做空 parts 防护。`assistant_artifact` 消息的 content 只有 `[Artifact{path}]` 一个块，块级过滤后 parts = `[]`，genai `MessageContent`（`#[serde(transparent)] Vec<ContentPart>`）会序列化为 `content: []`——多数 provider（OpenAI/DeepSeek 兼容）拒绝空 content 的 assistant 消息，直接违背决策 6「不因序列化报错」的意图。故 `convert_history_to_genai` 必须对转换后 parts 为空的非 System 消息 `continue` 整条跳过（消息级过滤），与块级过滤两级联；User/Tool 角色消息理论上不会为空（必有文本），该跳过是纯防御。
 
 3. **展示处保留 Artifact 块**：`cli/repl.rs format_message` 与 gateway `MessageRecord` 不做过滤——artifact 消息的用途就是「前端展示 + 历史回放」（ADR-028 决策 6 原文），只有推理上下文两个入口过滤。
 

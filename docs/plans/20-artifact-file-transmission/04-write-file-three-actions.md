@@ -162,4 +162,8 @@ RAW { type:"artifact-file-written", path:"data.json", source:"artifact" }   ← 
 
 6. **artifact 消息不进 LLM 上下文**：本步骤写入 session.history 的 artifact 消息由步骤 1 的 `convert_blocks_to_parts` 过滤兜底（同 run 下一轮推理）与 `model_to_message` 过滤（跨 run 恢复）——loop_engine 无需感知过滤细节。
 
-7. **`delta_artifacts` 与 `delta_messages` 同生命周期**：都在 run_inner 每轮循环内新建、StepEnd 消费后随循环迭代丢弃——保证每个 checkpoint 只追加本轮新增路径，最终状态 checkpoint（`run_core` 末尾）补空 vec 不重复追加（对齐步骤 3 设计要点 4）。
+7. **`delta_artifacts` 与 `delta_messages` 同生命周期**：都在 run_inner 每轮循环内新建、StepEnd 消费后随循环迭代丢弃——保证每个 checkpoint 只追加本轮新增路径，最终状态 checkpoint（`run()` / `resume_loop()` 末尾）补空 vec 不重复追加（对齐步骤 3 设计要点 4）。
+
+8. **⚠️ 挂起批次边界（待用户确认，review 发现）**：三动作检测位于 FEEDBACK 循环（L941~L973），但挂起检测分支在它之前（L920~L939）——同一轮 `write_file` 成功 + 其他工具挂起（如 `ask_user`）时，循环在挂起分支**提前 return**，FEEDBACK 整体跳过：文件已完整写入，但三动作（事件 / artifact 消息 / artifact_paths）均不触发；且恢复时 `write_file` 不会被重放（挂起清单只含 suspended 结果，`consume_and_replay` 仅 Replay/UseResult/Cancel 挂起调用），产物**永久漏登记**——与需求「write_file 被完整调用成功 → 三动作」存在缺口。已向用户提问，两种处理：
+   - **A（推荐）**：挂起分支 return 前，对 `tool_results` 中「produces_artifact && !is_error && !suspended」的结果先行补执行三动作（复用 `register_written_artifact`；事件即时发；artifact 消息与 paths 随 waiting checkpoint 落库——注意该轮 tool_result 消息按既有 HITL 语义不注入，artifact 消息与 tool_result 在历史中不对称）；
+   - **B**：接受该边界（一期极简，频率极低；恢复后 LLM 重新写文件才登记），在步骤 8 契约文档中显式注明。

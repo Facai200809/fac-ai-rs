@@ -72,7 +72,7 @@ async fn persist_step(
 ) -> anyhow::Result<()> { ... }    // 内部组装 CheckpointDelta 时填充 artifact_paths
 ```
 
-> 同步适配：`run_inner` / `consume_and_replay` / `run_core`（最终状态 checkpoint）的既有 `persist_step` / `checkpoint` 调用点补 `artifact_paths: Vec::new()`（或 `vec![]`）——本步骤只保证签名编译，三动作的实际收集在步骤 4 落地。
+> 同步适配：`run_inner` / `consume_and_replay` 的既有 `persist_step` 调用点补 `artifact_paths: Vec::new()`（或 `vec![]`）；`run()`（loop_engine.rs L308 附近）与 `resume_loop()`（L457 附近）两处**直接构造 `CheckpointDelta`**（不经 persist_step）的调用点同样补 `artifact_paths: Vec::new()`——本步骤只保证签名编译，三动作的实际收集在步骤 4 落地。
 
 ---
 
@@ -102,6 +102,6 @@ run_inner（StepEnd）── persist_step(session, messages, execs, artifact_pat
 
 3. **崩溃语义（Q4 决策的落点）**：事件侧始终即时发送（步骤 4，不依赖事务）；DB 侧 artifact 消息 + artifact_paths 随 StepEnd checkpoint 同事务——崩溃时要么全有要么全无，审计链完整（与轮次消息同语义）。`write_file` 成功到 StepEnd 之间崩溃 → 事件已发但 DB 未登记（毫秒级窗口，Q4 已确认接受；前端可凭 SSE 事件即时展示，刷新后以 artifact_paths 为准）。
 
-4. **`persist_step` 是唯一透传口**：所有运行期 checkpoint 都经 `persist_step`，因此只在它上面加参数即可覆盖 EndTurn / BudgetExhausted / 终止工具 / StepEnd / replay 全部路径；`run_core` 末尾「最终状态落盘」直接构造 `CheckpointDelta`（不经 persist_step），需补 `artifact_paths: Vec::new()`——最终状态 checkpoint 只写状态，不重复追加（路径已在各 StepEnd 追加过）。
+4. **`persist_step` 是唯一透传口**：所有运行期 checkpoint 都经 `persist_step`，因此只在它上面加参数即可覆盖 EndTurn / BudgetExhausted / 终止工具 / StepEnd / replay 全部路径；`run()` 与 `resume_loop()` 末尾「最终状态落盘」各有一处**直接构造 `CheckpointDelta`**（loop_engine.rs L308 / L457，不经 persist_step），两处都需补 `artifact_paths: Vec::new()`（review 修订：原计划只提 run_core 一处，实际有两处）——最终状态 checkpoint 只写状态，不重复追加（路径已在各 StepEnd 追加过）。
 
 5. **纯内存模式不受影响**：`store = None` 时 `persist_step` 早退，artifact_paths 参数只是未使用的入参，零成本。

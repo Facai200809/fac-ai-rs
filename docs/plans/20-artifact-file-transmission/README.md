@@ -33,7 +33,7 @@ src/
 │   ├── tool/builtin/data.rs   ← 路径工具移除本地私有实现，改 import shared（方案 A）
 │   ├── mod.rs / repl.rs       ← ArtifactSink 旁路装配移除（直连 RedisStreamSink）
 │   └── provider/
-│       ├── core.rs            ← convert_blocks_to_parts 过滤 Artifact 块（不进 LLM 上下文）
+│       ├── core.rs            ← convert_blocks_to_parts 块级过滤 + convert_history_to_genai 消息级跳过（Artifact 不进 LLM 上下文）
 │       ├── artifact_sink.rs   ← [DEPRECATED] 标记（代码保留）
 │       ├── artifact_processor.rs / json_extractor.rs / artifact_rule.rs ← [DEPRECATED] 标记
 │       └── stream_sink.rs     ← 零改动（Custom→RAW 翻译已存在，直接复用）
@@ -63,7 +63,7 @@ src/
 | 决策 3（Custom→RAW 单发事件，Q2） | [步骤 4](./04-write-file-three-actions.md)：`event_type = "artifact-file-written"`，payload 仅 path |
 | 决策 4（旧三段式事件 + 旁路废弃，扣性能） | [步骤 6](./06-deprecate-artifact-sink.md)：停用装配、`#[deprecated]` + 文档双标记 |
 | 决策 5（write_file 成功三动作，Q4 随 StepEnd 同事务） | [步骤 4](./04-write-file-three-actions.md)（事件+消息+收集）+ [步骤 3](./03-checkpoint-artifact-paths.md)（同事务落库） |
-| 决策 6（artifact 消息不进 LLM 上下文） | [步骤 1](./01-shared-types.md)：`convert_blocks_to_parts` + `model_to_message` 双处过滤 |
+| 决策 6（artifact 消息不进 LLM 上下文） | [步骤 1](./01-shared-types.md)：`convert_blocks_to_parts` 块级过滤 + `convert_history_to_genai` 消息级跳过空 parts + `model_to_message` 过滤（review 修订：避免空 content assistant 消息） |
 | 用户决策（方案 A：路径工具下沉 shared 共用） | [步骤 1](./01-shared-types.md)（下沉）+ [步骤 5](./05-media-route.md)（gateway 复用） |
 
 ---
@@ -119,3 +119,15 @@ src/
 - **事件与 DB 同源**：单发事件 payload 的 `path` 与 artifact 消息 / artifact_paths 存的是同一份 workspace 相对路径（ADR-028 Q3：不存 URL、前端拼 media URL）
 - **协议合规（红线）**：不新增 AG-UI wire 事件类型——复用 `Custom → RAW` 通道（`coding-rule.md` §13 + ADR-007/012），新事件只是约定固定 `event_type`
 - **复用优先**：`Custom` 事件通道、`resolve_workspace_path` 校验、`OutputTruncator` 截断器、`persist_step` 薄封装全部复用，不另起炉灶；路径工具下沉为**已确认决策**（方案 A），不再有未决复用点
+
+---
+
+## Review 修订记录（facai-review，2026-08-16）
+
+| 位置 | 修订内容 |
+|------|---------|
+| 步骤 1 | **消息级跳过（新增）**：`convert_history_to_genai` 对块级过滤后 parts 为空的非 System 消息整条 `continue`——纯 Artifact 消息会序列化为 `content: []` 的 assistant 消息，多数 provider 拒绝，违背 ADR-028 决策 6 意图（原计划仅块级过滤） |
+| 步骤 3 | 直接构造 `CheckpointDelta` 的调用点由「run_core 一处」修正为「`run()`（L308）与 `resume_loop()`（L457）两处」，均需补 `artifact_paths: Vec::new()` |
+| 步骤 4 | **挂起批次边界（待用户确认 Q2）**：write_file 成功 + 同批其他工具挂起时 FEEDBACK 整体跳过、三动作不触发且恢复不重放 write_file——产物永久漏登记；A 补登记 / B 接受边界，已提问 |
+| 步骤 5 | **管理员豁免（待用户确认 Q1）**：原计划「管理员豁免对齐 chat_run 语义」与事实不符（chat.rs L48-50 无豁免、ADR-028 原文「同其它业务端点」）；豁免与否已提问 |
+| 步骤 7 | 新增用例 `纯artifact消息不产生空content请求`（消息级跳过断言） |
