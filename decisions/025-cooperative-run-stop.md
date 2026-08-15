@@ -24,9 +24,9 @@
 1. **信号载体**：Redis key `agent:cancel:{conversation_id}`，带 TTL 兜底。Gateway `POST /chat/stop` 写入，Worker 消费。信号通道与会话状态机**解耦**——checkpoint 不触碰该 key。
 2. **两级安全点**：
    - **轮次级**：run 入口 + 每轮循环头（REASON 前）检查标志；
-   - **chunk 级**：LLM 流式消费循环内检查，推理途中即可秒级中断（长推理响应性痛点）。
-3. **收口语义**（完整复用既有路径，不新增破坏性逻辑）：检测到标志 → 本轮已产生的内容照常按消息格式落盘 → `persist_step(status="stopped")` → 返回 `LoopOutcome::Stopped` → 发布 `RUN_FINISHED { outcome: Cancelled }`（AG-UI 官方枚举）→ job 标记 `completed`（执行器正常收口）→ conversation 状态置 `stopped`（**启用 DB 既有预留值**，不发明新状态）。
-4. **stop 端点语义**：幂等。仅对 `running` 生效；`waiting` 返回成功并提示走 resume 决策取消挂起；已结束（`completed` / `stopped` / `failed` / `budget_exhausted`）返回成功无副作用。归属校验同 `/chat`。
+   - **chunk 级**：LLM 流式消费循环内检查，推理途中即可秒级中断（长推理响应性痛点）。注：流式 chunk 消费循环位于 provider 层（`chat_stream` 内部），chunk 级检查需向 provider 注入取消检查点（如进程内取消令牌，由 worker 消费 Redis 标志后置位）——安全点**层级**属本决策，注入机制归实现计划。
+3. **收口语义**（完整复用既有路径，不新增破坏性逻辑）：检测到标志 → 本轮已产生的内容照常按消息格式落盘 → `persist_step(status="stopped")` → 返回 `LoopOutcome::Stopped` → 发布 `RUN_FINISHED { outcome: Success, stopReason: "stopped" }`（AG-UI 官方 outcome 枚举 + 既有 passthrough 扩展字段，对齐 ADR-012）→ job 标记 `completed`（执行器正常收口）→ conversation 状态置 `stopped`（**启用 DB 既有预留值**，不发明新状态）。
+4. **stop 端点语义**：幂等。仅对 `running` 生效；`waiting` 返回成功并提示走 resume 决策取消挂起（注：取消挂起仅将挂起工具以「已取消」错误收尾，run 随后可能继续，并非停止 run）；已结束（`completed` / `stopped` / `failed` / `budget_exhausted`）返回成功无副作用。归属校验同 `/chat`。**已知限制**：job 入队后、worker claim 前（conversation 尚非 `running`）的 stop 为无副作用成功，不拦截待执行 run——是否覆盖该窗口另行决策（见修订记录）。
 5. **新 run 启动时清除残留取消标志**（状态机守卫保证此时旧 run 必已收口），防旧标志误杀新 run；TTL 兜底 worker 崩溃未消费的悬挂标志。
 6. **`stopped` 为终态**：后续 `/chat` 准入恢复（对齐既有状态机校验，无需新增逻辑）。
 7. **SSE 断连不自动触发停止**：SSE 是观察窗口而非生命周期所有者（对齐 ADR-014 解耦设计）。刷新/网络抖动不应误杀任务；前端可在自身断连策略中主动调 `/chat/stop`。断连后事件可见性由 ADR-026 的独立订阅端点（GET /chat/stream）恢复——可随时重新订阅接收**后续**事件，但断连窗口内已发生的事件仍无回放（彻底回放另行决策，ADR-018 预留）。
@@ -45,7 +45,7 @@
 
 1. **工程前提**：tokio 无稳定协程 ID、claim 队列无定向路由能力，方案 B 的两个前提都不成立，非权衡问题而是可行性问题。
 2. **invariant 保持**：协作式走正常收口，事务性 checkpoint（唯一写入口）、job 状态、会话状态机、AG-UI 终态事件全部完整——这是本项目最看重的一致性保证。
-3. **契约成本最低**：`stopped` 为 DB 契约既有预留值，AG-UI `RunFinished` outcome 官方枚举含 `cancelled`（当前 `AguiOutcome` 未建模该变体，本决策补齐）——两侧都走"官方/既有"枚举，零私有扩展（满足 ADR-012）。
+3. **契约成本最低**：`stopped` 为 DB 契约既有预留值；AG-UI `RunFinished` outcome 官方枚举仅 `success` / `interrupt`（**无 `cancelled`**），停止表达复用既有模式——`outcome: Success` + passthrough 扩展字段 `stopReason: "stopped"`（与 `end_turn` / `interrupt` 同构，`AguiOutcome` 不新增变体）——两侧零私有扩展（满足 ADR-012）。
 4. **信号与状态解耦**：Redis key 与 conversation.status 分离，避免方案 C 的覆盖竞态；Redis 已是事件流核心依赖，非新增单点。
 5. **响应性达标**：chunk 级安全点覆盖 LLM 推理期（用户感知最长的阶段），轮次级兜底工具与间隙；硬掐唯一的真实优势（即时性）被覆盖到可感知水平。
 6. **幂等与竞态封闭**：重复 stop、已结束后 stop、stop 与自然完成竞态（残留标志由新 run 启动清除 + TTL 兜底）均有确定性语义。
@@ -56,7 +56,7 @@
 - 用户获得确定性、幂等的停止能力；失控 run 不再依赖成本上限兜底。
 - 停止点数据完整落盘（含 chunk 级部分输出），历史可查、后续 run 上下文连续。
 - 多 worker 部署无路由问题，无需 worker 身份体系。
-- `AguiOutcome` 补齐官方 `Cancelled` 变体，AG-UI 合规性增强。
+- AG-UI 合规性保持：`RUN_FINISHED` 沿用官方 outcome 枚举（`Success`）+ `stopReason: "stopped"` 扩展字段，前端可区分「用户停止」与「正常完成」，零私有扩展（对齐 ADR-012）。
 - 收口路径全复用，新增逻辑集中在安全点检查与收口映射，可测性好（确定性路径）。
 
 ## 负面后果与缓解
@@ -72,7 +72,7 @@
 - **断连窗口事件丢失不随本决策解决**：为既有独立缺口。
   - 缓解：ADR-018 已预留快照协议位，断线重连恢复另行决策。
   - 修订 2026-08-14（ADR-026）：发送/订阅拆分后断连可重新订阅，"断连后后续事件永久失明"已消除；但断连窗口内已发生的事件仍无回放（pub/sub 无持久化），彻底解决仍需 ADR-018 预留的回放/快照通道。
-- **契约级变更**：conversation 状态机启用 `stopped`、新增 `/chat/stop` 端点、`LoopOutcome` 新增 `Stopped` 变体，需经 /facai-contract 同步 `spec/`（agent / api / database 三处）。
+- **契约级变更**：conversation 状态机启用 `stopped`、新增 `/chat/stop` 端点、`LoopOutcome` 新增 `Stopped` 变体（agent-contract §1 收口枚举同步）、`RUN_FINISHED.stopReason` 新增 `"stopped"` 取值（outcome 枚举不变），需经 /facai-contract 同步 `spec/`（agent / api / database 三处）。
 
 ---
 
@@ -82,3 +82,4 @@
 |------|---------|
 | 2026-08-14 | 初次建档：协作式停止 run，Redis 标志 + 两级安全点，启用预留状态 `stopped`，SSE 断连不联动 |
 | 2026-08-14 | 修订（ADR-026 联动）：决策 7 与断连负面后果的接口形态更新——SSE 拆至 GET /chat/stream，断连可重连订阅；结论不变（断连不联动 stop） |
+| 2026-08-16 | 修订（审查合规修正 + 澄清）：AG-UI 官方 outcome 仅 success/interrupt（无 cancelled）——决策 3/理由 3/正面后果改为 `RUN_FINISHED { outcome: Success, stopReason: "stopped" }`，AguiOutcome 不新增 Cancelled 变体（对齐 ADR-012）；决策 2 补注 chunk 级安全点位于 provider 流式消费循环（需注入取消检查点，层级归本决策、机制归计划）；决策 4 澄清 waiting 取消挂起语义（取消挂起 ≠ 停止 run）并标注 pending 窗口 stop 失效为已知限制，是否覆盖该窗口待决策 |
