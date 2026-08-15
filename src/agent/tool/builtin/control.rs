@@ -22,7 +22,7 @@ impl Tool for FinishTool {
     }
 
     fn description(&self) -> &str {
-        "任务完成时调用此工具。提供最终输出摘要，调用后 loop 终止。"
+        "任务完成时调用此工具。提供最终输出摘要（summary 将物化为最终回复消息），调用后 loop 终止。"
     }
 
     fn schema(&self) -> serde_json::Value {

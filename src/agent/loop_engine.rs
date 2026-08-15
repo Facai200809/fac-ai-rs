@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Context;
+use uuid::Uuid;
 
 use crate::agent::context::{builder::ContextBuilder, compactor, memory_injector::{MemoryInjection, MemoryInjector}, truncator::OutputTruncator, ContextConfig};
 use crate::agent::external::mcp::McpRuntimeConfig;
@@ -579,6 +580,50 @@ impl LoopEngine {
         Ok(())
     }
 
+    /// finish summary 物化为一条独立的 assistant text 消息（ADR-027 决策 2）
+    ///
+    /// - `summary` 经 `OutputTruncator` 截断（对齐工具输出截断策略，ADR-027 负面后果第 3 条），
+    ///   截断产物文本与后续 TEXT_MESSAGE 事件载荷同源（事件/落库一份文本）
+    /// - 坐标为 finish 轮坐标 `(batch, turn)`，与 finish 轮 assistant(tool_use) / tool_result 同坐标
+    /// - 返回 `(消息, 截断文本)`——截断文本供 `emit_text_message` 复用，避免截断重复计算
+    fn materialize_finish_summary(
+        &self,
+        summary: &str,
+        workspace: &std::path::Path,
+        batch: usize,
+        turn: usize,
+    ) -> anyhow::Result<(Message, String)> {
+        // 截断：超阈值落盘 + 占位符；未超限原样返回（复用既有 OutputTruncator，不新造截断逻辑）
+        let truncated = self.output_truncator.truncate("finish", summary, workspace);
+        let msg = Message::assistant_text(truncated.text.clone()).with_coord(batch as i32, turn as i32);
+        Ok((msg, truncated.text))
+    }
+
+    /// 发布一条完整文本消息的 TEXT_MESSAGE_START → CONTENT → END 事件序列
+    ///
+    /// - 分配独立 message_id（UUID），返回该 id（供调用方关联，当前无 DB 关联，对齐 Provider 行为）
+    /// - 经 `self.emit_event` 发布（复用 provider::emit_event 的重试策略：Start/End 关键事件重试、Delta 不重试）
+    /// - 供 finish 物化等「非 Provider 流式产出」的完整文本事件发布复用（Provider 流式路径不受影响）
+    async fn emit_text_message(&self, text: &str) -> String {
+        let message_id = Uuid::new_v4().to_string();
+        self.emit_event(AgentStreamEvent::TextStart {
+            message_id: message_id.clone(),
+            meta: None,
+        })
+        .await;
+        self.emit_event(AgentStreamEvent::TextDelta {
+            message_id: message_id.clone(),
+            delta: text.to_string(),
+        })
+        .await;
+        self.emit_event(AgentStreamEvent::TextEnd {
+            message_id: message_id.clone(),
+            whole: Some(text.to_string()),
+        })
+        .await;
+        message_id
+    }
+
     /// 消费恢复决策并重放挂起调用（演进重构步骤 5）
     ///
     /// 在 `run()` 恢复阶段调用：`Waiting` 状态 + 决策表有未消费决策时，
@@ -927,8 +972,10 @@ impl LoopEngine {
                 session.append(msg);
             }
 
-            // ── 终止工具检查 ──
-            // finish 等终止工具调用后直接结束循环（最终状态由 run() 末尾 checkpoint）
+            // ── 终止工具检查（ADR-027：落库 + 物化）──
+            // finish 等终止工具触发后：先物化 summary 为独立 assistant text 消息并发布
+            // TEXT_MESSAGE 三段式事件，再补一次 StepEnd checkpoint 全量落库（finish 轮
+            // assistant + tool_result + 物化消息），最后返回 Completed（最终状态由 run() 末尾 checkpoint 落）。
             for call in &response.tool_calls {
                 if let Some(tool) = self.registry.get(&call.name) {
                     if tool.is_terminal() {
@@ -938,6 +985,23 @@ impl LoopEngine {
                             .map(|r| r.content.clone())
                             .unwrap_or_default();
                         tracing::info!(tool = %call.name, "终止工具触发，循环结束");
+
+                        // summary 非空 → 物化独立 assistant text 消息（ADR-027 决策 2/4）
+                        if !text.is_empty() {
+                            let (msg, truncated_text) = self
+                                .materialize_finish_summary(&text, &session.workspace, batch, turn)?;
+                            // ADR-027 决策 3：物化消息走既有 TEXT_MESSAGE 三段式（独立 messageId，零新事件类型）
+                            // 事件先发、消息后落（与 EndTurn 路径时序观感一致；persist_step 失败时前端也已见最终文本）
+                            self.emit_text_message(&truncated_text).await;
+                            delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
+                            session.append(msg);
+                        }
+
+                        // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 物化消息）全量落库
+                        // status = "running"（与 EndTurn 路径一致）；最终 "completed" 由 run_core 末尾 checkpoint 落
+                        self.persist_step(session, delta_messages, delta_execs, "running", None)
+                            .await?;
+
                         return Ok(LoopOutcome::Completed { text });
                     }
                 }

@@ -55,6 +55,11 @@ StepEnd checkpoint()（唯一写入口，单事务：
 |------|----------|-------------|
 | `Completed { text }` | `stop_reason == EndTurn` | `"completed"` |
 | `Completed { text }` | 终止工具（`finish`）触发 | `"completed"` |
+
+> **finish 物化不变式（ADR-027）**：`LoopOutcome::Completed { text }` 的最终文本
+> **MUST** 恒有一条 assistant text 消息承载——EndTurn 路径该消息天然存在；
+> finish 路径 **MUST** 将 `summary` 物化为独立 assistant text 消息（与 finish 轮同坐标同事务）。
+> `summary` 为空串时 **MUST** 跳过物化（不产生空消息），事件侧同样不发。
 | `Completed { text }` | `stop_reason` 非 `ToolUse` 非 `EndTurn`（如 `MaxTokens`） | `"completed"` |
 | `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限 | `"budget_exhausted"` |
 | `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
@@ -542,7 +547,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `web_search` | web | ✓ | | 调用自托管 SearXNG 元搜索 API（未配置后端时降级报错） |
 | `memory_read` | memory | ✓ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式降级为空读 |
 | `memory_write` | memory | ✗ | | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem_hot），纯内存模式跳过写入 |
-| `finish` | control | ✗ | ✓ | 终止循环 |
+| `finish` | control | ✗ | ✓ | 终止循环；summary 物化为独立 assistant text 消息并走 TEXT_MESSAGE 三段式事件 |
 | `ask_user` | control | ✗ | ✗ | 挂起循环，等待用户决策（见"工具挂起信号"） |
 | `activate_skill` | skill | ✓ | | catalog 非空时注册；`name` 参数 schema 用 enum 枚举全部技能名（防幻觉）；激活幂等只读 |
 
@@ -550,6 +555,11 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - `finish` 的 `is_terminal()` 返回 `true`；`ask_user` 不再是终止工具（`is_terminal() == false`，改为挂起语义）。
 - LoopEngine 在 DISPATCH 后检测到终止工具调用（`finish`）**MUST** 提取结果内容退出循环，返回 `LoopOutcome::Completed`。
+- 终止工具触发后、退出循环前 **MUST** 执行一次 StepEnd checkpoint（唯一写入口不变）：
+  finish 轮 assistant（reasoning + tool_use）与 tool_result 全量落库，**MUST NOT** 丢弃。
+- 非空 `summary` **MUST** 物化为一条独立 assistant text 消息（与 finish 轮同坐标、同事务），
+  并以 `TEXT_MESSAGE_START → CONTENT → END` 三段式事件发布（独立 messageId，零新事件类型）。
+- 空 `summary` **MUST** 跳过物化与事件发布，但 finish 轮消息仍 **MUST** 落库。
 - 检测到挂起信号（`ToolResult.suspended == true` 或 Hook `Suspend` 决策）**MUST** 停止本轮并返回 `LoopOutcome::Suspended`，run 状态置为 `waiting`（见 §1）。
 - 终止 / 挂起检查 **MUST** 在 FEEDBACK（tool_result 注入上下文）之后执行。
 

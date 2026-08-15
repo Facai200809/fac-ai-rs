@@ -14,12 +14,13 @@ use crate::agent::hook::{
     Hook, HookContext, HookDecision, HookEngine, HookPoint, InferenceRequest,
 };
 use crate::agent::loop_engine::{plan_replay, LoopEngine, LoopOutcome, ResumePlan};
-use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason};
+use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SessionConfig, SuspendedCall};
 use crate::agent::tool::builtin::control::FinishTool;
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
-use crate::shared::schema::chat::{ConversationHistory, MessageRole, ToolCall, ToolResult};
+use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall, ToolResult};
+use crate::shared::schema::stream::AgentStreamEvent;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -228,6 +229,45 @@ fn tc(id: &str, name: &str) -> ToolCall {
         id: id.into(),
         name: name.into(),
         args: json!({"input": "hello"}),
+    }
+}
+
+/// 构造 finish 工具调用响应（summary 参数可配，供终止路径用例复用）
+fn finish_use(summary: &str) -> ProviderResponse {
+    tool_use(vec![ToolCall {
+        id: "call_finish".into(),
+        name: "finish".into(),
+        args: json!({ "summary": summary }),
+    }])
+}
+
+// ════════════════════════════════════════════════════════════════
+// RecordingSink——录制发布的事件序列（纯内存断言用）
+// ════════════════════════════════════════════════════════════════
+
+/// 录制 sink：捕获 LoopEngine 发布的事件序列（纯内存断言用，仅测试内使用不 pub）
+struct RecordingSink {
+    events: Mutex<Vec<AgentStreamEvent>>,
+}
+
+impl RecordingSink {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 返回当前已录制的事件快照
+    fn snapshot(&self) -> Vec<AgentStreamEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl StreamEventSink for RecordingSink {
+    async fn emit(&self, event: AgentStreamEvent) -> anyhow::Result<()> {
+        self.events.lock().unwrap().push(event);
+        Ok(())
     }
 }
 
@@ -640,14 +680,7 @@ async fn 空文本响应_提前终止不产生空消息() {
 #[tokio::test]
 async fn 终止工具finish触发循环结束() {
     // MockProvider 先返回 finish 工具调用，再返回 EndTurn（不应被调用）
-    let provider = MockProvider::new(vec![
-        tool_use(vec![ToolCall {
-            id: "call_finish".into(),
-            name: "finish".into(),
-            args: json!({"summary": "任务已完成，结果如下..."}),
-        }]),
-        end_turn("不应到达"),
-    ]);
+    let provider = MockProvider::new(vec![finish_use("任务已完成，结果如下..."), end_turn("不应到达")]);
 
     let registry = ToolRegistry::new();
     registry.register(Arc::new(FinishTool));
@@ -670,7 +703,137 @@ async fn 终止工具finish触发循环结束() {
         "finish 工具应触发 Completed，实际：{outcome:?}"
     );
     // 只调用了 1 次 LLM（finish 后直接终止，不进入第二轮）
-    // system + user + assistant(tool_use) + tool_result = 4
+    // system + user + assistant(tool_use) + tool_result + 物化 assistant(text) = 5（ADR-027）
+    assert_eq!(session.history.messages.len(), 5);
+    // 物化消息形态：最后一条为 assistant text 消息，文本与 summary 一致（恒有消息承载不变式）
+    let last = session.history.messages.last().unwrap();
+    assert!(matches!(last.role, MessageRole::Assistant));
+    assert!(
+        matches!(&last.content[..], [ContentBlock::Text { text }] if text == "任务已完成，结果如下..."),
+        "物化消息应为 assistant text 块，实际：{:?}",
+        last.content
+    );
+}
+
+#[tokio::test]
+async fn finish物化消息发布text_message三段式事件() {
+    // MockProvider 返回 finish 调用（summary = "最终答案"）
+    let provider = MockProvider::new(vec![finish_use("最终答案")]);
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(FinishTool));
+
+    // 用 RecordingSink 捕获事件序列
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "完成任务").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text == "最终答案"));
+
+    // 筛选 Text 系列事件（三段式）
+    let events = sink.snapshot();
+    let text_events: Vec<&AgentStreamEvent> = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AgentStreamEvent::TextStart { .. }
+                    | AgentStreamEvent::TextDelta { .. }
+                    | AgentStreamEvent::TextEnd { .. }
+            )
+        })
+        .collect();
+
+    // 1. Start / Delta / End 三段齐全
+    let start_id = text_events
+        .iter()
+        .find_map(|e| match e {
+            AgentStreamEvent::TextStart { message_id, .. } => Some(message_id.clone()),
+            _ => None,
+        })
+        .expect("应存在 TextStart 事件");
+    let (delta_id, delta) = text_events
+        .iter()
+        .find_map(|e| match e {
+            AgentStreamEvent::TextDelta { message_id, delta } => {
+                Some((message_id.clone(), delta.clone()))
+            }
+            _ => None,
+        })
+        .expect("应存在 TextDelta 事件");
+    let (end_id, whole) = text_events
+        .iter()
+        .find_map(|e| match e {
+            AgentStreamEvent::TextEnd { message_id, whole } => {
+                Some((message_id.clone(), whole.clone()))
+            }
+            _ => None,
+        })
+        .expect("应存在 TextEnd 事件");
+
+    // 2. 三者 message_id 一致（独立 messageId，三段同源）
+    assert_eq!(start_id, delta_id, "TextStart / TextDelta 应共用同一 message_id");
+    assert_eq!(start_id, end_id, "TextStart / TextEnd 应共用同一 message_id");
+
+    // 3. Delta 载荷与 summary 一致
+    assert_eq!(delta, "最终答案");
+
+    // 4. End 携带完整文本（与 Delta / 落库消息同源）
+    assert_eq!(whole, Some("最终答案".to_string()));
+
+    // 5. TEXT 段位于 TOOL_CALL 系列之后（事件序：工具结果 → 物化文本）
+    let tool_result_pos = events.iter().position(|e| matches!(e, AgentStreamEvent::ToolResult { .. }));
+    let text_start_pos = events.iter().position(|e| matches!(e, AgentStreamEvent::TextStart { .. }));
+    if let (Some(tp), Some(sp)) = (tool_result_pos, text_start_pos) {
+        assert!(sp > tp, "TEXT_MESSAGE 段应位于 TOOL_CALL 系列之后");
+    }
+}
+
+#[tokio::test]
+async fn finish空summary跳过物化且不发事件() {
+    // MockProvider 返回 finish 调用（summary = ""）
+    let provider = MockProvider::new(vec![finish_use("")]);
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(FinishTool));
+
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "完成任务").await.unwrap();
+
+    // 1. outcome 为 Completed 且 text 为空
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text.is_empty()));
+
+    // 2. 无任何 Text 系列事件（跳过物化 → 不发事件）
+    let events = sink.snapshot();
+    assert!(
+        !events.iter().any(|e| {
+            matches!(
+                e,
+                AgentStreamEvent::TextStart { .. }
+                    | AgentStreamEvent::TextDelta { .. }
+                    | AgentStreamEvent::TextEnd { .. }
+            )
+        }),
+        "空 summary 不应发布 TEXT_MESSAGE 事件，实际事件：{events:?}"
+    );
+
+    // 3. 消息数 = 4（无物化消息，但 finish 轮 assistant(tool_use) + tool_result 保留落库）
     assert_eq!(session.history.messages.len(), 4);
 }
 
