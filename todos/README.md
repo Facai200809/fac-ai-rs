@@ -29,7 +29,7 @@
 
 ### 3. [ADR-025：协作式停止 Run](../decisions/025-cooperative-run-stop.md)（新增能力）
 
-- [ ] Redis 取消标志 `agent:cancel:{conversation_id}`（TTL 兜底；run 入口原子 DEL 判定即停，收口删除防残留）
+- [ ] Redis 取消标志 `agent:cancel:{conversation_id}`（POST /chat 入队清除 + run 入口原子 DEL 判定即停 + 收口删除；TTL 兜底降级为卫生性清理）
 - [ ] 两级安全点：run 入口原子 DEL + 每轮循环头；LLM 流式消费循环 chunk 级检查
 - [ ] `LoopOutcome::Stopped` 变体 + 收口映射（persist_step(status="stopped") → RUN_FINISHED { outcome: Success, stopReason: "stopped" } → job completed → conversation stopped）
 - [ ] POST /chat/stop 端点（幂等；未收口 job（pending/claimed）写入标志 / waiting 提示走 resume / 已结束不写标志）
