@@ -115,5 +115,6 @@ chat_run handler
 3. **`has_unclosed_job` 放 gateway 而非 `shared/db`**：查询需引用 `run_job` entity，而 `shared/db` 不得依赖 `shared/models`（ARCHITECTURE §3.2.4，db 层仅泛型 CRUD）；gateway handler 已有直连 entity 查询的先例（`conversation::Entity::find_by_id`）。放在 `chat.rs` 内与 `/chat/stop` 同文件共享，满足「同一查询点」（决策 9）。
 4. **422 复用 `ApiError::Validation`**：error.rs 中 Validation 已映射 `UNPROCESSABLE_ENTITY`（422），且现行 `running`/`waiting` 拦截即用它——未收口 job 拦截复用同一变体（新消息文案区分），零 error.rs 改动。running 拦截与未收口 job 拦截并存：running 必伴随 claimed job（功能上被 4c 覆盖），但保留 4a 以给出更具体的「正在运行中」提示；4c 独立覆盖 pending/claimed 窗口（status 尚未 running 处）。
 5. **软删过滤**：`has_unclosed_job` 必须过滤 `deleted_at IS NULL`——旧 job 软删后不构成未收口，否则历史删除记录会永久阻塞新入队（对停职/清理场景）。
-6. **复用优先**：`clear_cancel_flag` 直接复用步骤 1 原语；AppState 增 `redis_pool` 复用 `connector::create_pool` 全局池（gateway 与 agent 同进程共享同一 Redis 池缓存，零新增连接管理）。
+6. **复用优先**：`clear_cancel_flag` 直接复用步骤 1 原语；AppState 增 `redis_pool` 复用 `connector::create_pool` 全局池——`create_pool` 是**进程级**全局缓存（gateway / worker 为独立进程，各自进程内 handler / sink 共享同一 URL 的池，零新增连接管理）。
 7. **resume job 同样执行入队清除**：决策 8 明确「run 与 resume 两类 job 统一处理」——`chat_run` 中 DEL 在 job_type 分支之后、insert 之前，天然覆盖两类。
+8. **检查-插入非原子（TOCTOU，已知限制，如实记录）**：`has_unclosed_job` 的 SELECT 与 `operator::insert` 之间无锁、无 DB 约束——极端并发双 POST（同会话）可双双通过 422 检查、各插入一个 job，产生同会话两个未收口 job，动摇决策 5「stop 标志消费对象唯一」的论断。该竞态与既有 `running` 状态检查（先读后写）同款，属应用层先读后写固有形态；本期按既有语义接受（前端发送受控、worker 串行消费 pending），**不作为阻断**。如需根治需部分唯一索引迁移（`agent_run_jobs(conversation_id) WHERE status IN ('pending','claimed') AND deleted_at IS NULL`），属「无新迁移」范围之外的后续决策，本计划不引入。

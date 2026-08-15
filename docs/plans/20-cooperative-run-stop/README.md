@@ -27,7 +27,12 @@ src/
 │   ├── loop_engine.rs                ← 扩展：LoopOutcome::Stopped + 三级安全点 + 收口映射 + 终态事件
 │   ├── provider/trait.rs             ← 扩展：LlmProvider::chat_stream_cancellable（默认退化为 chat_stream）
 │   ├── provider/core.rs              ← 扩展：GenaiProvider chunk 级取消检查 + 部分输出组装
+│   ├── mod.rs                        ← 扩展：print_outcome 补 Stopped 分支（CLI 穷尽 match，编译必须）
 │   └── repl.rs                       ← 扩展：AgentSession::new_persistent 装配 RunCancel；chat/resume 挂 watcher
+├── worker/
+│   └── mod.rs                        ← 扩展：handle_outcome 增加 Stopped 分支
+├── cli/
+│   └── repl.rs                       ← 扩展：handle_outcome 补 Stopped 分支（REPL 穷尽 match，编译必须）
 └── test/
     ├── unit/
     │   ├── cancel.rs                 ← 新增：RunCancel 令牌语义 / watcher 生命周期
