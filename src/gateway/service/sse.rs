@@ -12,7 +12,7 @@
 //! 设计要点：
 //! - pub/sub 使用专用连接（不走 deadpool 连接池，pub/sub 需独占连接）
 //! - 后台 tokio::task 消费 redis 消息推入 mpsc channel，axum SSE 读取 channel 发送给客户端
-//! - 客户端断开 → receiver drop → sender send 返回 Err → 后台任务自动退出
+//! - 客户端断开 → receiver drop → 后台任务经 tx.closed() 或 send 失败感知并退出（redis 订阅自动取消）
 //! - keep_alive：15s 发送 SSE comment 防代理超时
 
 // selfcheck:ignore-coverage — SSE handler 含网络 IO，集成测试覆盖
@@ -37,8 +37,8 @@ const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// 3. 订阅成功 → 注入订阅就绪 RAW 事件（`subscription_ready_raw`，尽力而为）
 /// 4. 每条 redis 消息原样 JSON 作为 SSE data（agent 侧已完成 AG-UI 编码）
 /// 5. 检测 RUN_FINISHED / RUN_ERROR → 发送后关闭流
-/// 6. 客户端断开 → receiver drop → sender send 返回 Err → 后台任务退出
-/// 7. 无 idle 超时：无 run 期间 keep-alive（15s）长挂连接
+/// 6. 客户端断开 → receiver drop → 后台任务经 `tx.closed()` / send 失败感知并退出
+/// 7. 无 idle 超时：无 run 期间 keep-alive（15s）长挂连接（仅客户端在线时保持）
 ///
 /// # 参数
 /// - `redis_url`：Redis 连接 URL（AppState.redis_url）
@@ -88,30 +88,41 @@ pub fn create_agui_sse_stream(
         // 消费循环（ADR-026：移除 idle 超时，无事件期间无限等待 keep-alive 长挂）
         // - 收到消息 → 原样转发；is_terminal → 发送后 break
         // - 流结束（redis 连接断开，Ok(None)）→ break
-        // - 客户端断开 → tx.send 返回 Err → break
+        // - 客户端断开 → tx.send 返回 Err → break；无后续消息时经 tx.closed() 及时退出
+        //   （移除 idle 超时后若只靠 send 失败感知断开，客户端断开后无消息到达时
+        //     后台任务会永久阻塞在 stream.next() 上，泄漏 redis 订阅连接——api-contract
+        //     §5 声明「客户端断开 → 后台 redis 订阅自动取消」，必须闭环）
         let mut stream = pubsub.on_message();
         loop {
-            match stream.next().await {
-                // 收到消息
-                Some(msg) => {
-                    let payload: String = match msg.get_payload() {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    };
+            tokio::select! {
+                msg = stream.next() => {
+                    match msg {
+                        // 收到消息
+                        Some(msg) => {
+                            let payload: String = match msg.get_payload() {
+                                Ok(p) => p,
+                                Err(_) => continue,
+                            };
 
-                    // 原样转发（已经是 AG-UI 事件 JSON）
-                    let event = Event::default().data(&payload);
-                    if tx.send(Ok(event)).await.is_err() {
-                        break; // 客户端断开
-                    }
+                            // 原样转发（已经是 AG-UI 事件 JSON）
+                            let event = Event::default().data(&payload);
+                            if tx.send(Ok(event)).await.is_err() {
+                                break; // 客户端断开
+                            }
 
-                    // 终态检测——发送后关闭流
-                    if is_terminal(&payload) {
-                        break;
+                            // 终态检测——发送后关闭流
+                            if is_terminal(&payload) {
+                                break;
+                            }
+                        }
+                        // 流结束（redis 连接断开）
+                        None => {
+                            break;
+                        }
                     }
                 }
-                // 流结束（redis 连接断开）
-                None => {
+                // 客户端断开：SSE 消费端（receiver）随 HTTP 连接释放而 drop，此处即刻退出
+                _ = tx.closed() => {
                     break;
                 }
             }
