@@ -1,10 +1,10 @@
 # ADR-013：ArtifactSink 产物流拦截器
 
-> **状态**：Accepted
+> **状态**：Deprecated（废弃）
 > **日期**：2026-08-09
 > **取代**：无
-> **被取代**：无
-> **关联决策**：ADR-007（AG-UI wire 格式）、ADR-012（AG-UI 协议合规红线）
+> **被取代**：`Deprecated by 028-artifact-file-transmission`（2026-08-16）
+> **关联决策**：ADR-007（AG-UI wire 格式）、ADR-012（AG-UI 协议合规红线）、ADR-028（本决策被其取代）
 
 ---
 
@@ -66,3 +66,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-09 | 初次建档：ArtifactSink 装饰器 + mpsc channel 旁路 + DSL 驱动，产物事件经 RAW 透传 |
+| 2026-08-16 | **废弃**：三段式 RAW 产物事件机制与 ArtifactSink 旁路被 ADR-028 取代（产物改走 media 路径 + 单发事件）。代码与 `agent_artifact_rules` 表**保留不删**，agent 启动时不再装配 ArtifactSink 装饰器，省旁路开销；本 ADR 状态改为 Deprecated |
