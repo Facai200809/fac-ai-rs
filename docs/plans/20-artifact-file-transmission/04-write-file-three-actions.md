@@ -1,7 +1,8 @@
 # 步骤 4：write_file 完整成功后三动作（单发事件 + artifact 消息 + paths 收集）
 
 > 文件：`src/agent/loop_engine.rs`
-> 依赖：[步骤 1](./01-shared-types.md)（Artifact 块 / 构造器 / 常量 / 路径工具）、[步骤 3](./03-checkpoint-artifact-paths.md)（persist_step 支持 artifact_paths）
+> 依赖：[步骤 1](./01-shared-types.md)（Artifact 块 / 构造器 / 常量 / 路径工具，方案 A 已确认）、[步骤 3](./03-checkpoint-artifact-paths.md)（persist_step 支持 artifact_paths）
+> 决策依据：ADR-028 决策 3（Q2：Custom→RAW 单发事件，event_type 固定）、决策 5（write_file 完整成功后三动作）、Q3（事件与 artifact_paths 同存 workspace 相对路径）
 
 ---
 
