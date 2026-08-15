@@ -17,25 +17,27 @@
 
 ## 决策
 
-1. **产物文件经 media 路径暴露（一期极简）**：把 workspace 挂一个 media 路径，允许前端经 URL 访问产物文件。本 ADR 以推荐方案记录：**gateway 静态媒体路由直读 workspace 文件**（JWT 鉴权 + 会话归属校验 + 路径越界防护，复用工具层路径校验思路）；备选为引入对象存储（MinIO/S3/OSS），写入后上传、URL 指向对象存储。**待确认（Q1）**。
-2. **conversations 表新增 `artifact_paths text[]` 列**：会话级产物路径索引，默认空数组；每次 `write_file` 完整成功后追加一条。前端刷新 / 断连重订阅（ADR-026）后可凭此恢复产物清单。`artifact_paths` 与 SSE 事件中 path 的形态（相对路径 / 完整 URL）**待确认（Q3）**，推荐存 workspace 相对路径、由前端拼 media URL。
-3. **新增单发产物 SSE 事件**：文件写完后发**一个**一次性事件，只携带产物路径/链接（不携带内容、非三段式），与旧三段式产物事件在 `event_type` 上区分。事件形态**待确认（Q2）**，推荐复用既有 `Custom → RAW` 通道：内部 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path } }` 翻译为 `RAW { source: "artifact", event: { type: "artifact-file-written", path } }`——符合 ADR-007/012（RAW 承载自定义扩展），零新 wire 事件类型。
+1. **产物文件经 gateway 静态 media 路由暴露（一期极简，Q1 已确认）**：把 workspace 挂一个 media 路径，允许前端经 URL 访问产物文件。确认采用 **gateway 静态媒体路由直读 workspace 文件**（`GET /media/...`，JWT 鉴权 + 会话归属校验 + 路径越界防护，复用工具层路径校验思路）——一期最简、零新增依赖。备选的对象存储（MinIO/S3/OSS）与存储抽象接口暂不引入，二期按需再评估。
+2. **conversations 表新增 `artifact_paths text[]` 列**：会话级产物路径索引，默认空数组；每次 `write_file` 完整成功后追加一条。前端刷新 / 断连重订阅（ADR-026）后可凭此恢复产物清单。path 形态统一存 **workspace 相对路径**（如 `data.json`），由前端拼 media URL（Q3 已确认）——不依赖 URL 前缀、可移植；`artifact_paths` 与 SSE 事件共用同一相对路径形态。
+3. **新增单发产物 SSE 事件**：文件写完后发**一个**一次性事件，只携带产物路径（不携带内容、非三段式），与旧三段式产物事件在 `event_type` 上区分。事件形态（Q2 已确认）复用既有 `Custom → RAW` 通道：内部 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path } }` 翻译为 `RAW { source: "artifact", event: { type: "artifact-file-written", path } }`——符合 ADR-007/012（RAW 承载自定义扩展），零新 wire 事件类型；仅在文件写成时发送，payload 只含 path。
 4. **旧三段式产物事件与 ArtifactSink 旁路标记废弃（Deprecated，不删除）**：ADR-013 机制停用装配——agent 启动时不再用 ArtifactSink 包装 RedisStreamSink，省掉每次 emit 的旁路 channel send 与状态机解析开销（"扣性能"诉求）；`artifact_processor.rs` / `artifact_sink.rs` / `agent_artifact_rules` 表等代码与数据**保留不删**，仅标记废弃，未来可回退。
-5. **`write_file` 完整成功后三个动作**：① 发第 3 条所述单发产物 SSE 事件；② messages 表插入 `role: assistant, content: [{ "type": "artifact", "path": "xxxxxx" }]`（`ContentBlock` 新增 `Artifact` 变体）；③ conversations.artifact_paths 追加一条路径。DB 写入时机**待确认（Q4）**，推荐随 StepEnd checkpoint 统一提交（遵守 `coding-rule.md` §10.1 唯一写入口红线，同事务原子）；SSE 事件始终即时发送。
+5. **`write_file` 完整成功后三个动作**：① 发第 3 条所述单发产物 SSE 事件（即时发送）；② messages 表插入 `role: assistant, content: [{ "type": "artifact", "path": "xxxxxx" }]`（`ContentBlock` 新增 `Artifact` 变体）；③ conversations.artifact_paths 追加一条路径。DB 写入时机（Q4 已确认）随 **StepEnd checkpoint 统一提交**：artifact 消息 + artifact_paths 与轮次消息同事务原子落库，遵守 `coding-rule.md` §10.1 唯一写入口红线；SSE 事件不受影响、始终即时发送。
 6. **artifact 消息不进 LLM 上下文**：Artifact 块仅用于前端展示与历史回放；构建推理上下文时过滤掉 Artifact 块（provider 序列化未知块类型可能报错），`write_file` 的 tool_result 消息已承载文件写入事实，LLM 侧信息不缺失。
 
 ### 备选方案对比
 
 | 维度 | 备选方案 | 优点 | 缺点 | 结论 |
 |------|---------|------|------|------|
-| 文件访问方式 | A. gateway 静态 media 路由直读 workspace | 零新增依赖、一期最简、鉴权可控 | gateway 与 worker 需共享 workspace 文件系统 | **推荐（待确认 Q1）** |
-| | B. 对象存储（MinIO/S3/OSS）上传 | URL 永久、跨实例可用 | 新增基础设施 + 上传链路，非"极简" | 备选 |
-| | C. 存储抽象接口（本地/对象可切换） | 演进空间大 | 一期过度设计 | 放弃（二期需要时再引入） |
-| 事件形态 | A. 复用 Custom→RAW 单发事件（固定 event_type） | 最小改动、符合 ADR-007/012 | 需固定约定 event_type 命名 | **推荐（待确认 Q2）** |
+| 文件访问方式 | A. gateway 静态 media 路由直读 workspace | 零新增依赖、一期最简、鉴权可控 | gateway 与 worker 需共享 workspace 文件系统 | **采纳（Q1 已确认）** |
+| | B. 对象存储（MinIO/S3/OSS）上传 | URL 永久、跨实例可用 | 新增基础设施 + 上传链路，非"极简" | 备选（二期按需） |
+| | C. 存储抽象接口（本地/对象可切换） | 演进空间大 | 一期过度设计 | 放弃 |
+| 事件形态 | A. 复用 Custom→RAW 单发事件（固定 event_type） | 最小改动、符合 ADR-007/012 | 需固定约定 event_type 命名 | **采纳（Q2 已确认）** |
 | | B. 新增专用内部事件变体（如 `ArtifactWritten`）→ RAW | 类型显式、语义最清晰 | 多一个枚举变体与翻译分支 | 备选 |
 | | C. 启用 AG-UI 官方 CUSTOM 事件 | 官方扩展位 | 违反 ADR-007「CUSTOM 不做」既有约定 | 放弃 |
+| path 形态 | A. workspace 相对路径（如 `data.json`），前端拼 media URL | 不依赖 URL 前缀、可移植、双处一致 | 前端需掌握 media URL 模板 | **采纳（Q3 已确认）** |
+| | B. 完整 URL（含主机/端口前缀） | 前端可直接使用 | 绑定部署前缀、跨环境不可移植 | 放弃 |
 | DB 写入时机 | A. write_file 完成即独立事务写入（新增专用写入口） | 消息即时可见、崩溃不丢 | 散落写入口，违反 §10.1 唯一写入口红线 | 备选 |
-| | B. 随 StepEnd checkpoint 统一提交 | 遵守红线、同事务原子、与轮次消息一致 | DB 记录延迟到轮末（毫秒级；事件仍即时） | **推荐（待确认 Q4）** |
+| | B. 随 StepEnd checkpoint 统一提交 | 遵守红线、同事务原子、与轮次消息一致 | DB 记录延迟到轮末（毫秒级；事件仍即时） | **采纳（Q4 已确认）** |
 
 ## 理由
 
@@ -45,7 +47,8 @@
 4. **复用 Custom→RAW 通道最合规**：AG-UI 官方无产物事件，扩展位只有 RAW / CUSTOM / META_EVENT，而 ADR-007/012 已定 CUSTOM 与 META_EVENT 不做、一律走 RAW——新事件走既有通道是唯一不违约的形态，前端按 `source + event_type` 路由即可。
 5. **artifact_paths 提供会话级产物索引**：配合 ADR-026 的断连重订阅 + REST 补齐，刷新后产物清单可恢复；`text[]` 列形态简单，无需新表。
 6. **artifact 消息独立于 LLM 上下文**：既满足"messages 表留痕、前端展示"的诉求，又避免 provider 序列化未知块类型报错；write_file 的 tool_result 消息本就承载写入事实，LLM 上下文不缺失。
-7. **checkpoint 统一提交（Q4 推荐）**：artifact 消息与 artifact_paths 随轮次消息同事务落库，崩溃时要么全有要么全无，保持审计链完整；事件侧即时发送，用户可见性不受影响。
+7. **checkpoint 统一提交（Q4 已确认）**：artifact 消息与 artifact_paths 随轮次消息同事务落库，崩溃时要么全有要么全无，保持审计链完整；事件侧即时发送，用户可见性不受影响。
+8. **相对路径形态可移植（Q3 已确认）**：path 只存 workspace 相对路径、由前端拼 media URL，不绑定部署主机/端口前缀，跨环境可移植；同一相对路径同时用于 artifact_paths 索引与 SSE 事件，双处一致、无换算成本。
 
 ## 正面后果
 
@@ -74,5 +77,6 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-16 | 初次建档：产物文件 media 路径访问 + conversations.artifact_paths 列 + 单发产物 SSE 事件 + write_file 成功三动作；废弃 ADR-013 三段式产物事件与 ArtifactSink 旁路（代码保留、装配停用） |
+| 2026-08-16 | Q1-Q4 经流水线问答全部确认（均采纳推荐方案）：Q1 gateway 静态 media 路由（GET /media/...，JWT+会话归属校验）；Q2 复用 Custom→RAW 单发事件（event_type=artifact-file-written，payload 仅 path）；Q3 path 存 workspace 相对路径（前端拼 media URL）；Q4 DB 随 StepEnd checkpoint 同事务提交（SSE 仍即时）。决策定稿，备选方案对比表同步更新 |
 
-> 待确认项：Q1 文件访问方式、Q2 事件形态、Q3 path 形态、Q4 DB 写入时机——经流水线问答确认后在本 ADR 修订记录中固化最终选择。
+> Q1-Q4 已全部经流水线问答确认，最终选择见上文「决策」与「备选方案对比表」。

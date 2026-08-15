@@ -43,7 +43,7 @@
 | 025 | [协作式停止 Run](./025-cooperative-run-stop.md) | Accepted | 2026-08-14 | Redis 标志+两级安全点协作式停止，/chat/stop 幂等，不硬掐 |
 | 026 | [Chat 发送与订阅拆分](./026-chat-send-subscribe-split.md) | Accepted | 2026-08-14 | POST /chat 纯触发+GET /chat/stream 订阅，RAW 就绪确认，断连可重订 |
 | 027 | [Finish 终止路径落库与最终回复物化](./027-finish-summary-materialization.md) | Accepted | 2026-08-14 | finish 轮补 checkpoint，summary 物化为 assistant text 消息+三段式事件 |
-| 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引 |
+| 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引（Q1-Q4 定稿） |
 
 ## 历史决策前身（docs/design/，不迁移）
 
