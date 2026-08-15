@@ -3,12 +3,13 @@
 > 文件：`spec/agent-contract.md`、`spec/database-contract.md`、`spec/api-contract.md`、`spec/auth-contract.md`、`spec/migration-contract.md`
 > 依赖：全部步骤（行为语义已定，收口验证）
 > 执行方式：契约更新经 `/facai-contract` 技能（冲突检查 + 按 ADR-028 语义直接更新 + 验证闭环）
+> 决策依据：ADR-028（Accepted，Q1-Q4 全部定稿——契约同步有明确依据，`coding-rule.md` §12.2 直接更新，无需询问）
 
 ---
 
 ## 目标
 
-让 spec/ 四件套反映 ADR-028 新行为（media 路由 / artifact_paths 列 / 单发产物事件 / write_file 三动作 / ArtifactSink 废弃），并完成编译、测试、selfcheck 全链路验证后提交。属「有行为变化且有明确依据（ADR-028 Accepted）→ 直接更新，无需询问」（`coding-rule.md` §12.2）。
+让 spec/ 五件套反映 ADR-028 新行为（media 路由 / artifact_paths 列 / 单发产物事件 / write_file 三动作 / ArtifactSink 废弃），并完成编译、测试、selfcheck 全链路验证后提交。属「有行为变化且有明确依据（ADR-028 Accepted）→ 直接更新，无需询问」（`coding-rule.md` §12.2）。
 
 ---
 

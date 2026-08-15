@@ -2,6 +2,7 @@
 
 > 文件：`src/agent/store.rs`、`src/agent/loop_engine.rs`（`persist_step` 签名）
 > 依赖：[步骤 2](./02-migration-entity.md)（列与 entity 就位）
+> 决策依据：ADR-028 决策 2/5（artifact_paths 追加写入）、Q4（DB 写入随 StepEnd checkpoint 同事务原子落库，SSE 事件不受影响即时发送）
 
 ---
 

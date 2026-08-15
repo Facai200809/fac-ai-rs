@@ -2,6 +2,7 @@
 
 > 文件：`src/test/unit/loop_engine.rs`、`src/test/unit/agent_store.rs`、`src/test/unit/agui_sink.rs`、`src/test/unit/agent_core.rs`、`src/test/unit/artifact_path.rs`（新文件）、`src/test/unit/mod.rs`（登记）、`src/test/unit/migration.rs`
 > 依赖：[步骤 3](./03-checkpoint-artifact-paths.md)、[步骤 4](./04-write-file-three-actions.md)、[步骤 5](./05-media-route.md)、[步骤 6](./06-deprecate-artifact-sink.md)
+> 决策依据：ADR-028 决策 3/5（三动作行为断言）、决策 6（Artifact 块过滤断言）、Q2（Custom→RAW 翻译断言）
 
 ---
 

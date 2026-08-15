@@ -2,6 +2,7 @@
 
 > 文件：`src/agent/mod.rs`、`src/agent/repl.rs`、`src/agent/provider/artifact_sink.rs`、`src/agent/provider/artifact_processor.rs`、`src/agent/provider/json_extractor.rs`、`src/agent/provider/artifact_rule.rs`
 > 依赖：无（可与其他步骤并行——只改装配点与文档标记，不动类型/迁移）
+> 决策依据：ADR-028 决策 4（旧三段式产物事件与 ArtifactSink 旁路标记废弃——停用装配省旁路 channel send 与增量解析开销；代码与 `agent_artifact_rules` 表数据保留不删）、ADR-013（被取代的旧机制）
 
 ---
 
