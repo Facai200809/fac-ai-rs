@@ -1,8 +1,52 @@
 # FacAI 前端适配指南
 
-> **适用范围**：`POST /chat` 端点的请求 / 响应数据格式，覆盖 conversation 状态机、ask_user 中断 / 恢复流程、流式事件拼接。
+> **适用范围**：Chat 链路的请求 / 响应数据格式，覆盖 conversation 状态机、ask_user 中断 / 恢复流程、流式事件订阅与拼接。
 >
-> **生成日期**：2026-08-12
+> **生成日期**：2026-08-12；**修订**：2026-08-16（ADR-026 发送与订阅拆分，破坏性接口变更——POST /chat 不再返回 SSE 流）
+
+---
+
+## 〇、接口形态总览（ADR-026：发送与订阅拆分）
+
+> 决策依据：[ADR-026](../decisions/026-chat-send-subscribe-split.md)。发送（触发 run）与订阅（收事件）拆为两个独立端点，流式定位为**体验增强**——正确性由 DB 持久化 + REST 拉取兜底，前端负责流式连接 / 重连 / 展示与订阅-发送时序。
+
+### 三个生命周期动作，各自独立端点
+
+| 动作 | 端点 | 说明 |
+|------|------|------|
+| 创建会话 | `POST /conversation/create` | 新建 conversation，归属用户由 JWT 填充；返回 `Conversation` DTO（snake_case，conversation_id 即 `id` 字段，string 序列化） |
+| 订阅事件 | `GET /chat/stream?conversation_id=xxx` | SSE 订阅，conversation_id **必填**；无副作用、幂等可重入 |
+| 发送消息 | `POST /chat` | 纯触发——返回 JSON 受理响应（不再返回 SSE 流） |
+
+### 新聊天发送时序链（关键！）
+
+```
+POST /conversation/create 拿 conversation_id
+  → GET /chat/stream?conversation_id=xxx 建立订阅（收到 RAW subscription-ready 就绪事件）
+  → POST /chat 发送（threadId = conversation_id）
+  → run 事件完整透传，RUN_STARTED 不漏收
+```
+
+- **必须先订阅、后发送**：订阅建立后 Gateway 立即推送一条 RAW 就绪确认事件
+  （`{ "type": "RAW", "event": { "type": "subscription-ready", "conversationId": "..." }, "source": "gateway" }`），
+  前端**收到该事件后再 POST /chat**，确保 run 首事件（RUN_STARTED）不漏收。
+- **懒创建**：点「新建会话」按钮**不**调 create；真正发送首条消息时才创建（防空会话泛滥）。
+- **切窗 / 新聊天**：切换历史会话窗口、或新聊天发送消息时建立订阅。
+
+### 切窗 / 断连重订阅
+
+- 断线 / 刷新 / 切窗后，随时重新 `GET /chat/stream` 即可恢复**订阅之后**的事件可见性。
+- **断连窗口内已发生的事件不补发**（后端无回放）——切换窗口或刷新后，用 `GET /message/list` REST 拉取补齐缺失消息。
+- 订阅端点无副作用，可任意重入：重复订阅 / 并发订阅均安全。
+
+### 发送侧超时由前端控制
+
+- `POST /chat` 返回 JSON 受理响应即「已受理、job 已入队」；worker 全挂等异常**不再**通过订阅通道注入假 `RUN_ERROR`。
+- 前端基于受理响应自行控制发送侧超时 / 重试策略。
+
+### @ag-ui/client 适配结论
+
+官方 `@ag-ui/client` 绑定「POST 直接返回事件流」的传输假设，与新接口形态（POST 纯触发 + GET 订阅）**不符**——能适配则适配，不能适配则**弃用、前端自封装订阅层**：原生 `EventSource` 即可消费 SSE（就绪事件 + run 级关流语义清晰），后端接口形态不以该 client 的假设为准。
 
 ---
 
@@ -13,7 +57,7 @@
 | status 值 | 含义 | 触发时机 | 前端处理 |
 |-----------|------|----------|----------|
 | `active` | 空闲就绪 | 创建会话 / agent 执行完毕后重置 / worker stale 恢复 | 可发起新消息（`POST /chat` run 模式） |
-| `running` | agent 执行中 | `POST /chat`（run）被 worker 接收后立即置为 running | **禁止**发起新请求（422 拦截）；等待 SSE 流事件 |
+| `running` | agent 执行中 | `POST /chat`（run）被 worker 接收后立即置为 running | **禁止**发起新请求（422 拦截）；等待订阅流事件 |
 | `completed` | 正常完成 | LLM EndTurn / finish 工具触发 / MaxTokens | 可发起新消息 |
 | `budget_exhausted` | 预算耗尽 | 轮次或成本超限 | 可发起新消息（如需继续需调整预算或新开话题） |
 | `waiting` | 挂起待决策 | ask_user 工具触发 / Hook Suspend 决策 | **必须先回答问题**（resume 模式）才能继续；发 run 请求会 422 |
@@ -92,6 +136,30 @@ interface RunAgentInput {
   /** 透传属性（可选，存储到 job.extra） */
   forwardedProps?: any;
 }
+```
+
+### POST /chat 响应（受理响应 ChatAcceptResponse）
+
+`POST /chat` 返回 **JSON 受理响应**（不再返回 SSE 流）：
+
+```typescript
+interface ChatAcceptResponse {
+  /** 会话 ID（string，ADR-015 雪花 ID 序列化） */
+  conversationId: string;
+
+  /** 本次发送的入队 job ID（string，排障 / 追踪句柄） */
+  jobId: string;
+
+  /** 受理状态——恒为 "accepted"（job 已入队，队列中实际状态为 pending） */
+  status: "accepted";
+
+  /** 入队任务类型：run（新消息）/ resume（恢复挂起） */
+  jobType: "run" | "resume";
+}
+```
+
+```json
+{ "conversationId": "7493858466738606083", "jobId": "7493858466738606112", "status": "accepted", "jobType": "run" }
 ```
 
 ### ResumeEntry 结构
@@ -177,6 +245,8 @@ interface ResumeEntry {
 ---
 
 ## 三、ask_user 工具调用的流式事件
+
+> 所有流式事件均通过 `GET /chat/stream` 订阅通道接收（不再由 POST /chat 返回）。
 
 ### 事件序列总览
 
@@ -342,11 +412,21 @@ TOOL_CALL_START.toolCallId
 
 ## 六、前端适配建议
 
-### 1. 不需要拼接 delta 的简化方案
+### 1. 订阅层封装（ADR-026 前端职责）
+
+订阅层建议封装为一次性职责，内部处理：
+
+- **建立订阅**：`GET /chat/stream?conversation_id=xxx`（携带 Bearer token），用原生 `EventSource` 或 fetch-SSE 均可（EventSource 不支持自定义 header 时，可用 fetch + ReadableStream 或带 token 的 query/header 方案）。
+- **就绪确认**：收到 `RAW subscription-ready` 事件后才允许发送（`POST /chat`），保证 run 首事件不漏收。
+- **重连**：断线（`onerror` / 流意外关闭）后自动重新订阅——订阅端点幂等可重入，无需特殊状态。
+- **关流**：收到 `RUN_FINISHED` / `RUN_ERROR` 后流由后端关闭，前端据此清理订阅状态。
+- **补拉**：重连 / 切窗后，用 `GET /message/list` 拉取断连窗口内的消息（后端不补发事件）。
+
+### 2. 不需要拼接 delta 的简化方案
 
 如果前端不需要「边流式边展示工具调用参数」的实时效果，可以**跳过 TOOL_CALL_ARGS 的拼接**，直接从 `RUN_FINISHED` 的 `interrupts[].metadata` 读取完整工具参数——后端已透传原始参数。
 
-### 2. 中断渲染决策树
+### 3. 中断渲染决策树
 
 ```
 收到 RUN_FINISHED { outcome.type === "interrupt" }
@@ -367,7 +447,7 @@ TOOL_CALL_START.toolCallId
        └─ cancelled → 无 payload
 ```
 
-### 3. 状态轮询建议
+### 4. 状态轮询建议
 
 前端可通过 `GET /conversation/{id}` 查询 `status` 字段判断当前会话状态，决定 UI 展示：
 
@@ -375,9 +455,10 @@ TOOL_CALL_START.toolCallId
 - `waiting` → 展示中断卡片（ask_user 提问 UI）
 - `completed` / `failed` / `budget_exhausted` → 展示输入框允许下一轮
 
-### 4. SSE 连接生命周期
+### 5. SSE 订阅连接生命周期（ADR-026）
 
-- `POST /chat` 返回 `text/event-stream`，每行格式：`data: {AG-UI 事件 JSON}\n\n`
+- `GET /chat/stream` 返回 `text/event-stream`，每行格式：`data: {AG-UI 事件 JSON}\n\n`
+- **首条 data 恒为订阅就绪 RAW 事件**（`subscription-ready`），随后为 AG-UI 协议事件
 - 收到 `RUN_FINISHED` 或 `RUN_ERROR` 后流自动关闭
-- 120s 无事件（worker 未启动）后端发送 `RUN_ERROR` 兜底关闭
-- 每 15s 发送 SSE comment（`: keep-alive\n\n`）防止代理超时
+- **无 idle 假 RUN_ERROR**：无 run 期间 keep-alive 长挂（每 15s 发送 SSE comment `: keep-alive`）——发送侧超时由前端基于 POST 受理响应自行控制
+- 客户端断开 → 后端自动取消 redis 订阅，无残留
