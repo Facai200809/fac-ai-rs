@@ -101,8 +101,11 @@ impl DocMcpHandler {
                 let detail = to_detail(entry, self.resolver.as_resolver());
                 let mut value = serde_json::to_value(detail)
                     .map_err(|e| McpError::internal_error(format!("序列化端点契约失败：{e}"), None))?;
-                // 旧 spec（未重新 gen-doc）无 x-auth 标注 → 附 note 提示，不臆造 public（计划 21 步骤 7）
-                if value.get("auth").is_none() {
+                // 旧 spec（未重新 gen-doc）无 x-auth 标注 → 附 note 提示，不臆造 public（计划 21 步骤 7）。
+                // 注意：EndpointDetail 未 skip_serializing_if，auth=None 序列化为 "auth": null，
+                // `value.get("auth")` 返回 Some(&Null) 不能判定缺失——统一用 `value["auth"].is_null()`
+                // 覆盖「键缺失」与「值为 null」两种形态。
+                if value["auth"].is_null() {
                     value["note"] = serde_json::json!(
                         "该端点 spec 未标注鉴权，请确认 openapi.yaml 已由最新 gateway 生成"
                     );
