@@ -110,8 +110,9 @@
 | `waiting` | 挂起等待外部决策 | 循环挂起（`ask_user` / Hook `Suspend` 决策） |
 | `completed` | 正常完成 | 循环结束（EndTurn / 终止工具 / MaxTokens） |
 | `budget_exhausted` | 预算耗尽 | 循环结束（轮次或成本超限） |
+| `stopped` | 协作式停止（ADR-025） | run 在安全点收口（checkpoint `status="stopped"`，终态） |
 
-> `stopped` / `error` 为预留状态（当前 agent 运行时不产生）。
+> `error` 为预留状态（当前 agent 运行时不产生）。`stopped` 为终态：后续 `/chat` 准入恢复走既有状态机校验（无新增逻辑）；取消标志信号在 Redis（`agent:cancel:{conversation_id}`，带 TTL），不落 DB。
 
 ### agent 模块
 
