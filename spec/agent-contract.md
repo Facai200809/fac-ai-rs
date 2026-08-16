@@ -34,6 +34,7 @@ CAP: 预算/状态同步                          │
   ├─ 挂起工具 ──▶ Suspended（waiting）     │
   ├─ 终止工具 ──▶ Completed               │
   ├─ LLM失败 ───▶ Failed（兜底闭环）       │
+  ├─ 停止请求 ──▶ Stopped（安全点收口，ADR-025）│
   │                                       │
   └─ ToolUse                              │
        ▼                                  │
@@ -49,7 +50,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 ### 循环结果（LoopOutcome）
 
-循环结束 **MUST** 返回以下五种结果之一：
+循环结束 **MUST** 返回以下五种结果之一（Completed / BudgetExhausted / Suspended / Failed / Stopped，ADR-025 新增 Stopped）：
 
 | 结果 | 触发条件 | DB status 值 |
 |------|----------|-------------|
@@ -60,6 +61,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 | `Suspended { text, suspended_calls }` | 存在挂起信号（`ask_user` / Hook `Suspend` 决策） | `"waiting"` |
 | `Completed { text }` | 空响应防御：`ToolUse` 但无工具调用，或文本与工具调用均为空 | `"completed"` |
 | `Failed { reason, turns, cost_usd, partial }` | `provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断） | `"failed"` |
+| `Stopped { partial }` | `/chat/stop` 协作式停止（入口 / 轮头 / chunk 安全点触发，ADR-025） | `"stopped"` |
 
 > **finish 物化不变式（ADR-027）**：`LoopOutcome::Completed { text }` 的最终文本
 > **MUST** 恒有一条 assistant text 消息承载——EndTurn 路径该消息天然存在；
@@ -75,7 +77,25 @@ StepEnd checkpoint()（唯一写入口，单事务：
 ### 最终状态落盘
 
 - 持久化模式下，`run()` 返回前 **MUST** 将最终状态经 `checkpoint()` 写入 run 快照，并同步 `chat_conversations.status`。
-- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`，`Failed` → `"failed"`。
+- `status` 值由 `LoopOutcome` 决定：`Completed` → `"completed"`，`BudgetExhausted` → `"budget_exhausted"`，`Suspended` → `"waiting"`，`Failed` → `"failed"`，`Stopped` → `"stopped"`。
+- `Stopped` 的收口 checkpoint（含部分内容落盘 + `status = "stopped"`）在**安全点**完成（`persist_step(status="stopped")`），`run_core` 末尾跳过最终 checkpoint（对齐 `Suspended` 模式——一轮收口一次写）。
+
+### 协作式停止（ADR-025）
+
+- **信号载体**：Redis key `agent:cancel:{conversation_id}`（带 TTL 卫生性兜底），与 `chat_conversations.status` 状态机完全解耦——checkpoint **MUST NOT** 触碰该 key。
+- **三级安全点**：
+  1. **入口**：`run()` 在 checkpoint 恢复之后、StreamStart 之前原子消费（GETDEL，判定 + 清除合一，ADR-025 决策 5）——命中即停（pending/claimed 窗口闭合）。GETDEL 需 Redis ≥ 6.2；命令报错（版本不满足 / 连接故障）时按失败 fail-open（warn + 继续），入口即停降级为 watcher 探测（≤500ms 延迟），停止仍可达；
+  2. **轮头**：每轮 REASON 前检查进程内取消令牌（覆盖工具执行期 / 轮间间隙到达的停止）；
+  3. **chunk**：LLM 流式消费循环内每 chunk 检查令牌（`chat_stream_cancellable`），置位提前 break 返回部分输出（部分工具调用丢弃、成本 0）；break 后的部分响应由 run_inner **推理后安全点**（REASON 返回后、进入正常决策逻辑前）统一判定停止并收口——该判定 **MUST** 先于决策逻辑生效（防部分响应误走 Completed 路径）。
+- **令牌注入**：`RunCancel` 每 run 装配（持久化模式；纯内存模式为 None，安全点短路为 false）；watcher 以 500ms 间隔轮询 Redis 标志并置位令牌；`WatchGuard` RAII 随 run 结束中止。
+- **收口 MUST**：
+  - 本轮已产生的内容（用户输入 / 部分文本 / 部分推理）**MUST** 按消息格式落盘（首轮即停时用户消息不能丢）；
+  - **MUST NOT** 产生空消息（无内容时 delta 为空）；**MUST NOT** 破坏 content 结构——部分工具调用在 provider 层丢弃不落盘（防 tool_use/tool_result 配对断裂）；
+  - 部分消息组装**MUST NOT** 使用 `ProviderResponse::to_message()`（取消响应的 `Other("cancelled")` 会产出空 content 消息），按 `[Reasoning?] + [Text?]` 手工组装；
+  - 终态事件 **MUST** 为 `RUN_FINISHED { outcome: Success, stopReason: "stopped" }`（outcome 枚举不变，停止表达走既有 passthrough 扩展字段，ADR-012）；
+  - job **MUST** 标记 `completed`（停止是正常收口而非失败）；conversation 状态置 `stopped`（终态，后续准入走既有状态机校验）。
+- **失败语义**：入口消费失败 fail-open（Redis 故障时 run 不受影响继续）；watcher 探测 / 收口删除失败仅 warn（TTL 兜底）。
+- **已知限制**：工具执行期不可中断（取消在下一安全点生效）；`waiting` 会话 stop 仅返回提示（两步语义）；chunk 级中断的部分输出不计成本（`cost_usd = 0`）；无 `cancelling` 中间状态（停止过程 conversation 仍显示 `running` 直到收口）。
 
 ### LLM 调用失败兜底（闭环保证）
 
@@ -86,7 +106,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
   3. 将已积累的 `seed_messages` 经 `checkpoint()` 落盘（审计完整性）
   4. 返回 `LoopOutcome::Failed { reason, turns, cost_usd, partial }`
 - `run()` 末尾的最终状态 checkpoint 将 `Failed` 映射为 `status = "failed"`。
-- loop **MUST** 永远以 `Completed` / `Failed` / `Suspended` / `BudgetExhausted` 之一收口。
+- loop **MUST** 永远以 `Completed` / `Failed` / `Suspended` / `BudgetExhausted` / `Stopped` 之一收口（ADR-025 新增 Stopped 变体）。
 
 ### 消息坐标与上下文压缩
 
@@ -391,20 +411,20 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `ToolDelta { message_id, delta }` | `TOOL_CALL_ARGS { toolCallId, delta }` | JSON 片段原样，不聚合 |
 | `ToolEnd { message_id }` | `TOOL_CALL_END { toolCallId }` | — |
 | `StreamEnd { stop_reason }`（tool_use） | 抑制（不产事件） | loop 继续，run 仍 active |
-| `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段 |
+| `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段。取值：`end_turn`（正常完成）/ `max_tokens` 等 / **`"stopped"`（ADR-025 协作式停止——outcome 恒为 success，停止表达走 stopReason）** |
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
-| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（产物事件 = `"artifact"`，标题更新 = `"title"`）；event 合并 type + payload 字段。产物单发事件示例：`RAW { event: { type: "artifact-file-written", path: "data.json" }, source: "artifact" }`（ADR-028 决策 3） |
+| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（产物事件 = `"artifact"`（ADR-028 决策 3），标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段。产物单发事件示例：`RAW { event: { type: "artifact-file-written", path: "data.json" }, source: "artifact" }`（ADR-028 决策 3） |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
 | **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |
 
 契约规则：
 
-- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 SSE 流首事件（Suspended 等后续事件均在其后）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 agent 发布到 redis 通道的首事件（Suspended 等后续事件均在其后）；客户端 SSE 流首条 data 可能为 gateway 注入的订阅就绪 RAW 事件（ADR-026，先于任何 run 事件到达且不携带扩展字段，见 api-contract.md §5）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
 - tool_use 轮次的 `StreamEnd` 被抑制（不发 `RUN_FINISHED`），loop 继续下一轮推理。Loop 引擎在 `run()` 返回后补发一次 `StreamEnd`（sink 内置去重：run_id 已空时抑制），确保所有结束路径都产出终态事件。
 - run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
-- wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
+- wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。**例外**：gateway 注入的订阅就绪 RAW 事件（ADR-026）不携带扩展字段——它是订阅通道首事件（先于任何 run 事件），消费端按到达顺序处理即可，见 api-contract.md §5。
 - 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
 
 ### Phase 2 范围与不做声明（ADR-007 修订）

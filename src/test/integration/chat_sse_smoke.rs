@@ -1,8 +1,13 @@
-//! 真库冒烟：Gateway chat 端点 PG 队列写入 + SSE Bridge 端到端验证。
+//! 真库冒烟：Gateway chat 链路 PG 队列写入 + SSE Bridge 端到端验证。
 //!
 //! 覆盖：
 //! - `agent_run_jobs` 表写入：run / resume 两种 job_type 的字段映射正确性
 //! - SSE Bridge：Redis pub/sub → SSE 事件流透传（发布 AG-UI 事件 JSON → 验证 SSE data 行）
+//!
+//! ADR-026 变更说明：POST /chat 响应已从 SSE 改为 JSON 受理响应（`ChatAcceptResponse`），
+//! 事件消费统一走 GET /chat/stream。DB 写入与 redis 发布链路零改动，本文件用例保留即回归验证；
+//! 订阅就绪 RAW 事件的 wire 形态由单元层（unit/agui_schema.rs）覆盖，
+//! bridge 端到端（首条 data = 就绪事件）依赖活体 Redis，见 docs/plans/20-chat-send-subscribe-split/07-contract-sync-verify.md 手工验收。
 //!
 //! 依赖活体 PostgreSQL + Redis，默认 `#[ignore]` 手动运行：
 //! ```bash

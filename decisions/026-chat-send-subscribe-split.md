@@ -16,12 +16,13 @@
   - **idle 假错误**：120s 无事件注入 `RUN_ERROR`（原为 worker 崩溃兜底）在"订阅先于发送"场景下会误报。
 - **会话懒创建的时机约束**：前端「新聊天发消息时」才应创建 conversation（点新建按钮不建，防空会话泛滥）。会话创建承载于既有 `POST /conversation/create`，订阅端点不承担建会话职责（曾考虑 GET 空参隐式建会话，因语义混杂被否，见决策 3）。
 - **@ag-ui/client 适配性存疑**：官方 client 假设 POST 直接返回事件流的传输模式，与新接口形态不符；其是否可适配为前端侧问题，后端接口形态不迁就。
+- **流式传输的产品定位（用户确认）**：流式事件推送是**体验增强**而非功能正确性保障——正确性由 DB 持久化 + REST 拉取兜底；断连窗口内已发生的事件**不补发**（无回放，用户明确不做）；流式连接的建立 / 重连 / 展示及订阅-发送时序由**前端全权处理**，后端交付边界 = 接口形态与事件透传正确性，不做流式体验层面的保障设计。
 
 ## 决策
 
-**事件类型沿用 AG-UI（redis 通道与 wire 格式零改动），将 HTTP 接口拆为发送与订阅两个独立端点：**
+**事件类型沿用 AG-UI（redis 通道与 wire 格式零改动），将 HTTP 接口拆为发送与订阅两个独立端点。流式传输定位为体验增强（非功能正确性依赖）：后端只保证接口形态与事件透传正确性，流式连接管理 / 重连 / 展示与订阅-发送时序归前端，断连窗口内已发生的事件不补发（无回放，正确性由 DB + REST 拉取兜底）。**
 
-1. **POST `/chat`（纯触发）**：请求体与现行完全一致（AG-UI `RunAgentInput`，ADR-012 兼容保留），**不再升级为 SSE**，返回轻量 JSON 受理响应（job 入队确认，含 conversation_id）。状态校验（running 拦截 / waiting+resume 放行）语义不变。
+1. **POST `/chat`（纯触发）**：请求体与现行完全一致（AG-UI `RunAgentInput`，ADR-012 兼容保留），**不再升级为 SSE**，返回轻量 JSON 受理响应（job 入队确认，含 conversation_id）。状态校验（ADR-025 决策 9 联动扩展）：**running 拦截 + 未收口 job（pending / claimed）拦截（422）**——会话存在未收口 job 即拒绝新入队，waiting+resume 放行不变；原「running 拦截」语义不足以覆盖 pending/claimed 窗口（conversation.status 仅在 run 启动时才置 running），故扩展而非保持「语义不变」（详见 ADR-025 决策 9）。
 2. **GET `/chat/stream?conversation_id=xxx`（SSE 订阅）**：JWT 鉴权 + conversation 归属校验（同 POST），桥接 Redis `agent:stream:{conversation_id}` 原样透传 AG-UI 事件（bridge 逻辑复用 ADR-014 实现）。
 3. **conversation_id 必填**：不支持下空参隐式建会话。新会话由前端显式调用既有 `POST /conversation/create` 创建（归属用户由 JWT 填充，ADR-016），再凭返回的 conversation_id 建立 GET 订阅。订阅建立后仍立即推送一个 AG-UI `RAW` 事件作为订阅就绪确认（服务于「先订阅后发送」时序，前端收到确认再 POST 发送）。不使用 CUSTOM 事件（ADR-007 Phase 2 已明确不做）与自定义响应头（原生 EventSource 不可读）。
    - 修订 2026-08-14：撤销原「conversation_id 可空 → 隐式新建」设计——订阅端点保持无副作用（幂等可重入，断线任意重订阅），建会话是独立生命周期动作，回归既有 create 端点。
@@ -75,3 +76,6 @@
 |------|---------|
 | 2026-08-14 | 初次建档：POST /chat 改纯触发、新增 GET /chat/stream 订阅（RAW 确认事件 + 懒建会话 + run 级关流），事件类型沿用 AG-UI |
 | 2026-08-14 | 修订：撤销 GET 空参隐式建会话——conversation_id 必填，新会话走既有 POST /conversation/create；RAW 确认事件保留（语义为订阅就绪确认）；订阅端点无副作用可重入 |
+| 2026-08-16 | 修订（ADR-025 决策 9 联动）：决策 1 状态校验扩展——「running 拦截」扩展为「running 拦截 + 未收口 job（pending/claimed）拦截（422）」，waiting+resume 放行不变 |
+| 2026-08-16 | 修订：确认产品语义——流式定位体验增强非功能核心（正确性由 DB + REST 拉取兜底）；断连窗口内已发生事件不补发（无回放）；流式连接 / 重连 / 展示与订阅-发送时序归前端处理；后端交付边界限接口层（redis 通道 / wire 格式 / worker 零改动） |
+| 2026-08-16 | 修订：用户最终拍板唯一机制取舍——保留「订阅建立后推送 AG-UI RAW 就绪确认」，前端收到后再 POST 发送（run 首事件不漏收）；实现成本低（bridge 注入一事件）、时序最确定，决策 3 内容定稿不变 |

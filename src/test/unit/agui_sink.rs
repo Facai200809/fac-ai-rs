@@ -1000,6 +1000,37 @@ fn 产物单发事件翻译为RAW() {
     }
 }
 
+// ════════════════════════════════════════════════════════════════
+// ADR-025：协作式停止终态事件（RUN_FINISHED stopReason = "stopped"）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn stream_end_stopped_翻译为run_finished_stop_reason() {
+    // RunState::on_event(StreamEnd{stop_reason:"stopped"}) →
+    //   AguiEvent::RunFinished { outcome: Success, stop_reason: Some("stopped") }
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart); // 分配 runId
+
+    let evs = run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "stopped".into(),
+    });
+    assert_eq!(evs.len(), 1, "停止应产出 RUN_FINISHED");
+    match run_started(&evs[0]) {
+        AguiEvent::RunFinished {
+            outcome,
+            stop_reason,
+            ..
+        } => {
+            assert!(
+                matches!(outcome, AguiOutcome::Success),
+                "outcome 必须为官方 success 枚举（ADR-012：停止表达走 passthrough stopReason）"
+            );
+            assert_eq!(stop_reason.as_deref(), Some("stopped"));
+        }
+        other => panic!("期望 RUN_FINISHED，实际 {other:?}"),
+    }
+}
+
 #[test]
 fn 非产物custom事件仍走RAW通道() {
     // 标题更新等其他 Custom 事件不受影响（通道通用性回归）
@@ -1024,4 +1055,18 @@ fn 非产物custom事件仍走RAW通道() {
         }
         other => panic!("期望 RAW，实际 {other:?}"),
     }
+}
+
+#[test]
+fn stream_end_stopped_后新loop可再发run_started() {
+    // 停止与其他终态（end_turn）同构：run_id 清空，下一次 loop 可重新开始
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+    let finished = run.on_event(&meta(1), &AgentStreamEvent::StreamEnd {
+        stop_reason: "stopped".into(),
+    });
+    assert_eq!(finished.len(), 1);
+
+    let again = run.on_event(&meta(10), &AgentStreamEvent::StreamStart);
+    assert_eq!(again.len(), 1, "停止后新 loop 首个 StreamStart 应触发新 RUN_STARTED");
 }

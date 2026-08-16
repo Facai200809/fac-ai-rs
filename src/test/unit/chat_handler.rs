@@ -1,12 +1,14 @@
-//! Chat handler 辅助函数测试——extract_input_text / build_extra / job_type 判定。
+//! Chat handler 辅助函数测试——extract_input_text / build_extra / job_type 判定 / 受理响应 DTO。
 //!
 //! 测试重点：
 //! - extract_input_text：从 messages 末条 user 消息提取文本
 //! - build_extra：AG-UI 扩展字段打包逻辑（有/无 extra 场景）
 //! - job_type 判定：resume 存在 → "resume"，否则 → "run"
+//! - ChatAcceptResponse：POST /chat 受理响应序列化（雪花 ID string，ADR-015/026）
 
 use crate::gateway::handler::business::chat::{build_extra, extract_input_text};
 use crate::shared::schema::agui::{AguiMessage, ResumeEntry, RunAgentInput};
+use crate::shared::schema::chat::ChatAcceptResponse;
 
 // ── extract_input_text ──
 
@@ -174,4 +176,118 @@ fn job_type判定_resume场景() {
     };
     let job_type = if input.resume.is_some() { "resume" } else { "run" };
     assert_eq!(job_type, "resume");
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-025：ChatStop DTO / threadId 解析（纯逻辑，不连 DB）
+// ════════════════════════════════════════════════════════════════
+
+use crate::gateway::handler::business::chat::parse_thread_id;
+use crate::gateway::error::ApiError;
+use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
+
+#[test]
+fn 停止输入_thread_id解析为会话id() {
+    assert_eq!(parse_thread_id("42").unwrap(), 42);
+    assert_eq!(parse_thread_id("0").unwrap(), 0);
+}
+
+#[test]
+fn 停止输入_非数字thread_id报校验错误() {
+    let err = parse_thread_id("abc").unwrap_err();
+    assert!(
+        matches!(err, ApiError::Validation(_)),
+        "非数字 threadId 应映射为 Validation（422），实际 {err:?}"
+    );
+    assert!(parse_thread_id("").is_err());
+    assert!(parse_thread_id("42.5").is_err());
+}
+
+#[test]
+fn 停止输入_deserialize从thread_id字段() {
+    let input: ChatStopInput = serde_json::from_str(r#"{"threadId": "42"}"#).unwrap();
+    assert_eq!(input.thread_id, "42");
+}
+
+#[test]
+fn 停止输入_缺thread_id字段报错() {
+    let err: Result<ChatStopInput, _> = serde_json::from_str(r#"{}"#);
+    assert!(err.is_err(), "缺 threadId 字段应反序列化失败");
+}
+
+#[test]
+fn 停止响应_三分支序列化() {
+    // accepted
+    let accepted = ChatStopResponse {
+        status: "accepted".into(),
+        message: "已受理停止请求，run 将在下一安全点停止".into(),
+    };
+    let json = serde_json::to_value(&accepted).unwrap();
+    assert_eq!(json["status"], "accepted");
+    assert!(json["message"].as_str().unwrap().contains("停止"));
+
+    // waiting_hint
+    let waiting = ChatStopResponse {
+        status: "waiting_hint".into(),
+        message: "会话挂起中（等待决策）".into(),
+    };
+    let json = serde_json::to_value(&waiting).unwrap();
+    assert_eq!(json["status"], "waiting_hint");
+
+    // noop
+    let noop = ChatStopResponse {
+        status: "noop".into(),
+        message: "当前无运行中的 run，无需停止".into(),
+    };
+    let json = serde_json::to_value(&noop).unwrap();
+    assert_eq!(json["status"], "noop");
+}
+
+#[test]
+fn 停止响应_round_trip字段名snake_case() {
+    // 响应字段 status / message 为平铺 JSON 字段（非嵌套）
+    let resp = ChatStopResponse {
+        status: "accepted".into(),
+        message: "m".into(),
+    };
+    let json = serde_json::to_value(resp).unwrap();
+    let obj = json.as_object().unwrap();
+    assert!(obj.contains_key("status"));
+    assert!(obj.contains_key("message"));
+}
+
+// ── ChatAcceptResponse 受理响应序列化（ADR-026 纯触发）──
+
+#[test]
+fn 受理响应_雪花id序列化为string() {
+    // ChatAcceptResponse 序列化后：
+    //   json["conversationId"] == "7493858466738606083"（string，ADR-015）
+    //   json["jobId"] == "7493858466738606112"（string，ADR-015）
+    //   json["status"] == "accepted"
+    //   json["jobType"] == "run"
+    let resp = ChatAcceptResponse {
+        conversation_id: 7493858466738606083,
+        job_id: 7493858466738606112,
+        status: "accepted".into(),
+        job_type: "run".into(),
+    };
+    let json = serde_json::to_value(&resp).unwrap();
+    assert_eq!(json["conversationId"], "7493858466738606083");
+    assert_eq!(json["jobId"], "7493858466738606112");
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["jobType"], "run");
+}
+
+#[test]
+fn 受理响应_resume模式job_type为resume() {
+    let resp = ChatAcceptResponse {
+        conversation_id: 42,
+        job_id: 43,
+        status: "accepted".into(),
+        job_type: "resume".into(),
+    };
+    let json = serde_json::to_value(&resp).unwrap();
+    assert_eq!(json["jobType"], "resume");
+    assert_eq!(json["conversationId"], "42");
+    assert_eq!(json["jobId"], "43");
 }
