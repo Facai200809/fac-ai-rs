@@ -127,8 +127,8 @@ grep -rn -E "\.save_msg\(|\.update_status\(|\.save_tool_execution\(" src/agent/l
 # 4. 全量自检（契约同步 + 编译 + 测试）
 bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 
-# 5. 集成冒烟（需活体 PG + Redis）
-cargo test --lib -- integration::chat_stop_smoke --ignored --nocapture
+# 5. 集成冒烟（需活体 PG + Redis；串行执行——并行会争抢共享 DB 全局池连接）
+cargo test --lib -- integration::chat_stop_smoke --ignored --nocapture -- --test-threads=1
 
 # 6. 提交（步骤间可分批提交；本步骤收口）
 git add docs/plans/20-cooperative-run-stop/

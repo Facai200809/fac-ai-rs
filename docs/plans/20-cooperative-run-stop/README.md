@@ -5,7 +5,7 @@
 
 **目标**：为用户提供确定性、幂等的停止能力——`POST /chat/stop` 写入 Redis 取消标志 `agent:cancel:{conversation_id}`（带 TTL），run 在三级安全点（入口原子 DEL / 轮头 / LLM chunk）协作式收口：部分内容按消息格式落盘 → `status = "stopped"`（启用 DB 既有预留值）→ `RUN_FINISHED { outcome: Success, stopReason: "stopped" }` → job `completed`。同时闭合双提交窗口：`POST /chat` 入队清除取消标志（决策 8）+ 未收口 job 拦截 422（决策 9）。
 
-验证命令：`cargo build` + `cargo test --lib`（新增/更新单测全绿）+ `bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast`；集成冒烟：`cargo test --lib -- integration::chat_stop_smoke --ignored --nocapture`（需活体 PG + Redis）。
+验证命令：`cargo build` + `cargo test --lib`（新增/更新单测全绿）+ `bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast`；集成冒烟：`cargo test --lib -- integration::chat_stop_smoke --ignored --nocapture -- --test-threads=1`（需活体 PG + Redis；串行执行——并行跑会争抢共享的 10 连接 DB 全局池导致连接超时）。
 
 ---
 
