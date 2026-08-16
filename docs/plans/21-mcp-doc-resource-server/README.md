@@ -109,14 +109,22 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
 
 > 计划已按方案 A 定稿：步骤 7 为 gateway 侧 `annotate_auth`（含单测），MCP 侧读取由步骤 2/3 预留；用户决策已同步 ADR-029 修订记录。
 
----
+**doc-mcp-server 的内网接入机制（rmcp Host 校验）——方案 B（用户已确认）**：
 
-## 待用户确认（review-plan 阶段提出）
+rmcp 3.1.2 `StreamableHttpServerConfig` 默认 `allowed_hosts = ["localhost", "127.0.0.1", "::1"]`，
+Host 头不在列表的请求直接 403（防 DNS rebinding），仅改 `host` 并不能放开内网接入（已实测确认，
+见 [06-http-server-assembly.md](./06-http-server-assembly.md) 设计要点 2）。用户确认放开机制为**方案 B——
+host 非回环时自动放开 Host 校验**：
 
-**doc-mcp-server 的内网接入机制（rmcp Host 校验）**：rmcp 3.1.2 的 `StreamableHttpServerConfig` 默认
-`allowed_hosts = ["localhost", "127.0.0.1", "::1"]`，Host 头不在列表的请求直接 403（防 DNS rebinding）；
-步骤 6 原声称「放开内网 / 公网由 `[doc-mcp].host` 配置」在仅改 `host` 时不成立。待用户选择放开机制
-（详见 [06-http-server-assembly.md](./06-http-server-assembly.md) 设计要点 2 的 review 标注），答复后回填本段。
+- `host = 127.0.0.1 / ::1 / localhost`（回环）→ 保持 rmcp 默认 `allowed_hosts` 校验（ADR-029 决策 5
+  安全基线不变，默认仅本机监听）；
+- `host = 0.0.0.0 / :: / 具体内网 IP`（非回环）→ 自动 `disable_allowed_hosts()`（清空后 rmcp 对任意
+  Host 放行，已核实 `host_is_allowed` 空表即全放行）；
+- **只改 host 即达内网接入，配置面零新增**（不新增 `allowed-hosts` 配置项），符合计划原承诺与开发工具
+  定位（服务仅暴露契约、无业务数据与密钥，风险可控）。
+
+实现落在步骤 6：`is_loopback_host(host)` 纯函数判定 + 条件调用 `disable_allowed_hosts()`，并配单测
+（`src/test/unit/mcp_doc/host_policy.rs`）。
 
 ---
 
@@ -125,6 +133,7 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
 - **依赖方向**：`cli → mcp_server → shared`（红线）；`mcp_server` **不得** import `gateway` / `agent` / `worker` / `shared::db` / `shared::models` / `shared::redis`（零 DB 依赖，ADR-029 决策 4）。
 - **import 风格**：跨模块绝对路径 `use crate::shared::config::loader::DocMcpConfig;`；`mcp_server` 内部用 `super::` / `crate::mcp_server::...`。
 - **配置**：`[doc-mcp]` 为可选段（`Option<DocMcpConfig>`），缺省回退默认值（host `127.0.0.1`、port `8081`、openapi-path `openapi.yaml`）；新增配置同步 `loader.rs` + `config.example.toml`（coding-rule §6）。
+- **内网接入（用户已确认方案 B）**：`[doc-mcp].host` 非回环（`0.0.0.0` / `::` / 具体内网 IP）时自动放开 rmcp Host 校验（`disable_allowed_hosts()`），回环 host 保持默认校验；只改 host 即达内网接入，配置面零新增（步骤 6）。
 - **错误处理**：`anyhow::Result`；openapi.yaml 缺失 / 解析失败 → 报错退出并提示先执行 `fac gen-doc`（ADR-029 负面后果缓解）。
 - **日志**：`tracing`（启动信息、工具调用统计 debug 级）；不打印完整 spec 内容。
 - **注释**：中文；公开函数带 `///` 文档注释。
