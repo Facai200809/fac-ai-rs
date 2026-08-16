@@ -44,6 +44,7 @@
 | 026 | [Chat 发送与订阅拆分](./026-chat-send-subscribe-split.md) | Accepted | 2026-08-16 | POST /chat 纯触发+GET /chat/stream 订阅，断连可重订，流式定位体验增强 |
 | 027 | [Finish 终止路径落库与最终回复物化](./027-finish-summary-materialization.md) | Accepted | 2026-08-14 | finish 轮补 checkpoint，summary 物化为 assistant text 消息+三段式事件 |
 | 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引（Q1-Q4 定稿） |
+| 029 | [MCP Doc Resource Server](./029-mcp-doc-resource-server.md) | Accepted | 2026-08-16 | gateway 接口文档 MCP，openapi 驱动，重启即更新 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
