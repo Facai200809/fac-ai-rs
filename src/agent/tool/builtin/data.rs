@@ -4,10 +4,16 @@
 //! `write_file` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
 //! 并做路径边界检查，防止 `../` 穿越。
 //! `write_file` 仅允许写入 md / json / html / ts / tsx / svg 文件。
+//!
+//! 路径校验工具已下沉 `shared/schema/artifact.rs`（方案 A，用户已确认）——
+//! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验与类型白名单。
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::artifact::{
+    is_allowed_artifact_extension, resolve_workspace_path,
+};
 use crate::shared::schema::chat::ToolResult;
 
 use serde_json::json;
@@ -147,10 +153,9 @@ impl Tool for LsDirTool {
 /// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / svg）
 ///
 /// 将内容写入 workspace 内的指定路径。workspace 从 [`ToolContext`] 动态获取。
+/// 完整成功后由 LoopEngine 触发产物三动作（ADR-028 决策 5）——
+/// 本工具声明 `produces_artifact() = true` 并写入白名单类型文件。
 pub struct WriteFileTool;
-
-/// write_file 允许的文件扩展名
-const ALLOWED_WRITE_EXTENSIONS: &[&str] = &["md", "json", "html", "ts", "tsx", "svg"];
 
 #[async_trait::async_trait]
 impl Tool for WriteFileTool {
@@ -184,6 +189,11 @@ impl Tool for WriteFileTool {
         false // 有状态，串行
     }
 
+    /// 产物产出工具标记——完整成功后 LoopEngine 触发三动作（ADR-028 决策 5）
+    fn produces_artifact(&self) -> bool {
+        true
+    }
+
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let path = match args["path"].as_str() {
             Some(p) => p,
@@ -200,8 +210,8 @@ impl Tool for WriteFileTool {
             None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
         };
 
-        // 文件类型限制：仅允许 md / json / html / ts / tsx / svg
-        if !is_allowed_write_extension(path) {
+        // 文件类型限制：仅允许 md / json / html / ts / tsx / svg（与 media 读取白名单同一份集合）
+        if !is_allowed_artifact_extension(path) {
             return ToolResult::error(
                 &ctx.session_id,
                 "文件类型不支持：仅允许写入 md / json / html / ts / tsx / svg 文件",
@@ -231,38 +241,7 @@ impl Tool for WriteFileTool {
     }
 }
 
-// ── 路径解析与安全检查 ──
-
-/// 解析工具路径——自动拼接会话工作目录前缀
-///
-/// - 相对路径：校验安全后拼 `workspace` 前缀（如 `data.json` → `{workspace}/data.json`）
-/// - 绝对路径：仅允许位于 workspace 前缀内的（如 `{workspace}/sub/file.txt`），其余拒绝
-/// - 返回 `None` 表示路径越界
-fn resolve_workspace_path(workspace: &Path, path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        if p.starts_with(workspace) {
-            Some(p.to_path_buf())
-        } else {
-            None
-        }
-    } else if is_safe_relative_path(path) {
-        Some(workspace.join(p))
-    } else {
-        None
-    }
-}
-
-/// 校验 write_file 的文件扩展名（仅允许 md / json / html / ts / tsx / svg）
-fn is_allowed_write_extension(path: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    let ext = ext.to_ascii_lowercase();
-    ALLOWED_WRITE_EXTENSIONS.contains(&ext.as_str())
-}
-
-/// 递归生成目录树（ASCII 树形：├── / └── / │）
+// ── 递归生成目录树（ASCII 树形：├── / └── / │）──
 ///
 /// 递归 async fn 经 `BoxFuture` 装箱（避免无限尺寸 future）。
 fn build_dir_tree<'a>(
@@ -314,38 +293,4 @@ fn build_dir_tree<'a>(
     }
     Ok(())
 })
-}
-
-/// 检查相对路径是否安全（不允许 `..` 越过 workspace 根目录）
-///
-/// 纯词法检查，不依赖文件系统：遍历路径组件，`..` 在根层级即视为越界。
-fn is_safe_relative_path(rel: &str) -> bool {
-    let path = Path::new(rel);
-
-    // 拒绝绝对路径
-    if path.is_absolute() {
-        return false;
-    }
-
-    // 逐个组件检查：跟踪深度，`..` 在深度 0 时越界
-    let mut depth = 0;
-    for component in path.components() {
-        match component {
-            Component::CurDir => {} // "." 忽略
-            Component::ParentDir => {
-                if depth == 0 {
-                    return false; // `..` 在根层级会越界
-                }
-                depth -= 1;
-            }
-            Component::Normal(_) => {
-                depth += 1;
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return false; // 绝对路径组件
-            }
-        }
-    }
-
-    true
 }

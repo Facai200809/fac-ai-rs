@@ -7,6 +7,10 @@
 //! - 中文内容（UTF-8 多字节）
 //! - try_parse_full 完整 / 非法 JSON
 
+// 旧产物机制（ADR-013）行为回归保护——被测类型已被 ADR-028 标记废弃，测试豁免编译告警
+#![allow(deprecated)]
+
+
 use crate::agent::provider::json_extractor::JsonFieldExtractor;
 
 #[test]

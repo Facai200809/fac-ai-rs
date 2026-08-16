@@ -393,7 +393,7 @@ pub(crate) async fn emit_event(sink: &dyn StreamEventSink, event: AgentStreamEve
 ///
 /// 遍历 history 中的消息，按角色映射到 genai 的 `ChatMessage`，
 /// system 消息合并到 `ChatRequest.system` 字段，工具规格注入 tools。
-fn convert_history_to_genai(
+pub(crate) fn convert_history_to_genai(
     history: &ConversationHistory,
     tools: &[ToolSpec],
 ) -> ChatRequest {
@@ -414,15 +414,27 @@ fn convert_history_to_genai(
             }
             MessageRole::User => {
                 let parts = convert_blocks_to_parts(&msg.content);
+                if parts.is_empty() {
+                    continue; // 纯 Artifact 消息（防御性跳过，正常 user 消息必有文本）
+                }
                 messages.push(genai::chat::ChatMessage::user(MessageContent::from_parts(parts)));
             }
             MessageRole::Assistant => {
                 let parts = convert_blocks_to_parts(&msg.content);
+                // ADR-028 决策 6（review 修订）：块级过滤后 parts 为空的非 System 消息整条跳过——
+                // 纯 Artifact 消息若仍构造 ChatMessage 会序列化为 content: []，
+                // 多数 provider 拒绝空 content 的 assistant 消息
+                if parts.is_empty() {
+                    continue;
+                }
                 messages
                     .push(genai::chat::ChatMessage::assistant(MessageContent::from_parts(parts)));
             }
             MessageRole::Tool => {
                 let parts = convert_blocks_to_parts(&msg.content);
+                if parts.is_empty() {
+                    continue; // 防御性跳过（正常 tool 消息必有 ToolResponse part）
+                }
                 messages.push(genai::chat::ChatMessage::tool(MessageContent::from_parts(parts)));
             }
         }
@@ -457,9 +469,12 @@ fn extract_text(blocks: &[ContentBlock]) -> String {
 }
 
 /// 我们的 `ContentBlock` → genai `ContentPart` 转换
-fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPart> {
+pub(crate) fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPart> {
     blocks
         .iter()
+        // ADR-028 决策 6：Artifact 块不进 LLM 上下文——run 内新写入的 artifact 消息
+        // 在 session.history 中，推理前必须剔除，否则 genai 序列化未知块类型报错
+        .filter(|b| !matches!(b, ContentBlock::Artifact { .. }))
         .map(|block| match block {
             ContentBlock::Text { text } => ContentPart::Text(text.clone()),
             ContentBlock::ToolUse { id, name, input } => {
@@ -483,6 +498,8 @@ fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPart> {
             ContentBlock::Reasoning { reasoning } => {
                 ContentPart::ReasoningContent(reasoning.clone())
             }
+            // 已被上方 filter 剔除，不可达（保持 exhaustive match 完整性）
+            ContentBlock::Artifact { .. } => unreachable!("Artifact 块已在过滤中剔除"),
         })
         .collect()
 }

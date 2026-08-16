@@ -1,5 +1,10 @@
 //! JSON 增量字段提取器。
 //!
+//! ⚠️ [DEPRECATED（ADR-028，2026-08-16）]：三段式产物事件机制已被 ADR-028 取代——
+//! 产物改走 media 路径 + 单发 artifact-file-written 事件。本模块与旁路**保留不删**
+//! （可回退），但 agent 启动时不再装配（agent/mod.rs / repl.rs 直连 RedisStreamSink）。
+//! `agent_artifact_rules` 表数据同样保留，不再消费。
+//!
 //! 从可能不完整的 JSON 字符串（工具参数 delta 累积拼接而成）中提取指定字段值。
 //! 与完整 JSON 解析的区别：JSON 可能只到达了一半，需要判断字段值是否已完整闭合，
 //! 不完整则返回 None 继续等待更多 delta。
@@ -11,9 +16,16 @@
 //!
 //! 纯函数、无状态，可独立单测。不引入新依赖（只用 std + serde_json）。
 
+// 本模块整体标记废弃（ADR-028），模块内部自引用豁免编译告警
+#![allow(deprecated)]
+
+
 /// JSON 增量字段提取器
 ///
+/// ⚠️ [DEPRECATED（ADR-028）]：三段式产物事件机制已废弃，代码保留供回退，agent 启动时不再装配。
+///
 /// 从可能不完整的 JSON 字符串中提取指定字段的值。
+#[deprecated = "ADR-028 已废弃三段式产物事件机制，代码保留供回退"]
 pub struct JsonFieldExtractor;
 
 impl JsonFieldExtractor {

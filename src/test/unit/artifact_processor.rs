@@ -9,6 +9,10 @@
 //! - 多工具并发跟踪
 //! - 独立 artifact_id
 
+// 旧产物机制（ADR-013）行为回归保护——被测类型已被 ADR-028 标记废弃，测试豁免编译告警
+#![allow(deprecated)]
+
+
 use crate::agent::provider::artifact_processor::ArtifactProcessor;
 use crate::shared::schema::artifact::{ArtifactRule, MatchCondition, OutputConfig};
 use crate::shared::schema::stream::AgentStreamEvent;
