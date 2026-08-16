@@ -21,6 +21,7 @@ use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
 use crate::shared::schema::agui::RunAgentInput;
+use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
 
 /// 构建 gateway 主 Router。
 ///
@@ -40,9 +41,11 @@ pub fn build_router(state: AppState) -> Router {
 
     // chat 端点（SSE 流式响应，不经过 Namespace/Endpoint 框架）
     // POST /chat：AG-UI 协议入口——写 PG 队列 + 返回 SSE 流
+    // POST /chat/stop：协作式停止 run（ADR-025）——幂等 JSON 受理响应
     // GET /chat/health：chat 端点可用性探测
     router = router
         .route("/chat", axum::routing::post(chat::chat_run))
+        .route("/chat/stop", axum::routing::post(chat::chat_stop))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
     // skill 独立路由（multipart / PUT 无请求体，不经过 Endpoint 框架）
@@ -152,12 +155,32 @@ fn chat_run_doc() {}
 )]
 fn chat_health_doc() {}
 
+// chat::chat_stop 的 OpenAPI 文档存根（不参与实际路由，仅用于 spec 生成）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    post,
+    path = "/chat/stop",
+    tag = "chat",
+    operation_id = "chat_stop",
+    description = "协作式停止 run（ADR-025）。幂等：存在未收口 job 写入取消标志返回 accepted；waiting 返回提示走 resume；已结束无副作用。",
+    request_body = ChatStopInput,
+    responses(
+        (status = 200, description = "JSON 受理响应（status: accepted / waiting_hint / noop）",
+         content_type = "application/json"),
+        (status = 401, description = "未登录或无权操作此 conversation"),
+        (status = 404, description = "conversation 不存在"),
+        (status = 500, description = "Redis 故障——取消标志写入失败，可重试"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn chat_stop_doc() {}
+
 /// /chat 端点独立 OpenAPI spec——聚合上述文档存根。
 #[derive(OpenApiDerive)]
 #[openapi(
-    paths(chat_run_doc, chat_health_doc),
-    components(schemas(RunAgentInput)),
-    tags((name = "chat", description = "AG-UI 协议入口（SSE 流式响应）"))
+    paths(chat_run_doc, chat_health_doc, chat_stop_doc),
+    components(schemas(RunAgentInput, ChatStopInput, ChatStopResponse)),
+    tags((name = "chat", description = "AG-UI 协议入口（SSE 流式响应）+ 协作式停止"))
 )]
 struct ChatOpenApi;
 

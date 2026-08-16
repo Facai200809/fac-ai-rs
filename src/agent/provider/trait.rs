@@ -169,4 +169,24 @@ pub trait LlmProvider: Send + Sync {
         let _ = sink; // 抑制 unused 警告
         self.chat(history, tools).await
     }
+
+    /// 带取消检查点的流式推理（ADR-025 决策 2 chunk 级安全点）
+    ///
+    /// `cancel` 为进程内取消令牌（[`crate::agent::cancel::RunCancel`] 提供）：
+    /// 流式消费循环内每 chunk 检查，置位时提前 break 并返回部分输出
+    /// （[`ProviderResponse`]：`stop_reason = Other("cancelled")` + 已累积的部分文本/推理，
+    /// 部分工具调用一律丢弃——防 tool_use/tool_result 配对断裂）。
+    ///
+    /// 默认实现退化为 [`chat_stream`](Self::chat_stream)——不支持的 Provider /
+    /// 测试 Mock 不受影响；仅 GenaiProvider 覆盖实现 chunk 级检查。
+    async fn chat_stream_cancellable(
+        &self,
+        history: &ConversationHistory,
+        tools: &[ToolSpec],
+        sink: &dyn StreamEventSink,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<ProviderResponse> {
+        let _ = cancel; // 默认实现不使用令牌（退化路径无 chunk 级安全点）
+        self.chat_stream(history, tools, sink).await
+    }
 }
