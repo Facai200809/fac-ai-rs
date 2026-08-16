@@ -29,6 +29,7 @@
 //! - [`mcp`]：MCP 扩展层（schema 序列化 / 类型转换）。
 //! - [`mcp_store`]：MCP store 密钥加解密（AES-256-GCM 往返 / 边界条件）。
 //! - [`snowflake_serde`]：雪花 ID 序列化为 string（ADR-015，响应 DTO ID 字段类型）。
+//! - [`cancel`]：RunCancel 协作式停止协调器（ADR-025，令牌语义 / watcher 生命周期）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -73,3 +74,4 @@ pub mod sse_bridge;
 pub mod worker_job;
 pub mod snowflake_serde;
 pub mod title;
+pub mod cancel;

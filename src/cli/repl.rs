@@ -306,6 +306,15 @@ fn handle_outcome(
             let out = rt.block_on(session.resume(&decisions))?;
             handle_outcome(rt, session, out)
         }
+        // 协作式停止（ADR-025）：REPL 会话不装配 cancel，但 Stopped 是枚举成员——
+        // 编译期穷尽匹配必须覆盖；展示语义对齐 BudgetExhausted 的部分结果模式
+        LoopOutcome::Stopped { partial } => {
+            println!("（已停止）");
+            if let Some(p) = partial {
+                println!("（部分结果）{p}");
+            }
+            Ok(())
+        }
     }
 }
 

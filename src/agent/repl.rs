@@ -45,6 +45,8 @@ pub struct AgentSession {
     mode: AgentMode,
     /// 持久化模式的 DB 连接（`chat` 前标记 running 用；InMemory 为 None）
     db: Option<DatabaseConnection>,
+    /// 取消协调器（ADR-025；持久化模式装配，纯内存为 None——安全点短路为 false）
+    cancel: Option<Arc<crate::agent::cancel::RunCancel>>,
 }
 
 impl AgentSession {
@@ -85,6 +87,7 @@ impl AgentSession {
             session,
             mode: AgentMode::InMemory,
             db: None,
+            cancel: None,
         })
     }
 
@@ -117,7 +120,7 @@ impl AgentSession {
         // new_persistent 复用此路径，一并生效）；旧代码与 agent_artifact_rules 数据保留。
         let redis_pool = crate::shared::redis::connector::create_pool(&cfg.redis)?;
         let sink: Arc<dyn crate::agent::provider::StreamEventSink> = Arc::new(
-            RedisStreamSink::new(redis_pool, conversation_id, session.id.clone()),
+            RedisStreamSink::new(redis_pool.clone(), conversation_id, session.id.clone()),
         );
 
         let mut ctx_cfg = ctx_config(cfg);
@@ -134,11 +137,19 @@ impl AgentSession {
         if cfg.agent.mcp_enable {
             engine.enable_mcp(cfg);
         }
+        // 协作式停止装配（ADR-025）：RunCancel 复用 RedisStreamSink 同池；
+        // engine 与 AgentSession 共享同一 Arc（engine 安全点检查 / chat 挂 watcher）
+        let cancel = Arc::new(crate::agent::cancel::RunCancel::new(
+            redis_pool.clone(),
+            conversation_id,
+        ));
+        engine.enable_cancel(cancel.clone());
         Ok(Self {
             engine,
             session,
             mode: AgentMode::Persistent { conversation_id },
             db: Some(db),
+            cancel: Some(cancel),
         })
     }
 
@@ -157,6 +168,8 @@ impl AgentSession {
                 .await?;
             ctx.update_status("running", 0, 0.0).await?;
         }
+        // 挂 watcher（ADR-025）：run 全周期观察 Redis 取消标志；RAII 随 run 结束中止
+        let _watch = self.cancel.as_ref().map(|c| c.spawn_watcher());
         self.engine.run(&mut self.session, input).await
     }
 
@@ -166,6 +179,8 @@ impl AgentSession {
     /// （checkpoint 恢复 → 消费决策 → replay 挂起调用 → 继续 step loop）。
     /// 纯内存模式调用会返回错误（LoopEngine 强制要求 store）。
     pub async fn resume(&mut self, decisions: &[ResumeDecision]) -> anyhow::Result<LoopOutcome> {
+        // 同样挂 watcher（ADR-025 决策 8：resume 与 run 统一处理——resume 入口即停亦生效）
+        let _watch = self.cancel.as_ref().map(|c| c.spawn_watcher());
         self.engine.resume(&mut self.session, decisions).await
     }
 

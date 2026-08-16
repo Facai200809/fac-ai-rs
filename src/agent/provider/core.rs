@@ -9,6 +9,8 @@
 //!
 //! Demo 函数见 `demo.rs`，可复用聊天工具见 `extra.rs`。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::agent::tool::ToolSpec;
 use crate::shared::config::loader::LlmConfig;
 use crate::shared::schema::chat::{
@@ -110,38 +112,52 @@ impl LlmProvider for GenaiProvider {
         Ok(convert_genai_response(res, &self.model))
     }
 
-    // 覆盖 chat_stream 为真正的流式实现
+    // 覆盖 chat_stream 为真正的流式实现（内部统一走 cancellable 版本，cancel = None 即完整路径）
     async fn chat_stream(
         &self,
         history: &ConversationHistory,
         tools: &[ToolSpec],
         sink: &dyn StreamEventSink,
     ) -> anyhow::Result<ProviderResponse> {
-        self.do_chat_stream(history, tools, sink).await
+        self.do_chat_stream_cancellable(history, tools, sink, None).await
+    }
+
+    /// 覆盖：带取消检查点的流式推理（chunk 级安全点，ADR-025 决策 2）
+    ///
+    /// `cancel` 为进程内取消令牌（RunCancel 提供）：流式消费循环内每 chunk 检查，
+    /// 置位时提前 break 并返回部分输出（[`build_partial_response`]）。
+    async fn chat_stream_cancellable(
+        &self,
+        history: &ConversationHistory,
+        tools: &[ToolSpec],
+        sink: &dyn StreamEventSink,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<ProviderResponse> {
+        self.do_chat_stream_cancellable(history, tools, sink, cancel).await
     }
 }
 
 // ── 流式推理实现 ─────────────────────────────────────────
 
 impl GenaiProvider {
-    /// 流式推理的内部实现
+    /// 流式推理的内部实现（含 chunk 级取消检查，ADR-025 决策 2）
     ///
-    /// 消费 genai `ChatStream`，翻译事件并发布，最终聚合为 [`ProviderResponse`]。
+    /// 与旧 do_chat_stream 的差异：
+    /// 1. 消费循环头检查取消令牌：置位 → break（秒级中断，提前结束流式消费）
+    /// 2. break 时用**自行累积**的部分文本/推理组装 [`ProviderResponse`]
+    ///    （genai 的 capture 聚合在 StreamEnd 才有值，break 前拿不到）
+    /// 3. 部分工具调用丢弃（不完整 = 不成立，防 tool_use/tool_result 配对断裂）
+    /// 4. 为已开启的消息组补发 End 事件（TextEnd / ReasonEnd），wire 闭合
+    /// 5. 返回 `stop_reason = Other("cancelled")`——run_inner 依令牌判定停止，
+    ///    该 stop_reason 仅作日志/断言标识，不参与决策逻辑
     ///
-    /// # 流程
-    /// 1. 转换 history → genai `ChatRequest`（复用现有转换函数）
-    /// 2. 开启 `capture_content` + `capture_usage`，发起流式请求
-    /// 3. 消费每个 `ChatStreamEvent`，翻译为 [`AgentStreamEvent`] 经 sink 发布
-    /// 4. 流结束后从 `StreamEnd` 聚合完整响应
-    ///
-    /// # emit 失败策略
-    /// `sink.emit()` 返回 Err 时 warn 日志但不中断——
-    /// redis 连接闪断不应导致 agent 核心推理中断。
-    async fn do_chat_stream(
+    /// `cancel = None` 时行为与完整路径完全一致（默认退化等价）。
+    async fn do_chat_stream_cancellable(
         &self,
         history: &ConversationHistory,
         tools: &[ToolSpec],
         sink: &dyn StreamEventSink,
+        cancel: Option<&AtomicBool>,
     ) -> anyhow::Result<ProviderResponse> {
         // 1. 转换 history → genai ChatRequest（复用现有转换函数）
         let chat_req = convert_history_to_genai(history, tools);
@@ -165,110 +181,25 @@ impl GenaiProvider {
         // 4. 发出 StreamStart
         emit_event(sink, AgentStreamEvent::StreamStart).await;
 
-        // 5. 状态跟踪（message_id 关联 start/delta/end）
-        //    genai 不提供语义级 start/end 事件，由我们做状态机转换。
-        //    每组 start/delta/end 共享一个 message_id。
-        let mut text_message_id: Option<String> = None; // TextStart 时分配
-        let mut reason_message_id: Option<String> = None; // ReasonStart 时分配
-        // tool_call_id → 已发送的参数字节数（兼作 started 标记；一个流中可能有多个工具调用）
-        // genai 的 capture_tool_call 在流式过程中累积 fn_arguments，每个 ToolCallChunk
-        // 携带的是到目前为止的完整参数字符串，而非仅增量——因此需自行提取增量。
-        let mut tool_args_sent: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        // 5. 消费流（chunk 级取消检查 + 部分内容累积器）
+        //    状态跟踪与部分累积统一由 StreamAccum 维护（message_id 关联 start/delta/end）
+        let mut accum = StreamAccum::new();
+        let consume = consume_stream_loop(&mut chat_stream, cancel, &mut accum, sink).await?;
 
-        // 6. 消费流
-        let mut stream_end_data: Option<genai::chat::StreamEnd> = None;
-        while let Some(result) = chat_stream.next().await {
-            match result? {
-                ChatStreamEvent::Start => {
-                    // genai 的 Start 事件，已被我们的 StreamStart 覆盖
-                }
-
-                ChatStreamEvent::Chunk(chunk) => {
-                    // 文本增量
-                    let msg_id = match &text_message_id {
-                        Some(id) => id.clone(),
-                        None => {
-                            // 首次见到 text chunk → 分配 message_id + 发 TextStart
-                            let id = Uuid::new_v4().to_string();
-                            emit_event(sink, AgentStreamEvent::TextStart {
-                                message_id: id.clone(),
-                                meta: None, // 当前始终 None，后续扩展时填充
-                            })
-                            .await;
-                            text_message_id = Some(id.clone());
-                            id
-                        }
-                    };
-                    emit_event(sink, AgentStreamEvent::TextDelta {
-                        message_id: msg_id,
-                        delta: chunk.content.clone(),
-                    })
-                    .await;
-                }
-
-                ChatStreamEvent::ReasoningChunk(chunk) => {
-                    // 推理增量（如 deepseek-reasoner 的思考过程）
-                    let msg_id = match &reason_message_id {
-                        Some(id) => id.clone(),
-                        None => {
-                            let id = Uuid::new_v4().to_string();
-                            emit_event(sink, AgentStreamEvent::ReasonStart {
-                                message_id: id.clone(),
-                            })
-                            .await;
-                            reason_message_id = Some(id.clone());
-                            id
-                        }
-                    };
-                    emit_event(sink, AgentStreamEvent::ReasonDelta {
-                        message_id: msg_id,
-                        delta: chunk.content.clone(),
-                    })
-                    .await;
-                }
-
-                ChatStreamEvent::ToolCallChunk(chunk) => {
-                    // 工具调用增量——message_id 直接用 tool_call_id
-                    let tc = &chunk.tool_call;
-                    let id = tc.call_id.clone();
-
-                    // 首次见到此 tool_call_id → ToolStart
-                    if !tool_args_sent.contains_key(&id) {
-                        tool_args_sent.insert(id.clone(), 0);
-                        emit_event(sink, AgentStreamEvent::ToolStart {
-                            message_id: id.clone(), // = tool_call_id
-                            tool_name: tc.fn_name.clone(),
-                        })
-                        .await;
-                    }
-                    // 参数增量——genai 返回累积值，提取本次新增部分
-                    // 注意：用 as_str() 而非 to_string()，避免 Value::String 的 JSON 二次转义
-                    let full_args = tc.fn_arguments.as_str().unwrap_or("");
-                    let prev_len = tool_args_sent.get(&id).copied().unwrap_or(0);
-                    if full_args.len() > prev_len {
-                        let delta = full_args[prev_len..].to_string();
-                        tool_args_sent.insert(id.clone(), full_args.len());
-                        emit_event(sink, AgentStreamEvent::ToolDelta {
-                            message_id: id.clone(),
-                            delta,
-                        })
-                        .await;
-                    }
-                }
-
-                ChatStreamEvent::End(end) => {
-                    stream_end_data = Some(end);
-                }
-
-                _ => {
-                    // ThoughtSignatureChunk 等其他事件暂不处理
-                }
+        // 6. 取消路径：部分输出组装（chunk 级 break 提前结束）
+        if consume.cancelled {
+            // a. 为已开启的消息组补发 End（TextEnd / ReasonEnd；工具组不补 End——
+            //    部分工具调用丢弃，wire 上悬空 TOOL_CALL_START/ARGS 属取消的固有形态）
+            for ev in build_partial_end_events(&accum) {
+                emit_event(sink, ev).await;
             }
+            // b. 返回部分 ProviderResponse（Other("cancelled")；成本 0——无 End 无 usage 捕获）
+            return Ok(build_partial_response(&accum));
         }
 
-        // 7. 从 StreamEnd 聚合 ProviderResponse（在发 End 事件之前提取，因为 whole 需要）
-        let end = stream_end_data
+        // 7. 完整路径：从 StreamEnd 聚合 ProviderResponse（在发 End 事件之前提取，因为 whole 需要）
+        let end = consume
+            .end
             .ok_or_else(|| anyhow::anyhow!("流式响应异常终止：未收到 End 事件"))?;
 
         // 映射 stop_reason
@@ -300,20 +231,20 @@ impl GenaiProvider {
             .unwrap_or(0.0);
 
         // 8. 发出各内容的 End 事件（如果曾 Started），TextEnd 携带 whole
-        if let Some(msg_id) = &text_message_id {
+        if let Some(msg_id) = &accum.text_message_id {
             emit_event(sink, AgentStreamEvent::TextEnd {
                 message_id: msg_id.clone(),
                 whole: text.clone(), // 从聚合结果填充完整文本
             })
             .await;
         }
-        if let Some(msg_id) = &reason_message_id {
+        if let Some(msg_id) = &accum.reason_message_id {
             emit_event(sink, AgentStreamEvent::ReasonEnd {
                 message_id: msg_id.clone(),
             })
             .await;
         }
-        for id in tool_args_sent.keys() {
+        for id in accum.tool_args_sent.keys() {
             emit_event(sink, AgentStreamEvent::ToolEnd {
                 message_id: id.clone(),
             })
@@ -341,6 +272,244 @@ impl GenaiProvider {
             reasoning,
         })
     }
+}
+
+/// 流式消费累积状态机（do_chat_stream_cancellable 内部 + 单元测试可注入）
+///
+/// 职责：
+/// - 跟踪 message_id 关联（text / reason 用 UUID，tool 用 tool_call_id）
+/// - 累积部分文本 / 部分推理（chunk 级 break 时组装部分输出用）
+/// - 跟踪工具参数增量发送位置（tool_args_sent：兼作 started 标记）
+/// - 转换每个流事件为待发布的 [`AgentStreamEvent`] 列表
+pub(crate) struct StreamAccum {
+    /// TextStart 时分配的 message_id（None = 尚未见到文本 chunk）
+    text_message_id: Option<String>,
+    /// ReasonStart 时分配的 message_id（None = 尚未见到推理 chunk）
+    reason_message_id: Option<String>,
+    /// tool_call_id → 已发送的参数字节数（兼作 started 标记；一个流中可能有多个工具调用）
+    tool_args_sent: std::collections::HashMap<String, usize>,
+    /// 部分文本累积（Chunk 分支追加）
+    partial_text: String,
+    /// 部分推理累积（ReasoningChunk 分支追加）
+    partial_reasoning: String,
+}
+
+impl StreamAccum {
+    /// 构造空累积器
+    pub(crate) fn new() -> Self {
+        Self {
+            text_message_id: None,
+            reason_message_id: None,
+            tool_args_sent: std::collections::HashMap::new(),
+            partial_text: String::new(),
+            partial_reasoning: String::new(),
+        }
+    }
+
+    /// 已累积的部分文本（测试 / 部分输出组装用）
+    #[cfg(test)]
+    pub(crate) fn partial_text(&self) -> &str {
+        &self.partial_text
+    }
+
+    /// 已累积的部分推理（测试 / 部分输出组装用）
+    #[cfg(test)]
+    pub(crate) fn partial_reasoning(&self) -> &str {
+        &self.partial_reasoning
+    }
+
+    /// 文本消息组 ID（已开启时为 Some）
+    #[cfg(test)]
+    pub(crate) fn text_message_id(&self) -> Option<&str> {
+        self.text_message_id.as_deref()
+    }
+
+    /// 是否有已开启的工具调用组（部分工具调用丢弃的判定辅助）
+    #[cfg(test)]
+    pub(crate) fn has_open_tool_group(&self) -> bool {
+        !self.tool_args_sent.is_empty()
+    }
+
+    /// 处理单个流事件：累积部分内容 + 生成待发布事件（不发布，由调用方 emit）
+    ///
+    /// 每事件返回 0~2 个事件（首次 chunk 同时返回 Start + Delta）。
+    /// genai 的 Start 事件已被我们的 StreamStart 覆盖，不产事件；
+    /// End 事件由消费循环单独提取（本方法不处理）。
+    pub(crate) fn on_event(&mut self, event: &ChatStreamEvent) -> Vec<AgentStreamEvent> {
+        match event {
+            ChatStreamEvent::Start => Vec::new(),
+
+            ChatStreamEvent::Chunk(chunk) => {
+                // 文本增量累积（break 时组装部分输出用）
+                self.partial_text.push_str(&chunk.content);
+                let mut events = Vec::new();
+                let msg_id = match &self.text_message_id {
+                    Some(id) => id.clone(),
+                    None => {
+                        // 首次见到 text chunk → 分配 message_id + 发 TextStart
+                        let id = Uuid::new_v4().to_string();
+                        events.push(AgentStreamEvent::TextStart {
+                            message_id: id.clone(),
+                            meta: None, // 当前始终 None，后续扩展时填充
+                        });
+                        self.text_message_id = Some(id.clone());
+                        id
+                    }
+                };
+                events.push(AgentStreamEvent::TextDelta {
+                    message_id: msg_id,
+                    delta: chunk.content.clone(),
+                });
+                events
+            }
+
+            ChatStreamEvent::ReasoningChunk(chunk) => {
+                // 推理增量累积（DeepSeek thinking mode 多轮回传必需）
+                self.partial_reasoning.push_str(&chunk.content);
+                let mut events = Vec::new();
+                let msg_id = match &self.reason_message_id {
+                    Some(id) => id.clone(),
+                    None => {
+                        let id = Uuid::new_v4().to_string();
+                        events.push(AgentStreamEvent::ReasonStart {
+                            message_id: id.clone(),
+                        });
+                        self.reason_message_id = Some(id.clone());
+                        id
+                    }
+                };
+                events.push(AgentStreamEvent::ReasonDelta {
+                    message_id: msg_id,
+                    delta: chunk.content.clone(),
+                });
+                events
+            }
+
+            ChatStreamEvent::ToolCallChunk(chunk) => {
+                // 工具调用增量——message_id 直接用 tool_call_id；
+                // 只跟踪增量发送位置，**不累积**部分工具调用（取消时一律丢弃）
+                let tc = &chunk.tool_call;
+                let id = tc.call_id.clone();
+                let mut events = Vec::new();
+
+                // 首次见到此 tool_call_id → ToolStart
+                if !self.tool_args_sent.contains_key(&id) {
+                    self.tool_args_sent.insert(id.clone(), 0);
+                    events.push(AgentStreamEvent::ToolStart {
+                        message_id: id.clone(),
+                        tool_name: tc.fn_name.clone(),
+                    });
+                }
+                // 参数增量——genai 返回累积值，提取本次新增部分
+                // 注意：用 as_str() 而非 to_string()，避免 Value::String 的 JSON 二次转义
+                let full_args = tc.fn_arguments.as_str().unwrap_or("");
+                let prev_len = self.tool_args_sent.get(&id).copied().unwrap_or(0);
+                if full_args.len() > prev_len {
+                    let delta = full_args[prev_len..].to_string();
+                    self.tool_args_sent.insert(id.clone(), full_args.len());
+                    events.push(AgentStreamEvent::ToolDelta {
+                        message_id: id.clone(),
+                        delta,
+                    });
+                }
+                events
+            }
+
+            // End / ThoughtSignatureChunk 等其他事件暂不处理（End 由消费循环单独提取）
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 流式消费循环的结果
+pub(crate) struct ConsumeResult {
+    /// 是否因取消令牌置位而提前 break
+    pub(crate) cancelled: bool,
+    /// 收到的 End 事件数据（正常流结束时为 Some）
+    pub(crate) end: Option<genai::chat::StreamEnd>,
+}
+
+/// 消费流事件直到流结束或被取消（chunk 级安全点，ADR-025 决策 2）
+///
+/// 每收到一个事件**前**检查取消令牌：置位 → 提前 break（秒级中断——流式消费提前结束，
+/// 后续 chunk 被跳过）。`End` 事件单独提取返回；其余事件经 `accum.on_event` 翻译后
+/// 经 sink 增量发布（保持流式体验，不缓冲到流结束）。
+///
+/// 独立函数便于单元测试注入合成流（genai `ChatStream` 无法从外部构造）。
+pub(crate) async fn consume_stream_loop<S>(
+    stream: &mut S,
+    cancel: Option<&AtomicBool>,
+    accum: &mut StreamAccum,
+    sink: &dyn StreamEventSink,
+) -> anyhow::Result<ConsumeResult>
+where
+    S: futures::Stream<Item = std::result::Result<ChatStreamEvent, genai::Error>> + Unpin,
+{
+    let mut cancelled = false;
+    let mut end: Option<genai::chat::StreamEnd> = None;
+    while let Some(result) = stream.next().await {
+        // ── chunk 级安全点（ADR-025 决策 2）──
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            break;
+        }
+        let event = result?;
+        match event {
+            ChatStreamEvent::End(e) => end = Some(e),
+            other => {
+                for ev in accum.on_event(&other) {
+                    emit_event(sink, ev).await;
+                }
+            }
+        }
+    }
+    Ok(ConsumeResult { cancelled, end })
+}
+
+/// 组装取消路径的部分响应（ADR-025：部分文本/推理保留、工具调用丢弃、成本 0）
+///
+/// - `stop_reason = Other("cancelled")`：停止判定权在 run_inner 的令牌检查，
+///   该值仅作日志/断言标识（新增 StopReason 变体属无效改动）
+/// - `tool_calls = vec![]`：部分工具调用一律丢弃（不完整 = 不成立，
+///   防 tool_use/tool_result 配对断裂——历史教训：配对断裂触发 LLM API 400）
+/// - `cost_usd = 0.0`：break 前无 StreamEnd → 无 usage 捕获（已知限制）
+pub(crate) fn build_partial_response(accum: &StreamAccum) -> ProviderResponse {
+    ProviderResponse {
+        stop_reason: StopReason::Other("cancelled".into()),
+        text: if accum.partial_text.is_empty() {
+            None
+        } else {
+            Some(accum.partial_text.clone())
+        },
+        tool_calls: vec![],
+        cost_usd: 0.0,
+        reasoning: if accum.partial_reasoning.is_empty() {
+            None
+        } else {
+            Some(accum.partial_reasoning.clone())
+        },
+    }
+}
+
+/// 组装取消路径的补发 End 事件（wire 闭合已开启的消息组）
+///
+/// - 文本组补 `TextEnd { whole: 部分文本 }`（与既有 TextEnd 语义一致）
+/// - 推理组补 `ReasonEnd`
+/// - 工具组不补 `ToolEnd`——部分工具调用丢弃，不伪造成完整调用
+pub(crate) fn build_partial_end_events(accum: &StreamAccum) -> Vec<AgentStreamEvent> {
+    let mut events = Vec::new();
+    if let Some(msg_id) = &accum.text_message_id {
+        events.push(AgentStreamEvent::TextEnd {
+            message_id: msg_id.clone(),
+            whole: Some(accum.partial_text.clone()),
+        });
+    }
+    if let Some(msg_id) = &accum.reason_message_id {
+        events.push(AgentStreamEvent::ReasonEnd {
+            message_id: msg_id.clone(),
+        });
+    }
+    events
 }
 
 /// 发布流式事件——根据事件类型自动选择重试策略

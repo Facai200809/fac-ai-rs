@@ -7,6 +7,10 @@
 //! - `NoopSink`：空 sink emit 返回 ok
 //! - `chat_stream` 默认退化：MockProvider 只实现 chat() 验证默认调用路径
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures::StreamExt;
+
 use crate::agent::provider::core::calculate_cost;
 use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason, StreamEventSink};
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall};
@@ -268,4 +272,232 @@ async fn chat_stream_默认实现不发布任何事件() {
 
     let response = provider.chat_stream(&history, &[], &sink).await;
     assert!(response.is_ok());
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-025：chunk 级取消（StreamAccum / consume_stream_loop / 部分输出组装）
+// ════════════════════════════════════════════════════════════════
+
+use crate::agent::provider::core::{
+    build_partial_end_events, build_partial_response, consume_stream_loop, StreamAccum,
+};
+use genai::chat::{
+    ChatStreamEvent, StreamChunk, StreamEnd, ToolChunk, ToolCall as GenaiToolCall,
+};
+
+/// 构造 genai 文本 chunk
+fn text_chunk(content: &str) -> ChatStreamEvent {
+    ChatStreamEvent::Chunk(StreamChunk {
+        content: content.into(),
+    })
+}
+
+/// 构造 genai 工具参数 chunk（fn_arguments 为 JSON 字符串——流式累积形态）
+fn tool_chunk(id: &str, name: &str, args_json: &str) -> ChatStreamEvent {
+    ChatStreamEvent::ToolCallChunk(ToolChunk {
+        tool_call: GenaiToolCall {
+            call_id: id.into(),
+            fn_name: name.into(),
+            fn_arguments: serde_json::Value::String(args_json.into()),
+            thought_signatures: None,
+        },
+    })
+}
+
+// ── 流累积状态机 ──
+
+#[test]
+fn 流累积_首个文本chunk分配消息id并翻译为start与delta() {
+    let mut accum = StreamAccum::new();
+    let events = accum.on_event(&text_chunk("你好"));
+
+    assert_eq!(events.len(), 2, "首个 chunk 应产出 TextStart + TextDelta");
+    match (&events[0], &events[1]) {
+        (AgentStreamEvent::TextStart { message_id, .. }, AgentStreamEvent::TextDelta { message_id: d_id, delta }) => {
+            assert_eq!(message_id, d_id, "Start / Delta 应共用同一 message_id");
+            assert_eq!(delta, "你好");
+        }
+        other => panic!("期望 TextStart + TextDelta，实际 {other:?}"),
+    }
+    // 部分文本已累积
+    assert_eq!(accum.partial_text(), "你好");
+    assert!(accum.text_message_id().is_some());
+}
+
+#[test]
+fn 流累积_后续文本chunk只产delta且累积拼接() {
+    let mut accum = StreamAccum::new();
+    let first_id = match &accum.on_event(&text_chunk("前"))[0] {
+        AgentStreamEvent::TextStart { message_id, .. } => message_id.clone(),
+        other => panic!("期望 TextStart，实际 {other:?}"),
+    };
+    let events = accum.on_event(&text_chunk("后"));
+    assert_eq!(events.len(), 1, "后续 chunk 应只产 TextDelta");
+    match &events[0] {
+        AgentStreamEvent::TextDelta { message_id, delta } => {
+            assert_eq!(message_id, &first_id, "同一消息组 message_id 不变");
+            assert_eq!(delta, "后");
+        }
+        other => panic!("期望 TextDelta，实际 {other:?}"),
+    }
+    assert_eq!(accum.partial_text(), "前后");
+}
+
+#[test]
+fn 流累积_推理chunk翻译与累积() {
+    let mut accum = StreamAccum::new();
+    let events = accum.on_event(&ChatStreamEvent::ReasoningChunk(StreamChunk {
+        content: "思考中".into(),
+    }));
+    assert_eq!(events.len(), 2, "首个推理 chunk 应产出 ReasonStart + ReasonDelta");
+    assert!(matches!(&events[0], AgentStreamEvent::ReasonStart { .. }));
+    assert_eq!(accum.partial_reasoning(), "思考中");
+}
+
+#[test]
+fn 流累积_工具chunk增量发送() {
+    let mut accum = StreamAccum::new();
+    // 参数按字节增量提取（genai 返回累积值）
+    let first = accum.on_event(&tool_chunk("call_1", "echo", r#"{"input":"he"#));
+    assert_eq!(first.len(), 2, "首个工具 chunk 应产出 ToolStart + ToolDelta");
+    assert!(matches!(&first[0], AgentStreamEvent::ToolStart { message_id, .. } if message_id == "call_1"));
+    assert!(accum.has_open_tool_group(), "工具组应处于开启状态");
+
+    let second = accum.on_event(&tool_chunk("call_1", "echo", r#"{"input":"hello"}"#));
+    assert_eq!(second.len(), 1);
+    match &second[0] {
+        AgentStreamEvent::ToolDelta { message_id, delta } => {
+            assert_eq!(message_id, "call_1");
+            assert_eq!(delta, "llo\"}", "仅增量部分");
+        }
+        other => panic!("期望 ToolDelta，实际 {other:?}"),
+    }
+}
+
+// ── chunk 级取消：消费循环 ──
+
+#[tokio::test]
+async fn chunk级取消_流循环中途置位提前break() {
+    // 流依次产生 A / B / C；C 到达前令牌被置位（模拟 watcher 500ms 内置位）→ C 应被跳过
+    let token = std::sync::Arc::new(AtomicBool::new(false));
+    let token_c = token.clone();
+    let mut stream = futures::stream::iter(vec![
+        Ok::<_, genai::Error>(text_chunk("A")),
+        Ok(text_chunk("B")),
+        Ok(text_chunk("C")),
+    ])
+    .map(move |item| {
+        // 模拟 watcher：第三个 chunk 到达时置位令牌（消费循环在下一个事件前检查）
+        if let Ok(ChatStreamEvent::Chunk(StreamChunk { content })) = &item {
+            if content == "C" {
+                token_c.store(true, Ordering::Relaxed);
+            }
+        }
+        item
+    });
+    let mut accum = StreamAccum::new();
+    let sink = NoopSink;
+
+    let result = consume_stream_loop(&mut stream, Some(token.as_ref()), &mut accum, &sink)
+        .await
+        .expect("消费流失败");
+
+    assert!(result.cancelled, "令牌置位应触发提前 break");
+    assert!(result.end.is_none(), "提前 break 不应收到 End 事件");
+    assert_eq!(accum.partial_text(), "AB", "C 应被跳过（秒级中断语义）");
+}
+
+#[tokio::test]
+async fn chunk级取消_无令牌走完整路径() {
+    // cancel = None → 消费到流结束，不触发 break（默认退化等价）
+    let mut stream = futures::stream::iter(vec![
+        Ok::<_, genai::Error>(text_chunk("完整")),
+        Ok(ChatStreamEvent::End(StreamEnd::default())),
+    ]);
+    let mut accum = StreamAccum::new();
+    let sink = NoopSink;
+
+    let result = consume_stream_loop(&mut stream, None, &mut accum, &sink)
+        .await
+        .expect("消费流失败");
+
+    assert!(!result.cancelled, "无令牌不应 break");
+    assert!(result.end.is_some(), "完整路径应收到 End 事件");
+    assert_eq!(accum.partial_text(), "完整");
+}
+
+// ── 部分输出组装 ──
+
+#[test]
+fn chunk级取消_部分文本组装() {
+    let mut accum = StreamAccum::new();
+    accum.on_event(&text_chunk("你好"));
+    accum.on_event(&text_chunk("世界"));
+
+    let resp = build_partial_response(&accum);
+    // 部分文本保留；工具调用丢弃；成本 0；stop_reason = Other("cancelled")
+    assert_eq!(resp.stop_reason, StopReason::Other("cancelled".into()));
+    assert_eq!(resp.text.as_deref(), Some("你好世界"));
+    assert!(resp.tool_calls.is_empty(), "部分工具调用必须丢弃");
+    assert_eq!(resp.cost_usd, 0.0, "无 End → 无 usage → 成本 0（已知限制）");
+    assert!(resp.reasoning.is_none());
+
+    // 补发 TextEnd（whole = 累积部分文本）
+    let ends = build_partial_end_events(&accum);
+    assert_eq!(ends.len(), 1);
+    match &ends[0] {
+        AgentStreamEvent::TextEnd { message_id, whole } => {
+            assert_eq!(whole.as_deref(), Some("你好世界"));
+            assert_eq!(message_id, accum.text_message_id().unwrap());
+        }
+        other => panic!("期望 TextEnd，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn chunk级取消_部分工具调用丢弃() {
+    let mut accum = StreamAccum::new();
+    accum.on_event(&tool_chunk("call_1", "echo", r#"{"input":"he"#));
+    accum.on_event(&tool_chunk("call_1", "echo", r#"{"input":"hello"}"#));
+
+    let resp = build_partial_response(&accum);
+    assert!(resp.tool_calls.is_empty(), "半途 break 的工具调用不落盘（配对完整性红线）");
+
+    // 工具组不补 End（不伪造成完整调用）
+    let ends = build_partial_end_events(&accum);
+    assert!(
+        ends.iter().all(|e| !matches!(e, AgentStreamEvent::ToolEnd { .. })),
+        "部分工具调用不应补发 ToolEnd，实际：{ends:?}"
+    );
+    assert!(ends.is_empty(), "仅有工具组时无 End 可补");
+}
+
+#[test]
+fn chunk级取消_空内容不产出空消息载体() {
+    let accum = StreamAccum::new();
+    // 无任何 chunk——break 时空累积
+    let resp = build_partial_response(&accum);
+    assert!(resp.text.is_none(), "空文本应为 None（不产生空 content 消息）");
+    assert!(resp.reasoning.is_none());
+    assert!(resp.tool_calls.is_empty());
+    assert!(build_partial_end_events(&accum).is_empty(), "未开启消息组无 End 可补");
+}
+
+#[test]
+fn chunk级取消_推理与文本同组补发两个end() {
+    let mut accum = StreamAccum::new();
+    accum.on_event(&ChatStreamEvent::ReasoningChunk(StreamChunk {
+        content: "思考".into(),
+    }));
+    accum.on_event(&text_chunk("回答"));
+
+    let resp = build_partial_response(&accum);
+    assert_eq!(resp.reasoning.as_deref(), Some("思考"));
+    assert_eq!(resp.text.as_deref(), Some("回答"));
+
+    let ends = build_partial_end_events(&accum);
+    assert_eq!(ends.len(), 2, "推理 + 文本组各补一个 End");
+    // 组装顺序：文本组先、推理组后（与 build_partial_end_events 实现一致）
+    assert!(matches!(&ends[0], AgentStreamEvent::TextEnd { .. }));
+    assert!(matches!(&ends[1], AgentStreamEvent::ReasonEnd { .. }));
 }

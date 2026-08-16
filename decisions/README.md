@@ -40,8 +40,8 @@
 | 022 | [文件读写工具重命名并限制写入类型](./022-file-tools-rename-write-whitelist.md) | Accepted | 2026-08-13 | read_data/write_data 更名 read_file/write_file，写入限白名单 |
 | 023 | [首轮 batch 开始时自动生成对话标题](./023-auto-title-generation.md) | Accepted | 2026-08-13 | 首个 batch 开始时由大模型生成标题并更新 DB，仅触发一次，不写消息/工具表、不发 SSE |
 | 024 | [Skill 与 MCP 的 Gateway API 管理](./024-skill-mcp-gateway-api-management.md) | Accepted | 2026-08-13 | Gateway 增加 Skill/MCP 管理 API；Skill 存储迁移至根目录；上传白名单；移除 Git URL |
-| 025 | [协作式停止 Run](./025-cooperative-run-stop.md) | Accepted | 2026-08-14 | Redis 标志+两级安全点协作式停止，/chat/stop 幂等，不硬掐 |
-| 026 | [Chat 发送与订阅拆分](./026-chat-send-subscribe-split.md) | Accepted | 2026-08-14 | POST /chat 纯触发+GET /chat/stream 订阅，RAW 就绪确认，断连可重订 |
+| 025 | [协作式停止 Run](./025-cooperative-run-stop.md) | Accepted | 2026-08-14 | Redis 标志+两级安全点协作式停止，覆盖 pending/claimed，入队清除防残留，未收口 job 拒新入队 |
+| 026 | [Chat 发送与订阅拆分](./026-chat-send-subscribe-split.md) | Accepted | 2026-08-16 | POST /chat 纯触发+GET /chat/stream 订阅，断连可重订，流式定位体验增强 |
 | 027 | [Finish 终止路径落库与最终回复物化](./027-finish-summary-materialization.md) | Accepted | 2026-08-14 | finish 轮补 checkpoint，summary 物化为 assistant text 消息+三段式事件 |
 | 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引（Q1-Q4 定稿） |
 

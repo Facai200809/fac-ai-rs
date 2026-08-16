@@ -20,20 +20,19 @@
 
 ### 2. [ADR-026：Chat 发送与订阅拆分](../decisions/026-chat-send-subscribe-split.md)（破坏性接口变更，需前后端协同）
 
-- [ ] POST /chat 改纯触发：返回 JSON 受理响应（不再升级 SSE），状态校验语义不变
-- [ ] 新增 GET /chat/stream?conversation_id=xxx 订阅端点（conversation_id 必填，归属校验同 POST）
-- [ ] 订阅建立即推 RAW 就绪确认事件；run 终态事件（RUN_FINISHED / RUN_ERROR）后关流
-- [ ] 移除 SSE idle 超时假 RUN_ERROR 兜底（保留 keep-alive）
-- [ ] OpenAPI 存根（ChatOpenApi）同步更新 /chat 响应形态 + 新增 /chat/stream 条目
-- [ ] `docs/external/frontend-integration-guide.md` 重写（create → 订阅 → 发送时序、断连重订阅、@ag-ui/client 适配结论）
+- [x] POST /chat 改纯触发：返回 JSON 受理响应（不再升级 SSE），状态校验语义不变
+- [x] 新增 GET /chat/stream?conversation_id=xxx 订阅端点（conversation_id 必填，归属校验同 POST）
+- [x] 订阅建立即推 RAW 就绪确认事件；run 终态事件（RUN_FINISHED / RUN_ERROR）后关流
+- [x] 移除 SSE idle 超时假 RUN_ERROR 兜底（保留 keep-alive）
+- [x] OpenAPI 存根（ChatOpenApi）同步更新 /chat 响应形态 + 新增 /chat/stream 条目
+- [x] `docs/external/frontend-integration-guide.md` 重写（create → 订阅 → 发送时序、断连重订阅、@ag-ui/client 适配结论）
 
 ### 3. [ADR-025：协作式停止 Run](../decisions/025-cooperative-run-stop.md)（新增能力）
 
-- [ ] Redis 取消标志 `agent:cancel:{conversation_id}`（TTL 兜底；新 run 启动清残留）
-- [ ] 两级安全点：run 入口 + 每轮循环头；LLM 流式消费循环 chunk 级检查
-- [ ] `LoopOutcome::Stopped` 变体 + 收口映射（persist_step(status="stopped") → RUN_FINISHED { outcome: Cancelled } → job completed → conversation stopped）
-- [ ] `AguiOutcome` 补官方 Cancelled 变体
-- [ ] POST /chat/stop 端点（幂等；running 生效 / waiting 提示走 resume / 已结束无副作用）
+- [ ] Redis 取消标志 `agent:cancel:{conversation_id}`（POST /chat 入队清除 + run 入口原子 DEL 判定即停 + 收口删除；TTL 兜底降级为卫生性清理）
+- [ ] 两级安全点：run 入口原子 DEL + 每轮循环头；LLM 流式消费循环 chunk 级检查
+- [ ] `LoopOutcome::Stopped` 变体 + 收口映射（persist_step(status="stopped") → RUN_FINISHED { outcome: Success, stopReason: "stopped" } → job completed → conversation stopped）
+- [ ] POST /chat/stop 端点（幂等；未收口 job（pending/claimed）写入标志 / waiting 提示走 resume / 已结束不写标志）
 - [ ] chunk 级中断的部分输出按消息格式完整组装（专项测试）
 
 ### 共同前置 / 收尾（三 ADR 一起走）

@@ -41,6 +41,8 @@ pub struct AppState {
     pub jwt_exp_hours: i64,
     /// Redis 连接 URL（SSE bridge 创建 pub/sub 专用连接用）
     pub redis_url: String,
+    /// Redis 连接池（取消标志读写 / SSE 桥共用同一 Redis；启动时 create_pool 注入一次，ADR-025）
+    pub redis_pool: deadpool_redis::Pool,
     /// 技能根目录（来自配置 agent.skills-dir，upload handler 写入文件用）
     pub skills_dir: String,
     /// MCP 密钥加密主密钥（来自配置 agent.mcp-secret-key，MCP add/inspect 用）
@@ -63,11 +65,13 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
     rt.block_on(async {
         let db = connector::connect(&cfg.database).await?;
         let redis_url = cfg.redis.url();
+        let redis_pool = crate::shared::redis::connector::create_pool(&cfg.redis)?;
         let state = AppState {
             db,
             jwt_secret: cfg.gateway.jwt_secret.clone(),
             jwt_exp_hours: cfg.gateway.jwt_exp_hours,
             redis_url,
+            redis_pool,
             skills_dir: cfg.agent.skills_dir.clone(),
             mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
             tool_timeout_secs: cfg.agent.tool_timeout_secs,
