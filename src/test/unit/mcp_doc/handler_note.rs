@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::Json;
 
-use crate::mcp_server::dto::GetEndpointParams;
+use crate::mcp_server::dto::{GetEndpointParams, ListEndpointsParams};
 use crate::mcp_server::handler::{DocMcpHandler, ServerMeta};
 use crate::mcp_server::spec::index::EndpointIndex;
 use crate::mcp_server::spec::model::SpecDoc;
@@ -83,4 +83,54 @@ async fn get_endpoint_有鉴权标注_不附note() {
     let Json(value) = result;
     assert_eq!(value["auth"], serde_json::json!("public"));
     assert!(value.get("note").is_none(), "有鉴权标注时不应附 note");
+}
+
+#[tokio::test]
+async fn list_endpoints_存在无标注端点_顶层附note() {
+    let handler = fixture_handler();
+    // 全量枚举（fixture 含无标注的 /legacy/old）→ 顶层附 note 提示
+    let result = handler
+        .list_endpoints(Parameters(ListEndpointsParams {
+            tag: None,
+            path: None,
+            method: None,
+            keyword: None,
+            limit: 50,
+        }))
+        .await
+        .expect("工具调用不应失败");
+    let Json(value) = result;
+    assert_eq!(value["total"], serde_json::json!(2));
+    let note = value["note"].as_str().expect("存在无标注端点时应有顶层 note");
+    assert!(
+        note.contains("未标注鉴权"),
+        "note 应提示 spec 未标注鉴权，实际：{note}"
+    );
+    // items 内无标注端点 auth 为 null
+    let items = value["items"].as_array().expect("应有 items");
+    assert!(
+        items
+            .iter()
+            .any(|i| i["path"] == serde_json::json!("/legacy/old") && i["auth"].is_null()),
+        "无标注端点 auth 应为 null"
+    );
+}
+
+#[tokio::test]
+async fn list_endpoints_全部有标注_不附note() {
+    let handler = fixture_handler();
+    // 只筛 /auth/login（带 x-auth）→ 无无标注端点 → 不附 note
+    let result = handler
+        .list_endpoints(Parameters(ListEndpointsParams {
+            tag: None,
+            path: Some("/auth/login".to_string()),
+            method: None,
+            keyword: None,
+            limit: 50,
+        }))
+        .await
+        .expect("工具调用不应失败");
+    let Json(value) = result;
+    assert!(value.get("note").is_none(), "全部有标注时不应附 note");
+    assert_eq!(value["items"][0]["auth"], serde_json::json!("public"));
 }
