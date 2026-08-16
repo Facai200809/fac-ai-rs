@@ -29,7 +29,7 @@ src/mcp_server/
 > rmcp `#[tool]` 宏要求参数经 `Parameters<T>` 包装且 `T: Deserialize + ToSchema`（rmcp 复用 schemars 生成 input_schema）；输出经 `Json<T>` 包装（JSON 文本内容）。DTO 全部为扁平结构，字段可空。
 
 ```rust
-use schemars::JsonSchema;   // rmcp 重导出 rmcp::schemars
+use rmcp::schemars::JsonSchema;   // rmcp 重导出 schemars（server feature 启用），避免为 DTO 新增直接依赖
 use serde::{Deserialize, Serialize};
 
 /// list_endpoints 输入（全可选；空 = 枚举全部）
@@ -113,10 +113,13 @@ pub struct TagStat {
 ```rust
 use std::sync::Arc;
 
+// rmcp 3.1.2 实际导出路径（review 修正，见设计要点 7）：
+// - Parameters 在 rmcp::handler::server::wrapper::Parameters（rmcp::tool 不重导出）
+// - Json 在 crate 根（rmcp::Json）；错误类型是 ErrorData（无 rmcp::Error 别名）
+// - RoleServer 在 crate 根（rmcp::RoleServer），不存在 rmcp::serve_server 模块（serve_server 是函数）
+use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
-use rmcp::serve_server::RoleServer;
-use rmcp::tool::{Json, Parameters};
-use rmcp::{Error as McpError, ServerHandler, tool};
+use rmcp::{ErrorData as McpError, Json, RoleServer, ServerHandler, tool, tool_router};
 
 use crate::mcp_server::dto::{GetEndpointParams, GetSchemaParams, GetServerInfoParams, ListEndpointsParams, ServerInfoResult};
 use crate::mcp_server::spec::index::{EndpointFilter, EndpointIndex};
@@ -226,6 +229,8 @@ MCP 客户端（fac mcp add / Claude Desktop / Cursor）
 5. **「未找到」返回可操作提示而非裸错误**：`get_endpoint` 路径拼错 / `get_schema` 名称拼错时，返回结构化文本（候选列表：相似路径前缀 / 编辑距离相近的 schema 名，各取前 3~5 条），让模型能自我修正继续查询——对齐 ADR-009 的「失败映射 is_error=true 让模型自我修正」思想（此处为文档查询，以内容提示替代 is_error 更省 token）。
 
 6. **输出经 `Json<T>` 返回 JSON 文本内容**：rmcp 的 `Json<T>` 包装将结果序列化为 JSON 并作为 `CallToolResult` 的 text content，客户端 / LLM 直接按 JSON 消费；`EndpointDetail` / 展开树均为 `serde_json::Value`，天然可序列化。
+
+7. **rmcp 3.1.2 的导入路径以实际导出为准（review 修正）**：`Parameters` 在 `rmcp::handler::server::wrapper::Parameters`（`rmcp::tool` 模块只重导出 `ToolRoute` / `ToolRouter` 等，不含 `Json` / `Parameters`）；`Json` 在 crate 根 `rmcp::Json`；工具返回的错误类型是 `ErrorData`（`rmcp::ErrorData`，`rmcp::Error` 别名在 3.1.2 不存在）；`RoleServer` 在 crate 根（`serve_server` 是函数不是模块）。`#[tool]` / `#[tool_router]` 宏随 `rmcp_macros` 经 `use rmcp::{tool, tool_router}` 引入即可（default features 已含 `macros` / `server`）。
 
 > 可选增强（步骤 7 设计要点 6 提及，本阶段可不做）：`ServerInfoResult` 增加 `x-auth` 覆盖统计
 > （已标注鉴权的端点数 / 总数），辅助 MCP 客户端判断 spec 是否为最新 gateway 生成（旧 spec 无 x-auth）。

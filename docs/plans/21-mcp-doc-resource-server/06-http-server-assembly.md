@@ -133,6 +133,8 @@ cargo run -- doc-mcp-server
 
 2. **端点路径固定 `/mcp`，客户端按完整 URL 接入**：MCP Streamable HTTP 的端点 URL 由客户端显式配置（`fac mcp add http://127.0.0.1:8081/mcp`），路径本身不构成约束；固定 `/mcp` 让文档 / 配置示例可预期。默认 127.0.0.1 对齐 ADR-029 决策 5 安全基线，放开内网 / 公网由 `[doc-mcp].host` 配置。
 
+   > ⚠️ **review 待确认（已向用户提问，见 README「待用户确认」）**：rmcp 3.1.2 `StreamableHttpServerConfig` 默认 `allowed_hosts = ["localhost", "127.0.0.1", "::1"]`，Host 头不在列表的请求直接 403（防 DNS rebinding）。因此**仅把 `host` 改为 `0.0.0.0` 并不能让内网客户端接入**（其 Host 头如 `192.168.x.x:8081` 会被拒）。放开内网的具体机制（新增 `[doc-mcp] allowed-hosts` 配置项 / host 非回环时自动放开校验 / 保持仅回环）待用户答复后定稿。
+
 3. **`json_response: true` 减少 SSE 往返**：rmcp 3.1.2 支持对简单请求-响应（工具调用）优先回 `application/json`，仅在需要流式时才回 SSE；对文档查询这种一问一答场景显著降低客户端实现复杂度与延迟。
 
 4. **`service_factory` 闭包每请求 clone handler**：`StreamableHttpService::new` 的工厂签名是 `Fn() -> Result<S, io::Error>`（而非直接持有 S），handler 需 `Clone`（字段全为 `Arc`，clone 零成本）；并发请求各自持有 handler，互不干扰，符合多客户端共享（ADR-009 理由 3）。
