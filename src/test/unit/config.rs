@@ -72,6 +72,7 @@ fn valid_config() -> AppConfig {
             password: String::new(), // 豁免：允许空
             db: 0,                   // 豁免：允许 0
         },
+        doc_mcp: None,
     }
 }
 
