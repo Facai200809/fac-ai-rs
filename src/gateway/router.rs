@@ -14,7 +14,7 @@ use utoipa::OpenApi as OpenApiDerive;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::gateway::handler::business::{
-    auth, chat, conversation, group, log, mcp, memory, message, skill, tenant, user,
+    auth, chat, conversation, group, log, mcp, media, memory, message, skill, tenant, user,
 };
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
@@ -63,6 +63,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/mcp/{id}/enable", axum::routing::put(mcp::enable_server))
         .route("/mcp/{id}/disable", axum::routing::put(mcp::disable_server))
         .route("/mcp/{id}/inspect", axum::routing::get(mcp::inspect_server));
+
+    // media 独立路由（产物文件下载，不经过 Endpoint 框架；`{*path}` 为 axum 0.8 通配段）
+    // ADR-028 Q1：GET /media/{conversation_id}/{*path} 直读 conversation workspace 文件
+    router = router.route(
+        "/media/{conversation_id}/{*path}",
+        axum::routing::get(media::get_media),
+    );
 
     // Swagger UI 文档界面（/swagger-ui）+ OpenAPI JSON（/api-docs/openapi.json）
     let swagger = SwaggerUi::new("/swagger-ui")
@@ -116,6 +123,8 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     // /chat、/chat/stream、/chat/health 绕过 Namespace 框架（JSON 受理响应 / SSE 流式响应），
     // 手动合并其 OpenAPI 条目，保证在线 Swagger UI 与离线 gen-doc 输出一致。
     openapi.merge(chat_openapi());
+    // /media 同样绕过 Namespace 框架（文件下载），合并其 OpenAPI 条目。
+    openapi.merge(media_openapi());
 
     openapi
 }
@@ -219,4 +228,43 @@ struct ChatOpenApi;
 /// 构造 /chat 端点的 OpenAPI spec（供 [`build_openapi`] 合并）。
 fn chat_openapi() -> utoipa::openapi::OpenApi {
     ChatOpenApi::openapi()
+}
+
+// ── /media 端点的 OpenAPI 文档（文件下载，不接入 Namespace 框架）──
+//
+// 对齐 /chat 模式：用 #[utoipa::path] 存根函数仅声明 HTTP 语义，
+// `*path` 通配段在文档中表示为 {path} 路径参数。
+
+// media::get_media 的 OpenAPI 文档存根（不参与实际路由，仅用于 spec 生成）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    get,
+    path = "/media/{conversation_id}/{path}",
+    tag = "media",
+    operation_id = "media_get",
+    description = "下载 conversation 的 workspace 产物文件（JWT 鉴权 + 会话归属校验 + 路径越界防护 + 类型白名单）。path 为 workspace 相对路径（如 data.json），与 artifact 事件/artifact_paths 存储一致。",
+    params(
+        ("conversation_id" = i64, Path, description = "会话 ID（雪花 ID 十进制）"),
+        ("path" = String, Path, description = "workspace 相对路径（可含子目录）"),
+    ),
+    responses(
+        (status = 200, description = "产物文件内容", content_type = "application/octet-stream"),
+        (status = 401, description = "未登录或无权访问此 conversation"),
+        (status = 404, description = "conversation 不存在 / 路径越界 / 类型不在白名单 / 文件不存在"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn media_get_doc() {}
+
+/// /media 端点独立 OpenAPI spec——聚合上述文档存根。
+#[derive(OpenApiDerive)]
+#[openapi(
+    paths(media_get_doc),
+    tags((name = "media", description = "产物文件下载（GET /media/{conversation_id}/{path}）"))
+)]
+struct MediaOpenApi;
+
+/// 构造 /media 端点的 OpenAPI spec（供 [`build_openapi`] 合并）。
+fn media_openapi() -> utoipa::openapi::OpenApi {
+    MediaOpenApi::openapi()
 }

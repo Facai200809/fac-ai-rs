@@ -115,34 +115,13 @@ impl AgentSession {
         session.ensure_workspace().await?;
 
         // 持久化模式用 RedisStreamSink——流式事件发布到 redis pub/sub
+        // 旧 ArtifactSink 三段式产物事件机制已废弃（ADR-028 取代 ADR-013，决策 4）：
+        // 不再按 tenant 规则装配旁路装饰器，直接使用 RedisStreamSink（worker 经
+        // new_persistent 复用此路径，一并生效）；旧代码与 agent_artifact_rules 数据保留。
         let redis_pool = crate::shared::redis::connector::create_pool(&cfg.redis)?;
-        let redis_sink = Arc::new(RedisStreamSink::new(
-            redis_pool.clone(),
-            conversation_id,
-            session.id.clone(),
-        ));
-
-        // 查询 artifact 规则，有规则则包装 ArtifactSink
-        let sink: Arc<dyn crate::agent::provider::StreamEventSink> = {
-            let rules = crate::agent::provider::artifact_rule::list_enabled_by_tenant(
-                &db,
-                ctx.tenant_id(),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "artifact 规则加载失败，跳过产物拦截");
-                vec![]
-            });
-            if rules.is_empty() {
-                redis_sink // 无规则——直接用 RedisStreamSink（零开销）
-            } else {
-                tracing::info!(rule_count = rules.len(), "装配 ArtifactSink 产物拦截器");
-                Arc::new(crate::agent::provider::artifact_sink::ArtifactSink::new(
-                    redis_sink,
-                    rules,
-                ))
-            }
-        };
+        let sink: Arc<dyn crate::agent::provider::StreamEventSink> = Arc::new(
+            RedisStreamSink::new(redis_pool.clone(), conversation_id, session.id.clone()),
+        );
 
         let mut ctx_cfg = ctx_config(cfg);
         ctx_cfg.skills = skills;

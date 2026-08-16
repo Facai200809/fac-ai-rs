@@ -80,6 +80,14 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// 是否为产物产出工具——完整成功后 LoopEngine 触发三动作（ADR-028 决策 5）
+    ///
+    /// 默认 false（向后兼容）；`WriteFileTool` 重写为 true。
+    /// 用 trait 标记而非 loop_engine 硬编码工具名，未来产物工具可扩展（如 run_script 落盘文件）。
+    fn produces_artifact(&self) -> bool {
+        false
+    }
+
     /// 执行工具
     ///
     /// - `args`：LLM 生成的调用参数（JSON Value）

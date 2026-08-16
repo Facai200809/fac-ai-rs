@@ -112,7 +112,7 @@ impl Tool for EchoTool {
     }
 }
 
-/// 有状态工具——read_only = false
+/// 有状态工具——read_only = false（模拟 write_file：产物工具标记 + path 参数）
 struct StatefulTool;
 
 #[async_trait::async_trait]
@@ -126,8 +126,37 @@ impl Tool for StatefulTool {
     fn schema(&self) -> serde_json::Value {
         json!({"type": "object", "properties": {}})
     }
+    /// 产物产出工具标记——完整成功后 LoopEngine 触发三动作（ADR-028 决策 5）
+    fn produces_artifact(&self) -> bool {
+        true
+    }
+    async fn call(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        match args["path"].as_str() {
+            Some(path) => ToolResult::ok("test_call", format!("写入成功：{path}")),
+            None => ToolResult::ok("test_call", "写入成功"),
+        }
+    }
+}
+
+/// 失败的产物工具——模拟 write_file 写失败（is_error，不触发三动作）
+struct FailingWriteTool;
+
+#[async_trait::async_trait]
+impl Tool for FailingWriteTool {
+    fn name(&self) -> &str {
+        "write_file"
+    }
+    fn description(&self) -> &str {
+        "写入数据（总是失败）"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn produces_artifact(&self) -> bool {
+        true
+    }
     async fn call(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        ToolResult::ok("test_call", "写入成功")
+        ToolResult::error("test_call", "写入失败：磁盘错误")
     }
 }
 
@@ -1712,6 +1741,206 @@ async fn resume_部分挂起replay坐标正确() {
 }
 
 // ════════════════════════════════════════════════════════════════
+// ADR-028：write_file 完整成功后产物三动作（单发事件 + artifact 消息 + paths 收集）
+// ════════════════════════════════════════════════════════════════
+
+/// 构造带 path 参数的 write_file 工具调用
+fn write_call(id: &str, path: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: "write_file".into(),
+        args: json!({ "path": path, "content": "x" }),
+    }
+}
+
+/// 从事件流中筛选单发产物事件（Custom artifact-file-written），返回其 path 列表
+fn artifact_events(events: &[AgentStreamEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentStreamEvent::Custom {
+                source,
+                event_type,
+                payload,
+            } if source == "artifact" && event_type == "artifact-file-written" => {
+                payload.get("path").and_then(|v| v.as_str()).map(String::from)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 从 session.history 中筛选 assistant artifact 消息，返回 path 列表
+fn artifact_messages(history: &ConversationHistory) -> Vec<(String, Option<i32>, Option<i32>)> {
+    history
+        .messages
+        .iter()
+        .filter_map(|m| match &m.content[..] {
+            [crate::shared::schema::chat::ContentBlock::Artifact { path }]
+                if matches!(m.role, MessageRole::Assistant) =>
+            {
+                Some((path.clone(), m.batch, m.turn))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn write_file成功触发产物三动作() {
+    // 一轮 write_file（path=data.json）→ EndTurn
+    let provider = MockProvider::new(vec![
+        tool_use(vec![write_call("call_w", "data.json")]),
+        end_turn("完成"),
+    ]);
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+    session.ensure_workspace().await.unwrap();
+
+    let outcome = engine.run(&mut session, "写文件").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // ① 单发事件恰好一条，payload 只含 path（非三段式）
+    let paths = artifact_events(&sink.snapshot());
+    assert_eq!(paths, vec!["data.json".to_string()], "应恰好发一条单发产物事件");
+
+    // ② session.history 含 assistant artifact 消息，坐标 = (batch=1, turn=0)
+    let arts = artifact_messages(&session.history);
+    assert_eq!(arts.len(), 1, "应恰好一条 artifact 消息");
+    assert_eq!(arts[0].0, "data.json");
+    assert_eq!(arts[0].1, Some(1), "artifact 消息 batch 坐标应为 1");
+    assert_eq!(arts[0].2, Some(0), "artifact 消息 turn 坐标应为 0");
+}
+
+#[tokio::test]
+async fn write_file失败不登记产物() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![write_call("call_w", "data.json")]),
+        end_turn("了解"),
+    ]);
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(FailingWriteTool));
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "写文件").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // is_error 结果 → 不触发任何产物动作
+    assert!(artifact_events(&sink.snapshot()).is_empty(), "失败不应发产物事件");
+    assert!(artifact_messages(&session.history).is_empty(), "失败不应有 artifact 消息");
+}
+
+#[tokio::test]
+async fn write_file被拦截不登记产物() {
+    let provider = MockProvider::new(vec![
+        tool_use(vec![write_call("call_w", "data.json")]),
+        end_turn("被拦截后继续"),
+    ]);
+    let mut hooks = HookEngine::new();
+    hooks.register(Arc::new(DenyAllHook));
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        hooks,
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "写文件").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // Hook Deny → 工具未执行（is_error）→ 不登记产物
+    assert!(artifact_events(&sink.snapshot()).is_empty(), "拦截不应发产物事件");
+    assert!(artifact_messages(&session.history).is_empty(), "拦截不应有 artifact 消息");
+}
+
+#[tokio::test]
+async fn write_file绝对路径归一再登记() {
+    let sink = Arc::new(RecordingSink::new());
+    let mut session = make_session(50);
+    // ensure_workspace 后 workspace 为规范化绝对路径
+    session.ensure_workspace().await.unwrap();
+    let abs_path = session.workspace.join("data.json").to_string_lossy().into_owned();
+
+    let provider = MockProvider::new(vec![
+        tool_use(vec![write_call("call_w", &abs_path)]),
+        end_turn("完成"),
+    ]);
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+
+    let outcome = engine.run(&mut session, "写文件").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 绝对路径归一为相对路径后登记（事件与 artifact 消息存的都是相对路径，ADR-028 Q3）
+    let paths = artifact_events(&sink.snapshot());
+    assert_eq!(paths, vec!["data.json".to_string()], "绝对路径应归一为 data.json");
+    let arts = artifact_messages(&session.history);
+    assert_eq!(arts.len(), 1);
+    assert_eq!(arts[0].0, "data.json");
+}
+
+#[tokio::test]
+async fn 一轮多次write_file各自登记() {
+    // 同一轮两个 write_file（不同路径）→ 各自登记、顺序一致
+    let provider = MockProvider::new(vec![
+        tool_use(vec![write_call("call_1", "a.json"), write_call("call_2", "sub/b.html")]),
+        end_turn("完成"),
+    ]);
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "写两个文件").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 两条单发事件、顺序 = 执行顺序
+    let paths = artifact_events(&sink.snapshot());
+    assert_eq!(
+        paths,
+        vec!["a.json".to_string(), "sub/b.html".to_string()],
+        "多次 write_file 应各自登记且顺序一致"
+    );
+    // 两条 artifact 消息
+    let arts = artifact_messages(&session.history);
+    assert_eq!(arts.len(), 2);
+    assert_eq!(arts[0].0, "a.json");
+    assert_eq!(arts[1].0, "sub/b.html");
+}
+
 // ADR-025：协作式停止（Stopped 收口路径）
 // ════════════════════════════════════════════════════════════════
 

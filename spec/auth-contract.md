@@ -144,6 +144,13 @@ pub struct AuthUser {
 - 用户 **MUST NOT** 能通过 API 访问其他租户的数据。
 - `View::Detail` / `View::Update` / `View::Delete` 当前按 `id` 精确查找，未强制 tenant_id（已知限制）。
 
+### 产物文件读取归属（`/media`，ADR-028 Q1）
+
+- `/media` 为非公开路径：`jwt_auth` 全局中间件 **MUST** 验签（缺 token 401），`role_auth` 默认放行。
+- 会话归属校验 **MUST**：conversation 存在 + `tenant_id` 匹配 + `user_id` 匹配；不满足 **MUST** 返回 401 / 404（不泄露资源存在性）。
+- **管理员豁免（用户决策 Q1，与 `chat_run` 纯 user_id 校验的显式差异）**：`SuperAdmin` / `TenantAdmin` 角色 **MAY** 跨用户读取**本租户**内的会话产物（便于管理侧预览任意会话产物）；该豁免 **MUST** 仅限同租户（tenant_id 匹配仍强制）。
+- 路径越界（`..` 穿越 / workspace 外绝对路径）与类型不在产物白名单（md / json / html / ts / tsx / svg）**MUST** 一律返回 404（不泄露路径存在性，ADR-028 负面后果缓解）。
+
 ---
 
 ## 6. 密码安全

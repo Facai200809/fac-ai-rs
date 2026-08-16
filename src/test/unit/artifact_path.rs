@@ -1,0 +1,114 @@
+//! 产物路径工具测试——shared/schema/artifact.rs（方案 A：agent 工具与 gateway media 路由共用）。
+//!
+//! 聚焦纯逻辑：
+//! - `resolve_workspace_path`：相对拼接 / `..` 越界 / workspace 内绝对路径放行
+//! - `workspace_relative_path`：相对原样 / 绝对 strip 前缀 / 越界 None（ADR-028 Q3 相对路径形态）
+//! - `is_allowed_artifact_extension`：产物类型白名单校验
+
+use std::path::PathBuf;
+
+use crate::shared::schema::artifact::{
+    is_allowed_artifact_extension, is_safe_relative_path, resolve_workspace_path,
+    workspace_relative_path,
+};
+
+fn ws() -> PathBuf {
+    PathBuf::from("/ws/conv-42")
+}
+
+// ── resolve_workspace_path ──
+
+#[test]
+fn 相对路径拼接workspace前缀() {
+    let full = resolve_workspace_path(&ws(), "data.json").expect("应解析成功");
+    assert_eq!(full, PathBuf::from("/ws/conv-42/data.json"));
+}
+
+#[test]
+fn 相对子目录路径拼接workspace前缀() {
+    let full = resolve_workspace_path(&ws(), "sub/report.html").expect("应解析成功");
+    assert_eq!(full, PathBuf::from("/ws/conv-42/sub/report.html"));
+}
+
+#[test]
+fn 相对路径越界被拒() {
+    assert!(resolve_workspace_path(&ws(), "../data.json").is_none(), "根层级 .. 应越界");
+    assert!(resolve_workspace_path(&ws(), "a/../../b.json").is_none(), "跨根 .. 应越界");
+    assert!(resolve_workspace_path(&ws(), "/etc/passwd").is_none(), "workspace 外绝对路径应拒绝");
+}
+
+#[test]
+fn 绝对路径仅限workspace内() {
+    let inside = resolve_workspace_path(&ws(), "/ws/conv-42/sub/file.txt").expect("workspace 内绝对路径应放行");
+    assert_eq!(inside, PathBuf::from("/ws/conv-42/sub/file.txt"));
+    assert!(
+        resolve_workspace_path(&ws(), "/ws/conv-99/file.txt").is_none(),
+        "其他 conversation 的 workspace 应越界"
+    );
+}
+
+#[test]
+fn 安全相对路径词法检查() {
+    assert!(is_safe_relative_path("data.json"));
+    assert!(is_safe_relative_path("sub/deep/file.tsx"));
+    assert!(is_safe_relative_path("./a/./b.md"));
+    assert!(!is_safe_relative_path("../a.md"));
+    assert!(!is_safe_relative_path("a/../../b.md"));
+    assert!(!is_safe_relative_path("/abs/path.md"));
+}
+
+// ── workspace_relative_path（ADR-028 Q3 相对路径形态归一）──
+
+#[test]
+fn 相对路径推导原样返回() {
+    assert_eq!(
+        workspace_relative_path(&ws(), "data.json").as_deref(),
+        Some("data.json")
+    );
+    assert_eq!(
+        workspace_relative_path(&ws(), "sub/report.html").as_deref(),
+        Some("sub/report.html")
+    );
+}
+
+#[test]
+fn workspace内绝对路径推导为相对路径() {
+    assert_eq!(
+        workspace_relative_path(&ws(), "/ws/conv-42/data.json").as_deref(),
+        Some("data.json")
+    );
+    assert_eq!(
+        workspace_relative_path(&ws(), "/ws/conv-42/sub/file.tsx").as_deref(),
+        Some("sub/file.tsx")
+    );
+}
+
+#[test]
+fn 越界路径推导为None() {
+    assert!(workspace_relative_path(&ws(), "../data.json").is_none());
+    assert!(workspace_relative_path(&ws(), "/etc/passwd").is_none());
+    assert!(workspace_relative_path(&ws(), "/ws/conv-99/a.md").is_none());
+    // workspace 根本身：无产物文件语义
+    assert!(workspace_relative_path(&ws(), "/ws/conv-42").is_none());
+}
+
+// ── is_allowed_artifact_extension 白名单 ──
+
+#[test]
+fn 产物类型白名单校验() {
+    for ext in ["md", "json", "html", "ts", "tsx", "svg"] {
+        assert!(
+            is_allowed_artifact_extension(&format!("file.{ext}")),
+            "{ext} 应在白名单内"
+        );
+    }
+    // 大写扩展名归一放行
+    assert!(is_allowed_artifact_extension("DATA.JSON"));
+    // 非白名单类型拒绝
+    for bad in ["file.env", "file.db", "file", "file.txt", "file.py", "noext"] {
+        assert!(
+            !is_allowed_artifact_extension(bad),
+            "{bad} 不应在白名单内"
+        );
+    }
+}

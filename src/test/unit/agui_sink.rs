@@ -971,6 +971,35 @@ fn 状态增量_翻译为_state_delta() {
     }
 }
 
+// ── ADR-028：产物单发事件 Custom → RAW 翻译（复用既有通道，回归锁）──
+
+#[test]
+fn 产物单发事件翻译为RAW() {
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Custom {
+            source: "artifact".into(),
+            event_type: "artifact-file-written".into(),
+            payload: serde_json::json!({ "path": "data.json" }),
+        },
+    );
+
+    // 单发（非三段式）：恰好一条 RAW 事件
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::Raw { event, source } => {
+            // payload 合并进 event 顶层（type + path 平铺）
+            assert_eq!(event["type"], "artifact-file-written");
+            assert_eq!(event["path"], "data.json");
+            assert_eq!(source.as_deref(), Some("artifact"), "source 固定为 artifact");
+        }
+        other => panic!("期望 RAW，实际 {other:?}"),
+    }
+}
+
 // ════════════════════════════════════════════════════════════════
 // ADR-025：协作式停止终态事件（RUN_FINISHED stopReason = "stopped"）
 // ════════════════════════════════════════════════════════════════
@@ -999,6 +1028,32 @@ fn stream_end_stopped_翻译为run_finished_stop_reason() {
             assert_eq!(stop_reason.as_deref(), Some("stopped"));
         }
         other => panic!("期望 RUN_FINISHED，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn 非产物custom事件仍走RAW通道() {
+    // 标题更新等其他 Custom 事件不受影响（通道通用性回归）
+    let mut run = RunState::new();
+    run.on_event(&meta(0), &AgentStreamEvent::StreamStart);
+
+    let evs = run.on_event(
+        &meta(1),
+        &AgentStreamEvent::Custom {
+            source: "title".into(),
+            event_type: "title-updated".into(),
+            payload: serde_json::json!({ "title": "新标题" }),
+        },
+    );
+
+    assert_eq!(evs.len(), 1);
+    match &evs[0].event {
+        AguiEvent::Raw { event, source } => {
+            assert_eq!(event["type"], "title-updated");
+            assert_eq!(event["title"], "新标题");
+            assert_eq!(source.as_deref(), Some("title"));
+        }
+        other => panic!("期望 RAW，实际 {other:?}"),
     }
 }
 

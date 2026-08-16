@@ -14,6 +14,7 @@ pub mod conversation;
 pub mod group;
 pub mod log;
 pub mod mcp;
+pub mod media;
 pub mod memory;
 pub mod message;
 pub mod skill;
