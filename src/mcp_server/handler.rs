@@ -87,7 +87,15 @@ impl DocMcpHandler {
         let filter = EndpointFilter::from(&params);
         let (total, items) = self.index.list(&filter, limit);
         tracing::debug!(total, returned = items.len(), "list_endpoints 调用");
-        Ok(Json(serde_json::json!({ "total": total, "items": items })))
+        let mut value = serde_json::json!({ "total": total, "items": items });
+        // 旧 spec（未重新 gen-doc）无 x-auth 标注 → items 的 auth 为 null，结果顶层附 note
+        // 提示（与 get_endpoint 的 note 同语义，见 spec/api-contract §10「鉴权要求」兜底）。
+        if items.iter().any(|i| i.auth.is_none()) {
+            value["note"] = serde_json::json!(
+                "部分端点 spec 未标注鉴权，请确认 openapi.yaml 已由最新 gateway 生成"
+            );
+        }
+        Ok(Json(value))
     }
 
     /// 获取单接口完整契约（参数 / 请求体 / 响应 / 鉴权要求，schema 已展开）

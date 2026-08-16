@@ -539,4 +539,5 @@ Gateway 启动后提供交互式 API 文档界面：
   - 鉴权规则变更流程 = 修改中间件白名单常量（`jwt.rs::PUBLIC_PATHS` / `auth.rs::SUPER_ADMIN_PATHS` / `ADMIN_PATHS`）
     → 重新 gen-doc → 重启 doc-mcp-server，MCP 代码零改动。
   - MCP 侧兜底：`x-auth` 缺失且 `security` 非空 → 推导 `jwt`；完全无标注 → `auth` 为空并附
-    note「spec 未标注鉴权，请确认已重新 gen-doc」（不臆造 public）。
+    note「spec 未标注鉴权，请确认已重新 gen-doc」（不臆造 public）——`list_endpoints` 在结果
+    顶层附 note（存在无标注端点时），`get_endpoint` 在端点契约顶层附 note。
