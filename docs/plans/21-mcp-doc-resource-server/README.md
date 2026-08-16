@@ -111,6 +111,15 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
 
 ---
 
+## 待用户确认（review-plan 阶段提出）
+
+**doc-mcp-server 的内网接入机制（rmcp Host 校验）**：rmcp 3.1.2 的 `StreamableHttpServerConfig` 默认
+`allowed_hosts = ["localhost", "127.0.0.1", "::1"]`，Host 头不在列表的请求直接 403（防 DNS rebinding）；
+步骤 6 原声称「放开内网 / 公网由 `[doc-mcp].host` 配置」在仅改 `host` 时不成立。待用户选择放开机制
+（详见 [06-http-server-assembly.md](./06-http-server-assembly.md) 设计要点 2 的 review 标注），答复后回填本段。
+
+---
+
 ## 约定
 
 - **依赖方向**：`cli → mcp_server → shared`（红线）；`mcp_server` **不得** import `gateway` / `agent` / `worker` / `shared::db` / `shared::models` / `shared::redis`（零 DB 依赖，ADR-029 决策 4）。

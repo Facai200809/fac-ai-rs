@@ -142,7 +142,8 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
 ### ARCHITECTURE.md 登记
 
 - §2 应用层表新增行：`mcp_server/` | 职责：MCP Doc Resource Server——读取 openapi.yaml 提供 gateway 接口 / schema 查询工具（Streamable HTTP，零 DB 依赖） | 允许依赖：`shared`（config）
-- §3.1 白名单新增：`mcp_server → shared(config)`
+- §2 入口层表 `cli/` 行「允许依赖」列补充 `mcp_server`（`cli/doc_mcp_server.rs` 转发 `crate::mcp_server::run`，与 gateway/worker 同形态）
+- §3.1 白名单新增：`cli → mcp_server`；`mcp_server → shared(config)`
 - §5 变更记录新增条目：2026-08-16 登记 mcp_server 模块（ADR-029）
 
 ---

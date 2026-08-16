@@ -46,7 +46,7 @@ use utoipa::openapi::path::PathItem;
 use utoipa::openapi::security::{
     HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
 };
-use utoipa::openapi::{Components, OpenApi, RefOr};
+use utoipa::openapi::{Components, OpenApi};
 
 use crate::gateway::middleware::auth::{ADMIN_PATHS, SUPER_ADMIN_PATHS};
 use crate::gateway::middleware::jwt::PUBLIC_PATHS;
@@ -82,8 +82,12 @@ pub fn annotate_auth(mut openapi: OpenApi) -> OpenApi {
     //      }
     // 2. openapi.components.get_or_insert_with(Components::default)
     //      .security_schemes 插入 "bearer_jwt" →
-    //      RefOr::T(SecurityScheme::Http(HttpBuilder::new()
-    //          .scheme(HttpAuthScheme::Bearer).bearer_format("JWT").build()))   // 幂等：contains_key 则跳过
+    //      SecurityScheme::Http(HttpBuilder::new()
+    //          .scheme(HttpAuthScheme::Bearer).bearer_format("JWT").build())   // 幂等：contains_key 则跳过
+    //
+    //    注意（review 修正）：utoipa 5.5.0 的 Components.security_schemes 类型为
+    //    BTreeMap<String, SecurityScheme>（非 RefOr<SecurityScheme>），直接插入
+    //    SecurityScheme 值即可，无需 RefOr::T 包装（RefOr 仅用于 schemas / responses）。
     { ... }
 }
 
@@ -154,7 +158,7 @@ pub struct Operation {
 | 用例 | 断言 |
 |------|------|
 | `classify_path 四分支` | `/auth/login`→public、`/tenant`→super_admin、`/user/{id}`→admin、`/message/create`→jwt |
-| `classify_path 前缀边界` | `/chat/health` → jwt（不以 `/health` 开头，与运行时一致）；`/user-group` → jwt（不以 `/user` 开头） |
+| `classify_path 前缀边界` | `/chat/health` → jwt（不以 `/health` 开头，与运行时一致）；`/access_log` → jwt（不以 `/access-log` 开头，下划线不误伤连字符前缀）；`/user-group` → admin（`"/user-group".starts_with("/user")` 为 true，与运行时 `role_auth` 前缀判定一致） |
 | `annotate_auth 全量标注` | 构造最小 OpenApi（四类路径各一 + 1 个已带 `security` 的 /chat 存根）→ 断言每个 operation 的 `x-auth` 扩展、非 public 的 `security`、public 的 `security=None` |
 | `securitySchemes 幂等` | 调用两次 annotate_auth → securitySchemes 仍只有一条 bearer_jwt |
 | `既有内容不被破坏` | 标注前后 paths / schemas / info 除追加字段外逐字节一致（对既有消费者纯追加的回归保护） |
