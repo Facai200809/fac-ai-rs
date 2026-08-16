@@ -1,5 +1,10 @@
 //! 产物流跟踪状态机——ArtifactProcessor。
 //!
+//! ⚠️ [DEPRECATED（ADR-028，2026-08-16）]：三段式产物事件机制已被 ADR-028 取代——
+//! 产物改走 media 路径 + 单发 artifact-file-written 事件。本模块与旁路**保留不删**
+//! （可回退），但 agent 启动时不再装配（agent/mod.rs / repl.rs 直连 RedisStreamSink）。
+//! `agent_artifact_rules` 表数据同样保留，不再消费。
+//!
 //! 旁路消费者，在独立 tokio task 内串行运行。接收每个 [`AgentStreamEvent`]，
 //! 按 DSL 规则匹配工具调用流，产出 [`AgentStreamEvent::Custom`] 事件列表。
 //!
@@ -17,6 +22,10 @@
 //! - `ToolEnd`（Active）→ 解压完整 args → 发 end → 移出 tracker
 //! - `ToolEnd`（Pending）→ 放弃，移出 tracker
 //! - `StreamEnd` / `StreamError` → 清空 tracker
+
+// 本模块整体标记废弃（ADR-028），模块内部自引用豁免编译告警
+#![allow(deprecated)]
+
 
 use std::collections::HashMap;
 
@@ -109,8 +118,11 @@ struct TrackContext {
 
 /// 产物流跟踪处理器
 ///
+/// ⚠️ [DEPRECATED（ADR-028）]：三段式产物事件机制已废弃，代码保留供回退，agent 启动时不再装配。
+///
 /// 纯状态机，`process` 接收事件返回需回注的 Custom 事件列表。
 /// 在 ArtifactSink 的独立消费 task 内串行调用，无需锁。
+#[deprecated = "ADR-028 已废弃三段式产物事件机制，代码保留供回退"]
 pub struct ArtifactProcessor {
     rules: RuleIndex,
     tracker: HashMap<String, TrackContext>,

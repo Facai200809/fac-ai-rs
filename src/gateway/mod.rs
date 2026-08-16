@@ -47,6 +47,8 @@ pub struct AppState {
     pub mcp_secret_key: Option<String>,
     /// 工具超时秒数（来自配置 agent.tool-timeout-secs，MCP 连接测试用）
     pub tool_timeout_secs: u64,
+    /// workspace 根目录（来自配置 agent.workspace，media 路由按 conversation_id 派生隔离目录）
+    pub workspace_root: String,
 }
 
 /// Gateway 服务启动入口。
@@ -69,6 +71,7 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             skills_dir: cfg.agent.skills_dir.clone(),
             mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
             tool_timeout_secs: cfg.agent.tool_timeout_secs,
+            workspace_root: cfg.agent.workspace.clone(),
         };
         let app = crate::gateway::router::build_router(state);
 

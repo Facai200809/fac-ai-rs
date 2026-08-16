@@ -46,6 +46,15 @@ pub enum ContentBlock {
     /// 多轮对话中必须原样回传给 API（DeepSeek 要求），否则返回 400。
     /// 仅 Assistant 消息携带；序列化为 JSONB 时 tag = `reasoning`。
     Reasoning { reasoning: String },
+    /// 产物文件块——write_file 完整成功后登记（ADR-028 决策 5）
+    ///
+    /// 仅用于前端展示与历史回放；构建推理上下文时**必须过滤**（ADR-028 决策 6），
+    /// 不注入 LLM（provider 序列化未知块类型可能报错）。
+    /// 序列化 tag = `artifact`：`{ "type": "artifact", "path": "data.json" }`
+    Artifact {
+        /// workspace 相对路径（前端拼 media URL 用，ADR-028 Q3）
+        path: String,
+    },
 }
 
 /// 消息角色
@@ -184,6 +193,19 @@ impl Message {
         }
     }
 
+    /// 助手产物消息——role = assistant，content = [Artifact { path }]
+    ///
+    /// write_file 完整成功后由 LoopEngine 构造（ADR-028 决策 5），
+    /// 仅用于前端展示与历史回放；构建推理上下文时被过滤（ADR-028 决策 6）。
+    pub fn assistant_artifact(path: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: vec![ContentBlock::Artifact { path: path.into() }],
+            batch: None,
+            turn: None,
+        }
+    }
+
     /// 工具结果消息
     ///
     /// 由 [`ToolResult`] 构造一个 [`ContentBlock::ToolResult`] 块。
@@ -295,11 +317,13 @@ pub struct Conversation {
     /// 会话级累计轮次（跨 batch 单调递增，语义不随 turn 归零变化，ADR-006）
     pub total_turns: i32,
     pub total_cost_usd: f64,
+    /// 会话级产物路径索引（text[]，write_file 成功追加；默认空数组，ADR-028 决策 2）
+    pub artifact_paths: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
-    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, created_at, updated_at
+    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, created_at, updated_at
 });
 
 /// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）

@@ -11,6 +11,8 @@
 //! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
 //! - [`user_role`]：`UserRole` 枚举（DB 字符串转换、serde snake_case）。
 //! - [`agent_core`]：`agent` 核心数据结构（ContentBlock / Message / Tool trait）。
+//! - [`artifact_path`]：产物路径工具（shared/schema/artifact.rs——相对/绝对/越界/白名单/workspace_relative_path）。
+//! - [`media`]：gateway media 路由纯逻辑（mime_of 扩展名 → MIME 映射）。
 //! - [`tool_registry`]：`ToolRegistry` 工具注册中心（注册/查找/覆盖/规格）。
 //! - [`hook_engine`]：Hook 引擎（决策合并/死循环检测/拦截点过滤）。
 //! - [`session`]：Session 管理（预算追踪/会话状态/工具上下文）。
@@ -32,7 +34,9 @@ pub mod agent_core;
 pub mod agent_repl;
 pub mod agui_schema;
 pub mod agui_sink;
+pub mod artifact_path;
 pub mod artifact_processor;
+pub mod media;
 pub mod base;
 pub mod config;
 pub mod endpoint;

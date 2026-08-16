@@ -124,6 +124,7 @@ fn batch_delta() -> CheckpointDelta {
             denied_by_hook: None,
             duration_ms: 12,
         }],
+        artifact_paths: Vec::new(),
         status: "running",
         batch: 2,
         turn: 0,
@@ -297,6 +298,92 @@ async fn load_checkpoint_旧快照batch0归一为1() {
     assert_eq!(restore.batch, 1, "旧快照 batch=0 应归一为 1（旧数据视为 batch 1）");
     assert_eq!(restore.turn, 2);
     assert_eq!(restore.total_turns, 3);
+
+    cleanup(&db, conv_id).await;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-028：checkpoint artifact_paths 同事务追加（活体 PostgreSQL，#[ignore]）
+// ════════════════════════════════════════════════════════════════
+
+/// 构造带 artifact_paths 的 checkpoint 载荷
+fn artifact_delta(paths: Vec<&str>) -> CheckpointDelta {
+    CheckpointDelta {
+        messages: Vec::new(),
+        tool_executions: Vec::new(),
+        artifact_paths: paths.into_iter().map(String::from).collect(),
+        status: "running",
+        batch: 1,
+        turn: 0,
+        total_turns: 1,
+        cost_usd: 0.0,
+        state: None,
+    }
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn checkpoint追加artifact_paths() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    // 第一次 checkpoint：追加 a.json
+    ctx.checkpoint(&artifact_delta(vec!["a.json"]))
+        .await
+        .expect("checkpoint 失败");
+    let conv = conversation::Entity::find_by_id(conv_id)
+        .one(&db)
+        .await
+        .expect("查询会话失败")
+        .expect("会话应存在");
+    assert_eq!(conv.artifact_paths, vec!["a.json".to_string()]);
+
+    // 第二次 checkpoint：追加 b.html（追加不去重，顺序 = 执行顺序）
+    ctx.checkpoint(&artifact_delta(vec!["b.html"]))
+        .await
+        .expect("checkpoint 失败");
+    let conv = conversation::Entity::find_by_id(conv_id)
+        .one(&db)
+        .await
+        .expect("查询会话失败")
+        .expect("会话应存在");
+    assert_eq!(
+        conv.artifact_paths,
+        vec!["a.json".to_string(), "b.html".to_string()],
+        "artifact_paths 应顺序追加不去重"
+    );
+
+    cleanup(&db, conv_id).await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn checkpoint空paths不改变列() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    // 空 artifact_paths → 列保持空数组（不触发追加逻辑）
+    ctx.checkpoint(&artifact_delta(vec![]))
+        .await
+        .expect("checkpoint 失败");
+    let conv = conversation::Entity::find_by_id(conv_id)
+        .one(&db)
+        .await
+        .expect("查询会话失败")
+        .expect("会话应存在");
+    assert!(conv.artifact_paths.is_empty(), "空 paths 不应改变列");
 
     cleanup(&db, conv_id).await;
 }
