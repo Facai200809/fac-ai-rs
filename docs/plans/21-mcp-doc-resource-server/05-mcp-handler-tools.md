@@ -226,3 +226,6 @@ MCP 客户端（fac mcp add / Claude Desktop / Cursor）
 5. **「未找到」返回可操作提示而非裸错误**：`get_endpoint` 路径拼错 / `get_schema` 名称拼错时，返回结构化文本（候选列表：相似路径前缀 / 编辑距离相近的 schema 名，各取前 3~5 条），让模型能自我修正继续查询——对齐 ADR-009 的「失败映射 is_error=true 让模型自我修正」思想（此处为文档查询，以内容提示替代 is_error 更省 token）。
 
 6. **输出经 `Json<T>` 返回 JSON 文本内容**：rmcp 的 `Json<T>` 包装将结果序列化为 JSON 并作为 `CallToolResult` 的 text content，客户端 / LLM 直接按 JSON 消费；`EndpointDetail` / 展开树均为 `serde_json::Value`，天然可序列化。
+
+> 可选增强（步骤 7 设计要点 6 提及，本阶段可不做）：`ServerInfoResult` 增加 `x-auth` 覆盖统计
+> （已标注鉴权的端点数 / 总数），辅助 MCP 客户端判断 spec 是否为最新 gateway 生成（旧 spec 无 x-auth）。

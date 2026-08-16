@@ -15,12 +15,14 @@
 
 ```
 spec/
-└── api-contract.md              ← 新增「Doc MCP 服务」契约小节（工具契约 / 数据源 / 安全基线）
-src/test/unit/mcp_doc/
-├── mod.rs                       ← 登记 spec_parse / endpoint_query / schema_expand
-├── spec_parse.rs                ← 步骤 2 已建
-├── endpoint_query.rs            ← 步骤 3 已建
-└── schema_expand.rs             ← 步骤 4 已建
+└── api-contract.md              ← 新增「Doc MCP 服务」契约小节（工具契约 / 数据源 / 安全基线 / 鉴权元数据）
+src/test/unit/
+├── mcp_doc/
+│   ├── mod.rs                   ← 登记 spec_parse / endpoint_query / schema_expand
+│   ├── spec_parse.rs            ← 步骤 2 已建
+│   ├── endpoint_query.rs        ← 步骤 3 已建
+│   └── schema_expand.rs         ← 步骤 4 已建
+└── spec_auth.rs                 ← 步骤 7 已建（annotate_auth / classify_path）
 src/test/integration/
 └── mcp_doc_smoke.rs             ← 步骤 6 已建（#[ignore]，CI 按需启用）
 ```
@@ -50,29 +52,38 @@ src/test/integration/
   - `get_server_info`：无参；返回 spec 标题 / 版本 / 更新时间 / 端点与 schema 计数 / tag 清单。
 - **安全基线**：默认 `127.0.0.1` 监听；仅暴露接口契约（不含业务数据与密钥）；
   服务自身强鉴权为可配置后置项（本阶段不提供）。
-- **鉴权要求**：`get_endpoint.auth` 来源为 spec 的 `x-auth` 扩展（gateway gen-doc 按中间件
-  白名单常量标注；public / jwt / admin / super_admin）。【如用户选择方案 B，此处改为
-  「MCP 内置静态映射表（与中间件白名单平行维护）」】
+- **鉴权要求**：`get_endpoint` / `list_endpoints` 的 `auth` 字段来源为 spec 的 `x-auth` 扩展
+  （gateway gen-doc 按中间件白名单常量标注；public / jwt / admin / super_admin，用户已确认方案 A）。
+  - gateway `build_openapi` 对每个 operation 追加 `x-auth`，非 public 端点同步补
+    `security: [{bearer_jwt: []}]`，`components.securitySchemes` 幂等登记 `bearer_jwt`
+    （type: http, scheme: bearer）——openapi.yaml 为自包含鉴权契约，Swagger UI / 既有消费者零影响（纯追加）。
+  - 鉴权规则变更流程 = 修改中间件白名单常量 → 重新 gen-doc → 重启 doc-mcp-server，MCP 代码零改动。
+  - MCP 侧兜底：`x-auth` 缺失且 `security` 非空 → 推导 `jwt`；完全无标注 → `auth` 为空并附
+    note「spec 未标注鉴权，请确认已重新 gen-doc」（不臆造 public）。
 ```
 
 > 同步登记：`api-contract.md` 的契约索引 / 相关小节交叉引用；如 selfcheck 对「新增服务」有
 > 确定性缺失项（如工具清单未登记），按 §12.3 自动修补逻辑幂等追加。
 
-### 测试清单（src/test/unit/mcp_doc/）
+### 测试清单（src/test/unit/）
 
 | 文件 | 覆盖点 |
 |------|--------|
-| `spec_parse.rs`（步骤 2） | 真实 gen-doc 片段解析；`{}` 空对象 schema；`type: [integer, 'null']`；`$ref` 兄弟字段；未知字段忽略；文件缺失报错提示 |
-| `endpoint_query.rs`（步骤 3） | tag/path/method/keyword 过滤（AND）；大小写不敏感；limit 截断 + total；`(method, path)` 定位；无 operationId 端点 |
-| `schema_expand.rs`（步骤 4） | 嵌套 $ref 展开；循环引用标注；深度截断；缺失 ref 标注；Raw 透传 |
+| `mcp_doc/spec_parse.rs`（步骤 2） | 真实 gen-doc 片段解析；`{}` 空对象 schema；`type: [integer, 'null']`；`$ref` 兄弟字段；未知字段忽略；文件缺失报错提示；`x-auth` / `security` 抽取 |
+| `mcp_doc/endpoint_query.rs`（步骤 3） | tag/path/method/keyword 过滤（AND）；大小写不敏感；limit 截断 + total；`(method, path)` 定位；无 operationId 端点；auth 推导（x-auth → security 兜底 → None） |
+| `mcp_doc/schema_expand.rs`（步骤 4） | 嵌套 $ref 展开；循环引用标注；深度截断；缺失 ref 标注；Raw 透传 |
+| `spec_auth.rs`（步骤 7） | `classify_path` 四分支 + 前缀边界（`/chat/health`→jwt）；`annotate_auth` 全量标注 / securitySchemes 幂等 / 既有内容不被破坏 |
 
-`src/test/unit/mcp_doc/mod.rs` 登记三个子模块（test-rule §2）。
+`src/test/unit/mcp_doc/mod.rs` 登记三个子模块，`src/test/unit/mod.rs` 登记 `spec_auth`（test-rule §2）。
 
 ### 验收流程（手工）
 
 ```bash
 # 1. 生成最新契约
 cargo run -- gen-doc                        # 产出 ./openapi.yaml
+#    校验鉴权元数据已随 spec 落盘（方案 A 的产物断言）：
+grep -c "x-auth:" openapi.yaml              # 应等于端点总数（每个 operation 都有）
+grep -n "bearer_jwt" openapi.yaml           # securitySchemes 定义 + 非 public operation 的 security
 
 # 2. 启动服务（默认 127.0.0.1:8081）
 cargo run -- doc-mcp-server
@@ -85,11 +96,17 @@ cargo run -- doc-mcp-server
 #    3b. 通用客户端（Claude Desktop / Cursor / curl POST /mcp 手测 initialize + tools/call）
 #        预期：list_endpoints 返回 gateway 全量端点；get_endpoint 返回展开后契约；
 #              get_schema 返回自包含字段树；get_server_info 返回统计与 spec 时间戳
+#        预期：get_endpoint / list_endpoints 的 auth 字段 = /auth/login→public、
+#              /tenant→super_admin、/user→admin、/message/create→jwt（与中间件运行时一致）
 
 # 4. 「一次编写」验证：修改任意 handler 的 description（或新增端点）→ 重新 gen-doc
 #    → 重启 doc-mcp-server → get_endpoint / list_endpoints 立即反映新契约，MCP 代码零改动
 
-# 5. 全量自检
+# 5. 鉴权元数据随 spec 更新验证（方案 A 核心）：修改中间件白名单常量（如把 /message 加进
+#    PUBLIC_PATHS）→ 重新 gen-doc → 重启 doc-mcp-server → get_endpoint /message/* 的
+#    auth 变为 public，MCP 代码零改动
+
+# 6. 全量自检
 cargo test --lib
 bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 ```
@@ -118,4 +135,4 @@ bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 
 4. **冒烟测试不阻塞常规测试**：`src/test/integration/mcp_doc_smoke.rs` 以 `#[ignore]` 标注（需网络栈），`cargo test --lib` 默认只跑纯逻辑单测，CI 按需启用冒烟。
 
-5. **契约差异留痕**：若用户最终选择方案 B（鉴权静态表），本步契约小节同步改为 B 的语义，并在契约中显式登记「鉴权规则需双处维护」的已知限制——契约诚实记录行为与维护债，避免未来误以为「MCP 侧规则自动同步」。
+5. **鉴权元数据契约如实记录**：用户已确认方案 A（gateway gen-doc 附加 `x-auth`），契约小节按 A 定稿，并显式登记其工作流（改白名单常量 → gen-doc → 重启，MCP 零改动）与兜底语义（旧 spec 无标注 → 不臆造 public）。契约诚实记录行为与维护路径，验收第 5 步用「改白名单 → gen-doc → 重启 → auth 反映」实证该工作流成立。

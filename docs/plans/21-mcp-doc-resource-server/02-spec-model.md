@@ -190,6 +190,8 @@ impl SpecDoc {
     /// 从 serde_yml::Value 定向抽取模型：
     /// - info / tags / paths / components.schemas 按 key 定位（缺 key 用默认）
     /// - paths: 遍历 (path, item) → item 内 get/post/put/delete → EndpointEntry
+    /// - operation 抽取时一并读取 "x-auth"（扩展键）与 "security" 键（步骤 7 由
+    ///   gateway gen-doc 写入，见 ADR-029 修订记录；缺省 None）
     /// - schemas: 每个 (name, schema_value) 经 SchemaValue::from_value 转换
     pub fn from_value(v: &serde_yml::Value, source_path: &str, mtime_ms: i64) -> SpecDoc { { ... } }
 }
