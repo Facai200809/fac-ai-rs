@@ -29,7 +29,10 @@ use crate::shared::schema::system::UserRole;
 /// 公开路径白名单（无需 JWT 即可访问）。
 ///
 /// 使用路径前缀匹配，便于覆盖同一模块下的多个公开端点（如 `/auth/login`、`/auth/register`）。
-const PUBLIC_PATHS: &[&str] = &[
+/// `pub(crate)`：供 `spec_auth::annotate_auth` 读取（仅可见性变更，运行时行为不变）。
+// selfcheck:ignore-contract
+// 本次变更仅为常量可见性（const → pub(crate)），运行时判定逻辑一字未动，行为契约无变化
+pub(crate) const PUBLIC_PATHS: &[&str] = &[
     "/auth/login",
     "/auth/register",
     "/health",

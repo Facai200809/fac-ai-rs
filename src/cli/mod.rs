@@ -5,6 +5,7 @@ use crate::shared::config::loader::AppConfig;
 
 mod admin;
 mod agent;
+mod doc_mcp_server;
 mod gateway;
 mod gen_doc;
 mod mcp;
@@ -63,6 +64,8 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// 启动 Doc MCP 服务（gateway 接口文档 MCP，ADR-029）
+    DocMcpServer,
 }
 
 /// 解析命令行参数并分发到对应模块。
@@ -82,6 +85,7 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
         Commands::Mcp { command } => mcp::run(&cfg, mcp::McpArgs { command }),
         Commands::GenDoc { output } => gen_doc::run(&cfg, output),
+        Commands::DocMcpServer => doc_mcp_server::run(&cfg),
     }
 }
 

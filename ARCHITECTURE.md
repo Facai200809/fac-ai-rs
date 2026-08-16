@@ -39,7 +39,7 @@
 | 模块 | 职责 | 允许依赖 |
 |------|------|----------|
 | `main.rs` | 进程入口，加载并校验配置、初始化日志与雪花 ID，调用 `cli::run` | `cli`, `shared`（config / logger / models） |
-| `cli/` | clap 命令解析与子命令分发 | `agent`, `gateway`, `worker`, `migration`, `shared` |
+| `cli/` | clap 命令解析与子命令分发 | `agent`, `gateway`, `worker`, `migration`, `mcp_server`, `shared` |
 
 ### 应用层
 
@@ -47,6 +47,7 @@
 |------|------|----------|
 | `agent/` | Agent 核心运行时：master loop 状态机、Tool trait + Registry、LLM Provider 适配、Session 管理、**事务性 checkpoint 持久化（唯一写入口）、run 挂起/恢复状态机（HITL）** | `shared` |
 | `gateway/` | HTTP 网关：axum 路由、JWT 中间件、Swagger、声明式路由框架、业务 handler 直连 DB | `shared` |
+| `mcp_server/` | MCP Doc Resource Server：读取 openapi.yaml 提供 gateway 接口 / schema 查询工具（Streamable HTTP，零 DB 依赖，ADR-029） | `shared`（config） |
 | `worker/` | PG 队列消费：轮询 `agent_run_jobs` 表，claim pending job → 调用 agent 执行 LoopEngine → 标记 job 完成/失败 | `shared`, `agent`(仅接口) |
 | `migration/` | 数据库迁移：基于 sea-orm-migration 的版本化建表/改表，由 cli 触发执行 | 无内部依赖（仅 sea-orm-migration 外部 crate） |
 
@@ -72,9 +73,10 @@
 
 ```
 main.rs            → cli, shared(config / logger / models)
-cli                → agent, gateway, worker, migration, shared
+cli                → agent, gateway, worker, migration, mcp_server, shared
 agent              → shared
 gateway            → shared
+mcp_server         → shared(config)
 worker             → shared, agent(仅接口)
 migration          → （无内部依赖，仅 sea-orm-migration）
 
@@ -146,3 +148,9 @@ grep -rn "use crate::shared::models" src/shared/db/
 ## 5. 变更本规则
 
 修改本文件须经全体协作方确认。新增模块时必须同步补全：模块归属层、职责、允许依赖、对应禁止项与自检命令。
+
+### 变更记录
+
+| 日期 | 变更摘要 |
+|------|---------|
+| 2026-08-16 | 登记 mcp_server 模块（ADR-029）：应用层表新增行、cli 允许依赖补充、§3.1 白名单新增 `cli → mcp_server` 与 `mcp_server → shared(config)` |

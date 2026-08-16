@@ -11,6 +11,38 @@ pub struct AppConfig {
     pub worker: WorkerConfig,
     pub database: DatabaseConfig,
     pub redis: RedisConfig,
+    /// doc MCP 服务配置（可选段，ADR-029；缺省 None，doc-mcp-server 子命令按默认值启动）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_mcp: Option<DocMcpConfig>,
+}
+
+/// Doc MCP 服务配置（ADR-029：独立应用层服务，默认本机监听）
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct DocMcpConfig {
+    /// 监听地址（默认 127.0.0.1，仅本机）。
+    /// 内网 / 公网接入时改为 0.0.0.0 / :: / 具体内网 IP——host 非回环时服务自动放开
+    /// rmcp Host 校验（用户已确认方案 B，见计划 21 步骤 6 设计要点 2），只改 host 即达内网接入。
+    pub host: String,
+    /// 监听端口（默认 8081，避开 gateway 8080）
+    pub port: u16,
+    /// openapi.yaml 路径（相对进程 cwd，与 fac gen-doc 默认输出一致）
+    #[serde(rename = "openapi-path", default = "default_openapi_path")]
+    pub openapi_path: String,
+}
+
+impl Default for DocMcpConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 8081,
+            openapi_path: default_openapi_path(),
+        }
+    }
+}
+
+/// openapi-path 默认值（与 fac gen-doc 无 -o 时的默认输出一致）
+fn default_openapi_path() -> String {
+    "openapi.yaml".to_string()
 }
 
 /// 系统级配置（日志级别、雪花 ID、运行模式等）

@@ -126,7 +126,9 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     // /media 同样绕过 Namespace 框架（文件下载），合并其 OpenAPI 条目。
     openapi.merge(media_openapi());
 
-    openapi
+    // 附加鉴权元数据（ADR-029 方案 A，纯追加：x-auth / security / securitySchemes；
+    // Swagger UI 与既有消费者零影响；MCP 侧纯读 spec 即可返回鉴权要求）
+    crate::gateway::spec_auth::annotate_auth(openapi)
 }
 
 // ── /chat 端点的 OpenAPI 文档（JSON 受理响应 / SSE 流式响应，不接入 Namespace 框架）──
