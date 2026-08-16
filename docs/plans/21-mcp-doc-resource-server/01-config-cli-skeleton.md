@@ -51,7 +51,9 @@ rmcp = { version = "3.1.2", features = [
 /// Doc MCP 服务配置（ADR-029：独立应用层服务，默认本机监听）
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct DocMcpConfig {
-    /// 监听地址（默认 127.0.0.1，仅本机；内网/公网接入时改为 0.0.0.0）
+    /// 监听地址（默认 127.0.0.1，仅本机）。
+    /// 内网 / 公网接入时改为 0.0.0.0 / :: / 具体内网 IP——host 非回环时服务自动放开
+    /// rmcp Host 校验（用户已确认方案 B，见步骤 6 设计要点 2），只改 host 即达内网接入。
     pub host: String,
     /// 监听端口（默认 8081，避开 gateway 8080）
     pub port: u16,
@@ -166,7 +168,7 @@ main.rs
 
 1. **`[doc-mcp]` 用可选段而非必填段**：`AppConfig` 其余段全部必填，若新段必填会破坏所有存量 config.toml（解析直接失败）。`Option<DocMcpConfig>` + `#[serde(default)]` 让旧配置照常工作，doc-mcp-server 子命令缺省时按默认值启动——`cargo run doc-mcp-server` 开箱即用，符合该服务的开发工具定位。
 
-2. **默认端口 8081 而非 3000**：gateway 占 8080，3000 是前端（ag-console / Next.js dev）惯用端口，避免同一机器上冲突；8081 与 8080 相邻便于记忆。监听默认 `127.0.0.1` 对齐 ADR-029 决策 5「默认本机 / 内网监听」安全基线，暴露到内网 / 公网由配置显式放开。
+2. **默认端口 8081 而非 3000**：gateway 占 8080，3000 是前端（ag-console / Next.js dev）惯用端口，避免同一机器上冲突；8081 与 8080 相邻便于记忆。监听默认 `127.0.0.1` 对齐 ADR-029 决策 5「默认本机 / 内网监听」安全基线，暴露到内网 / 公网由配置显式放开——**放开机制（用户已确认方案 B）**：host 非回环（`0.0.0.0` / `::` / 具体内网 IP）时服务自动 `disable_allowed_hosts()` 放开 rmcp Host 校验，回环 host 保持默认校验；只改 host 即达内网接入，配置面零新增（详见步骤 6 设计要点 2）。
 
 3. **`openapi-path` 相对 cwd 与 gen-doc 默认输出一致**：`fac gen-doc` 无 `-o` 时写 `./openapi.yaml`，两者默认路径天然对齐，减少「spec 在 A 处、服务在 B 处找」的错配。
 

@@ -16,6 +16,10 @@
 ```
 src/mcp_server/
 └── mod.rs              ← run()：spec 加载 → 索引构建 → handler → axum serve（本次填充完整）
+                        ← + is_loopback_host（host 回环判定纯函数，承载安全基线）
+src/test/unit/mcp_doc/
+└── host_policy.rs      ← 新增：is_loopback_host 单测（127.0.0.1/::1/localhost 回环；
+                          0.0.0.0/::/具体内网 IP 非回环；空串/畸形 host 归入非回环保守处理）
 src/test/integration/
 ├── mod.rs              ← +pub mod mcp_doc_smoke;（可选）
 └── mcp_doc_smoke.rs    ← 进程内起服务 + rmcp client 冒烟（4 工具各调一次）
@@ -55,14 +59,22 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
 
     // 3. 装配 rmcp handler（service_factory 每次请求 clone 一份 handler）
     let handler = crate::mcp_server::handler::DocMcpHandler::new(index, resolver, meta);
+    let mut server_config = StreamableHttpServerConfig {
+        // 简单请求-响应（如工具调用）优先 application/json 响应，减少 SSE 往返
+        json_response: true,
+        ..Default::default()
+    };
+    // 内网接入（用户已确认方案 B）：host 非回环时自动放开 Host 校验。
+    // 回环 host（127.0.0.1 / ::1 / localhost）保持 rmcp 默认 allowed_hosts 校验
+    // （ADR-029 决策 5 安全基线：默认仅本机监听）；非回环 host（0.0.0.0 / :: / 具体
+    // 内网 IP）自动 disable_allowed_hosts()——只改 host 即达内网接入，配置面零新增。
+    if !is_loopback_host(&doc_cfg.host) {
+        server_config = server_config.disable_allowed_hosts();
+    }
     let service: StreamableHttpService<_, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(handler.clone()),
         Default::default(),
-        StreamableHttpServerConfig {
-            // 简单请求-响应（如工具调用）优先 application/json 响应，减少 SSE 往返
-            json_response: true,
-            ..Default::default()
-        },
+        server_config,
     );
 
     // 4. 挂载到 axum（端点路径固定 /mcp，客户端按完整 URL 接入）
@@ -82,6 +94,17 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
 
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// host 是否为回环地址（用户已确认方案 B 的判定基准）。
+///
+/// - 回环（"127.0.0.1" / "::1" / "localhost"）→ 保持 rmcp 默认 allowed_hosts 校验；
+/// - 非回环（"0.0.0.0" / "::" / 具体内网 IP）→ 自动放开 Host 校验（disable_allowed_hosts）。
+/// 空串 / 未知 host 值按**非回环**处理（保守：显式配了非回环地址才需要放开，配置错误时宁可
+/// 保持服务可用并在启动日志中体现监听地址，交由人工确认；安全基线的「默认仅本机」由
+/// Default host=127.0.0.1 保证，与校验开关联动不冲突）。
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
 }
 
 impl DocMcpHandler { /* ServerMeta::from_spec 由步骤 5 补充实现 */ }
@@ -131,9 +154,17 @@ cargo run -- doc-mcp-server
 
 1. **挂载方式直接复用 rmcp 官方测试模式**：`axum::Router::new().nest_service("/mcp", service)`（rmcp 3.1.2 自带测试即此写法，axum 0.8 兼容已验证）。`StreamableHttpService` 实现 `tower::Service`（`Error = Infallible`），axum `nest_service` 直接接受，无需自写 axum handler 适配层——这是「复用优先」的典型：rmcp 已封装 Streamable HTTP 协议的 POST / SSE 语义，我们只挂载不重造。
 
-2. **端点路径固定 `/mcp`，客户端按完整 URL 接入**：MCP Streamable HTTP 的端点 URL 由客户端显式配置（`fac mcp add http://127.0.0.1:8081/mcp`），路径本身不构成约束；固定 `/mcp` 让文档 / 配置示例可预期。默认 127.0.0.1 对齐 ADR-029 决策 5 安全基线，放开内网 / 公网由 `[doc-mcp].host` 配置。
+2. **端点路径固定 `/mcp`，客户端按完整 URL 接入**：MCP Streamable HTTP 的端点 URL 由客户端显式配置（`fac mcp add http://127.0.0.1:8081/mcp`），路径本身不构成约束；固定 `/mcp` 让文档 / 配置示例可预期。默认 127.0.0.1 对齐 ADR-029 决策 5 安全基线。
 
-   > ⚠️ **review 待确认（已向用户提问，见 README「待用户确认」）**：rmcp 3.1.2 `StreamableHttpServerConfig` 默认 `allowed_hosts = ["localhost", "127.0.0.1", "::1"]`，Host 头不在列表的请求直接 403（防 DNS rebinding）。因此**仅把 `host` 改为 `0.0.0.0` 并不能让内网客户端接入**（其 Host 头如 `192.168.x.x:8081` 会被拒）。放开内网的具体机制（新增 `[doc-mcp] allowed-hosts` 配置项 / host 非回环时自动放开校验 / 保持仅回环）待用户答复后定稿。
+   > ✅ **内网接入机制（用户已确认方案 B，review-plan 定稿）**：rmcp 3.1.2 `StreamableHttpServerConfig` 默认
+   > `allowed_hosts = ["localhost", "127.0.0.1", "::1"]`（已实测，tower.rs 默认值），Host 头不在列表的请求
+   > 直接 403（防 DNS rebinding），**仅把 `host` 改为 `0.0.0.0` 并不能让内网客户端接入**。用户选择方案 B：
+   > **host 非回环时自动放开 Host 校验**——回环 host（`127.0.0.1` / `::1` / `localhost`）保持默认校验（安全
+   > 基线不变）；非回环 host（`0.0.0.0` / `::` / 具体内网 IP）在装配时条件调用 `disable_allowed_hosts()`
+   > （清空 allowed_hosts 后 rmcp `host_is_allowed` 空表即全放行，已核实）。只改 host 即达内网接入，
+   > 配置面零新增，符合计划原承诺与开发工具定位（服务仅暴露契约、无业务数据与密钥，风险可控）。
+   > 判定逻辑收敛为 `is_loopback_host(host)` 纯函数（单测见 `src/test/unit/mcp_doc/host_policy.rs`），
+   > 不新增 `allowed-hosts` 配置项。
 
 3. **`json_response: true` 减少 SSE 往返**：rmcp 3.1.2 支持对简单请求-响应（工具调用）优先回 `application/json`，仅在需要流式时才回 SSE；对文档查询这种一问一答场景显著降低客户端实现复杂度与延迟。
 
