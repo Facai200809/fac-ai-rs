@@ -383,3 +383,25 @@ pub struct UpdateConversationRequest {
     pub model: Option<String>,
     pub system_prompt: Option<String>,
 }
+
+/// 停止 run 请求（POST /chat/stop，ADR-025）
+///
+/// `threadId` 复用 /chat 的雪花 ID 字符串形态（ADR-015），前端无需类型转换。
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStopInput {
+    /// 会话线程 ID（= conversation_id 十进制字符串）
+    pub thread_id: String,
+}
+
+/// 停止 run 响应（幂等：无论何种分支均 200）
+///
+/// `status` 取值：`accepted`（已写入取消标志）/ `waiting_hint`（挂起提示走 resume）/
+/// `noop`（无运行中 run，无副作用）。`message` 为明确提示文案（前端可直接展示）。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChatStopResponse {
+    /// 停止受理语义
+    pub status: String,
+    /// 明确提示文案（前端可直接展示）
+    pub message: String,
+}
