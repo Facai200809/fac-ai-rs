@@ -176,7 +176,8 @@ HTTP Request
 > **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model` / `system_prompt`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
-> `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）。
+> `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
+> `artifact_paths: string[]`（会话级产物路径索引，`text[]` 列映射，write_file 成功追加，ADR-028 决策 2）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
 >
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
@@ -335,6 +336,19 @@ Chat 端点不经过声明式 Endpoint 框架（返回 SSE 流而非 JSON），�
 > - `text`（默认）：`{ type: "string" }`
 >
 > 客户端在新 run 的 `RunAgentInput.resume` 中回复（见 agent-contract.md §6 流式事件映射表）。
+
+### 产物文件下载（`/media`）
+
+产物文件传输端点（ADR-028 Q1）——不经过声明式 Endpoint 框架（返回文件字节而非 JSON），直接注册为 axum handler。
+
+| 方法 | 路径 | 认证 | 响应 |
+|------|------|------|------|
+| GET | `/media/{conversation_id}/{path}` | 需要 | 产物文件内容（Content-Type 按扩展名静态 MIME 表） |
+
+- `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `artifact_paths` 存储一致；前端由 SSE 单发产物事件或 `Conversation.artifact_paths` 拿到路径后拼 `GET /media/{threadId}/{path}`。
+- **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
+- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
+- workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
 
 ### Worker 消费行为
 

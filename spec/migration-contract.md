@@ -69,6 +69,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 
 | m20260809_000001 | `m20260809_000001_agent_artifact_rules.rs` | 增量：`agent_artifact_rules` 建表（ArtifactSink DSL 规则，plan 10 / ADR-013）+ 1 条索引（tenant_id + enabled 复合索引） |
 | m20260809_000002 | `m20260809_000002_agent_run_jobs.rs` | 增量：`agent_run_jobs` 建表（Gateway chat 端点 PG 队列）+ 2 条索引（status + created_at 复合、conversation_id） |
+| m20260816_000001 | `m20260816_000001_artifact_paths.rs` | 增量：`chat_conversations` 新增 `artifact_paths text[]` 列（`NOT NULL DEFAULT '{}'::text[]`，会话级产物路径索引，ADR-028 决策 2）+ 无新索引 |
 
 ### 初始迁移（m000001）覆盖范围
 
