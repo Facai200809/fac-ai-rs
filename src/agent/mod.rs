@@ -31,6 +31,8 @@ pub mod external;
 pub mod repl;
 /// 对话标题自动生成（ADR-023）：首轮 batch 时根据用户输入生成标题
 pub mod title;
+/// 协作式停止协调器（ADR-025）：取消令牌 + Redis 观察 watcher
+pub mod cancel;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -336,6 +338,14 @@ fn print_outcome(outcome: loop_engine::LoopOutcome) {
                 println!("  - 等待决策: {} ({})", sc.tool_name, sc.tool_use_id);
             }
             println!("使用 `mas agent resume` 提交决策后继续");
+        }
+        loop_engine::LoopOutcome::Stopped { partial } => {
+            // CLI 路径不装配 cancel（ADR-025 范围限定），但 Stopped 是枚举成员——
+            // 编译期穷尽匹配必须覆盖；展示语义对齐 BudgetExhausted 的部分结果模式。
+            println!("（已停止）");
+            if let Some(p) = partial {
+                println!("（部分结果）{p}");
+            }
         }
     }
 }

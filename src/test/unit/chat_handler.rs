@@ -178,6 +178,84 @@ fn job_type判定_resume场景() {
     assert_eq!(job_type, "resume");
 }
 
+// ════════════════════════════════════════════════════════════════
+// ADR-025：ChatStop DTO / threadId 解析（纯逻辑，不连 DB）
+// ════════════════════════════════════════════════════════════════
+
+use crate::gateway::handler::business::chat::parse_thread_id;
+use crate::gateway::error::ApiError;
+use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
+
+#[test]
+fn 停止输入_thread_id解析为会话id() {
+    assert_eq!(parse_thread_id("42").unwrap(), 42);
+    assert_eq!(parse_thread_id("0").unwrap(), 0);
+}
+
+#[test]
+fn 停止输入_非数字thread_id报校验错误() {
+    let err = parse_thread_id("abc").unwrap_err();
+    assert!(
+        matches!(err, ApiError::Validation(_)),
+        "非数字 threadId 应映射为 Validation（422），实际 {err:?}"
+    );
+    assert!(parse_thread_id("").is_err());
+    assert!(parse_thread_id("42.5").is_err());
+}
+
+#[test]
+fn 停止输入_deserialize从thread_id字段() {
+    let input: ChatStopInput = serde_json::from_str(r#"{"threadId": "42"}"#).unwrap();
+    assert_eq!(input.thread_id, "42");
+}
+
+#[test]
+fn 停止输入_缺thread_id字段报错() {
+    let err: Result<ChatStopInput, _> = serde_json::from_str(r#"{}"#);
+    assert!(err.is_err(), "缺 threadId 字段应反序列化失败");
+}
+
+#[test]
+fn 停止响应_三分支序列化() {
+    // accepted
+    let accepted = ChatStopResponse {
+        status: "accepted".into(),
+        message: "已受理停止请求，run 将在下一安全点停止".into(),
+    };
+    let json = serde_json::to_value(&accepted).unwrap();
+    assert_eq!(json["status"], "accepted");
+    assert!(json["message"].as_str().unwrap().contains("停止"));
+
+    // waiting_hint
+    let waiting = ChatStopResponse {
+        status: "waiting_hint".into(),
+        message: "会话挂起中（等待决策）".into(),
+    };
+    let json = serde_json::to_value(&waiting).unwrap();
+    assert_eq!(json["status"], "waiting_hint");
+
+    // noop
+    let noop = ChatStopResponse {
+        status: "noop".into(),
+        message: "当前无运行中的 run，无需停止".into(),
+    };
+    let json = serde_json::to_value(&noop).unwrap();
+    assert_eq!(json["status"], "noop");
+}
+
+#[test]
+fn 停止响应_round_trip字段名snake_case() {
+    // 响应字段 status / message 为平铺 JSON 字段（非嵌套）
+    let resp = ChatStopResponse {
+        status: "accepted".into(),
+        message: "m".into(),
+    };
+    let json = serde_json::to_value(resp).unwrap();
+    let obj = json.as_object().unwrap();
+    assert!(obj.contains_key("status"));
+    assert!(obj.contains_key("message"));
+}
+
 // ── ChatAcceptResponse 受理响应序列化（ADR-026 纯触发）──
 
 #[test]

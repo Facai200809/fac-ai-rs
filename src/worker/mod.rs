@@ -171,6 +171,11 @@ fn handle_outcome(outcome: LoopOutcome) {
         LoopOutcome::Suspended { .. } => {
             tracing::info!("loop 挂起（等待用户决策）");
         }
+        // 协作式停止（ADR-025）：停止是正常收口——job 由执行器统一标记 completed
+        // （execute_job 的 Ok 分支），无需新增 job 状态或失败分支
+        LoopOutcome::Stopped { .. } => {
+            tracing::info!("loop 被用户停止（协作式收口）");
+        }
     }
 }
 

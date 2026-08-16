@@ -1,17 +1,22 @@
-//! Chat handler——AG-UI 协议入口（POST /chat 纯触发 + GET /chat/stream 订阅，ADR-026）。
+//! Chat handler——AG-UI 协议入口（POST /chat 纯触发 + GET /chat/stream 订阅，ADR-026）
+//! + 协作式停止（POST /chat/stop，ADR-025）。
 //!
-//! 不使用声明式 Endpoint 框架（POST 返回 JSON 受理响应、GET 返回 SSE 流），直接注册为 axum handler。
+//! 不使用声明式 Endpoint 框架（POST /chat、POST /chat/stop 返回 JSON、GET /chat/stream
+//! 返回 SSE 流），直接注册为 axum handler。
 //!
 //! 流程：
-//! - POST /chat：鉴权 → 校验 conversation 归属 → 状态校验 → 写入 agent_run_jobs PG 队列 → 返回 JSON 受理响应
+//! - POST /chat：鉴权 → 校验 conversation 归属 → 状态校验（running / waiting / 未收口 job）→
+//!   入队清除取消标志（决策 8）→ 写入 agent_run_jobs PG 队列 → 返回 JSON 受理响应
 //! - GET /chat/stream：鉴权 → 校验 conversation 归属 → 桥接 Redis pub/sub（订阅就绪 + 透传 AG-UI 事件）
+//! - POST /chat/stop：鉴权 → 归属校验 → 幂等三分支（accepted / waiting_hint / noop，决策 4）
+//! SSE 流桥接 Redis pub/sub，收到 RUN_FINISHED / RUN_ERROR 后关闭。
 
 // selfcheck:ignore-coverage — SSE handler 含网络 IO，集成测试覆盖
 
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use crate::gateway::error::ApiError;
 use crate::gateway::middleware::jwt::AuthUser;
@@ -20,8 +25,11 @@ use crate::gateway::AppState;
 use crate::shared::db::operator;
 use crate::shared::models::agent::run_job;
 use crate::shared::models::chat::conversation;
+use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::schema::agui::RunAgentInput;
-use crate::shared::schema::chat::{ChatAcceptResponse, ChatStreamQuery};
+use crate::shared::schema::chat::{
+    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
+};
 
 /// POST /chat — 启动 agent run（AG-UI 协议入口，纯触发，ADR-026）
 ///
@@ -34,10 +42,7 @@ pub async fn chat_run(
     Json(input): Json<RunAgentInput>,
 ) -> Result<Json<ChatAcceptResponse>, ApiError> {
     // 1. 解析 threadId → conversation_id
-    let conversation_id: i64 = input
-        .thread_id
-        .parse()
-        .map_err(|_| ApiError::Validation("threadId 必须为数字（conversation_id）".into()))?;
+    let conversation_id = parse_thread_id(&input.thread_id)?;
 
     // 2. 校验 conversation 归属（tenant_id + user_id + 软删）——与 GET /chat/stream 共用 helper
     let conv = validate_conversation_ownership(&state.db, &auth, conversation_id).await?;
@@ -66,17 +71,31 @@ pub async fn chat_run(
         _ => {}
     }
 
-    // 5. 提取 input_text（run 模式从 messages 末条 user 消息提取）
+    // 4c. 【决策 9】未收口 job 拦截——pending/claimed 窗口（conversation.status 尚未置 running，
+    //     a/b 放行处）双提交闭合：一个会话同一时刻至多一个未收口 run。
+    //     与 /chat/stop 写标志共用同一查询点（同一事实源）。
+    if has_unclosed_job(&state.db, conversation_id).await? {
+        return Err(ApiError::Validation(
+            "会话存在未收口 job（上一条消息仍在处理中），请稍后再试".into(),
+        ));
+    }
+
+    // 5. 【决策 8】入队清除取消标志——仅到达此处（校验全通过、job 确定入队）才清除。
+    //    失败 → 拒绝入队（500 可重试）：若 DEL 失败仍入队，残留标志会在入口被消费 → 误杀新 run，
+    //    决策 5「入口 DEL 只可能消费本次入队之后写入的合法停止标志」论断以入队清除成功为前提。
+    cancel_flag::clear_cancel_flag(&state.redis_pool, conversation_id).await?;
+
+    // 6. 提取 input_text（run 模式从 messages 末条 user 消息提取）
     let input_text = if job_type == "run" {
         extract_input_text(&input.messages)
     } else {
         None
     };
 
-    // 6. 构造 extra（forwardedProps / tools / state / context，原样 JSONB 存储）
+    // 7. 构造 extra（forwardedProps / tools / state / context，原样 JSONB 存储）
     let extra = build_extra(&input);
 
-    // 7. 写入 agent_run_jobs
+    // 8. 写入 agent_run_jobs
     let active = run_job::ActiveModel {
         tenant_id: sea_orm::Set(auth.tenant_id),
         conversation_id: sea_orm::Set(conversation_id),
@@ -96,7 +115,7 @@ pub async fn chat_run(
     };
     let job = operator::insert(&state.db, active).await?;
 
-    // 8. 返回 JSON 受理响应（ADR-026 决策 1：纯触发，job 入队确认）
+    // 9. 返回 JSON 受理响应（ADR-026 决策 1：纯触发，job 入队确认）
     Ok(Json(ChatAcceptResponse {
         conversation_id,
         job_id: job.id,
@@ -134,6 +153,84 @@ pub async fn chat_stream(
     // 3. 桥接 Redis（订阅就绪事件注入 + 终态关流由 bridge 内部完成）
     let sse = create_agui_sse_stream(state.redis_url.clone(), conversation_id);
     Ok(sse.into_response())
+}
+
+/// 解析 threadId → conversation_id（/chat 与 /chat/stop 共用）
+///
+/// threadId 为雪花 ID 的十进制字符串（ADR-015）；非数字 → 422 Validation。
+pub(crate) fn parse_thread_id(thread_id: &str) -> Result<i64, ApiError> {
+    thread_id
+        .parse()
+        .map_err(|_| ApiError::Validation("threadId 必须为数字（conversation_id）".into()))
+}
+
+/// 判定会话是否存在未收口 job（pending / claimed，含 run 执行中）
+///
+/// 与 /chat/stop 写标志共用同一查询点（ADR-025 决策 9：「同一查询点、同一语义——
+/// 一个会话同一时刻至多一个未收口 run」）。软删行不参与（历史删除记录不阻塞新入队）。
+pub(crate) async fn has_unclosed_job(
+    db: &sea_orm::DatabaseConnection,
+    conversation_id: i64,
+) -> anyhow::Result<bool> {
+    let n = run_job::Entity::find()
+        .filter(run_job::Column::ConversationId.eq(conversation_id))
+        .filter(run_job::Column::Status.is_in(["pending", "claimed"]))
+        .filter(run_job::Column::DeletedAt.is_null())
+        .count(db)
+        .await?;
+    Ok(n > 0)
+}
+
+/// POST /chat/stop — 协作式停止 run（ADR-025 决策 4）
+///
+/// 幂等语义三分支：
+/// - 存在未收口 job（pending / claimed，含 run 执行中）→ 写入取消标志 `agent:cancel:{id}`，
+///   返回 `accepted`（覆盖「job 已入队、run 尚未开始」窗口，run 入口原子 DEL 判定即停）
+/// - `conversation.status == "waiting"` → 返回 `waiting_hint`，**不写标志**（已知限制：
+///   waiting 无未收口 run 可停；取消挂起须走 resume 决策，真正停止需 resume 后 run 运行中再次 stop）
+/// - 已结束（completed / stopped / failed / budget_exhausted，且无未收口 job）→ 返回 `noop`，不写标志
+///
+/// 归属校验同 POST /chat：tenant_id + user_id + deleted_at。
+pub async fn chat_stop(
+    State(state): State<AppState>,
+    auth: axum::Extension<AuthUser>,
+    Json(input): Json<ChatStopInput>,
+) -> Result<Json<ChatStopResponse>, ApiError> {
+    // 1. threadId 解析 → conversation_id（同 chat_run）
+    let conversation_id = parse_thread_id(&input.thread_id)?;
+
+    // 2. 归属校验（同 chat_run）：tenant + user + deleted_at
+    let conv = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::TenantId.eq(auth.tenant_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation 不存在".into()))?;
+
+    if conv.user_id != auth.user_id {
+        return Err(ApiError::Unauthorized("无权操作此 conversation".into()));
+    }
+
+    // 3. 分支判定（未收口 job 优先——与 /chat 准入共用同一事实源）
+    if has_unclosed_job(&state.db, conversation_id).await? {
+        // 写标志（Redis 故障 → 500，用户可重试；ADR-025 负面后果）
+        cancel_flag::set_cancel_flag(&state.redis_pool, conversation_id).await?;
+        Ok(Json(ChatStopResponse {
+            status: "accepted".into(),
+            message: "已受理停止请求，run 将在下一安全点停止".into(),
+        }))
+    } else if conv.status == "waiting" {
+        Ok(Json(ChatStopResponse {
+            status: "waiting_hint".into(),
+            message: "会话挂起中（等待决策）。停止挂起请先 resume 提交决策，run 运行中可再次停止".into(),
+        }))
+    } else {
+        // completed / stopped / failed / budget_exhausted / active 且无未收口 job —— 无 run 可停
+        Ok(Json(ChatStopResponse {
+            status: "noop".into(),
+            message: "当前无运行中的 run，无需停止".into(),
+        }))
+    }
 }
 
 /// 校验 conversation 归属（tenant 隔离 + 软删 + user 归属）——POST /chat 与 GET /chat/stream 共用

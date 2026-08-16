@@ -22,7 +22,7 @@ use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall, ToolResult};
 use crate::shared::schema::stream::AgentStreamEvent;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -1709,4 +1709,255 @@ async fn resume_部分挂起replay坐标正确() {
     assert_eq!(replay_a.turn, Some(0));
 
     cleanup(&db, conv_id).await;
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-025：协作式停止（Stopped 收口路径）
+// ════════════════════════════════════════════════════════════════
+
+/// 构造装配了 RunCancel 的 LoopEngine（取消令牌可注入）
+///
+/// 用懒连接池（不实际连接 Redis）——入口消费失败 fail-open（设计要点 4），
+/// 测试仅依赖进程内令牌语义。
+fn make_cancellable_engine(
+    provider: Box<dyn LlmProvider>,
+    registry: ToolRegistry,
+    sink: Arc<dyn StreamEventSink>,
+) -> (LoopEngine, Arc<crate::agent::cancel::RunCancel>) {
+    let cfg = deadpool_redis::Config::from_url("redis://127.0.0.1:6379/15");
+    let pool = cfg
+        .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+        .expect("创建测试池失败");
+    let cancel = Arc::new(crate::agent::cancel::RunCancel::new(pool, 1));
+    let mut engine = LoopEngine::new(provider, registry, HookEngine::new(), None, sink, ContextConfig::default());
+    engine.enable_cancel(cancel.clone());
+    (engine, cancel)
+}
+
+/// 令牌预置型 Provider——chat_stream_cancellable 调用时置位令牌并返回部分响应
+///
+/// 模拟 chunk 级 break：流式消费循环内检测到令牌 → 提前返回部分输出
+/// （stop_reason = Other("cancelled") + 部分文本；工具调用已丢弃为空）。
+struct PartialCancelProvider {
+    /// 返回的部分文本
+    partial: String,
+    /// 是否在调用时置位令牌（模拟 watcher 在推理期间置位）
+    set_token: bool,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for PartialCancelProvider {
+    async fn chat(
+        &self,
+        _history: &ConversationHistory,
+        _tools: &[crate::agent::tool::ToolSpec],
+    ) -> anyhow::Result<ProviderResponse> {
+        Ok(end_turn("fallback"))
+    }
+
+    async fn chat_stream_cancellable(
+        &self,
+        _history: &ConversationHistory,
+        _tools: &[crate::agent::tool::ToolSpec],
+        _sink: &dyn StreamEventSink,
+        cancel: Option<&AtomicBool>,
+    ) -> anyhow::Result<ProviderResponse> {
+        if self.set_token {
+            if let Some(c) = cancel {
+                c.store(true, Ordering::Relaxed);
+            }
+        }
+        Ok(ProviderResponse {
+            stop_reason: StopReason::Other("cancelled".into()),
+            text: Some(self.partial.clone()),
+            tool_calls: vec![],
+            cost_usd: 0.0,
+            reasoning: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn 轮头安全点_令牌置位返回stopped() {
+    // 令牌预置 → 首轮 REASON 前收口（空消息收口，partial = None）
+    let (engine, cancel) = make_cancellable_engine(
+        Box::new(MockProvider::new(vec![end_turn("不应到达")])),
+        make_registry(),
+        Arc::new(NoopSink),
+    );
+    // 预置令牌模拟「停止已到达」（watcher 已置位或入口消费后新 stop）
+    cancel.token().store(true, Ordering::Relaxed);
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "本次输入").await.unwrap();
+
+    // 断言：Stopped { partial: None }（轮头停无本轮内容）
+    assert!(matches!(outcome, LoopOutcome::Stopped { partial: None }));
+    // 首轮用户输入已随 stopped 收口保留（设计要点 6：用户消息不能丢）——
+    // 纯内存模式无 DB 落盘，以 session 历史断言（持久化落盘归集成冒烟）
+    let user_msgs: Vec<_> = session
+        .history
+        .messages
+        .iter()
+        .filter(|m| matches!(m.role, MessageRole::User))
+        .collect();
+    assert_eq!(user_msgs.len(), 1, "用户输入消息不能丢");
+    let text = match &user_msgs[0].content[0] {
+        ContentBlock::Text { text } => text.clone(),
+        other => panic!("期望 Text block，实际 {other:?}"),
+    };
+    assert_eq!(text, "本次输入");
+    // 无 assistant 消息（轮头停未产生内容）
+    assert!(
+        !session
+            .history
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, MessageRole::Assistant)),
+        "轮头停不应产生 assistant 消息"
+    );
+}
+
+#[tokio::test]
+async fn 推理后安全点_部分文本按消息格式落盘() {
+    // Mock 的 chat_stream_cancellable 调用时置位令牌并返回部分响应
+    // → run_inner 推理后安全点收口：部分文本按消息格式组装（content 非空）
+    let (engine, _cancel) = make_cancellable_engine(
+        Box::new(PartialCancelProvider {
+            partial: "部分回答".into(),
+            set_token: true,
+        }),
+        make_registry(),
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "触发停止").await.unwrap();
+
+    // 断言：Stopped { partial: Some("部分回答") }
+    match outcome {
+        LoopOutcome::Stopped { partial } => {
+            assert_eq!(partial.as_deref(), Some("部分回答"));
+        }
+        other => panic!("应返回 Stopped，实际 {other:?}"),
+    }
+    // 部分文本按消息格式落盘（content 非空——禁止经 to_message() 组装出空 content）
+    let assistant = session
+        .history
+        .messages
+        .iter()
+        .find(|m| matches!(m.role, MessageRole::Assistant))
+        .expect("应有 assistant 消息承载部分文本");
+    assert!(!assistant.content.is_empty(), "content 必须非空（MUST）");
+    assert!(matches!(
+        &assistant.content[..],
+        [ContentBlock::Text { text }] if text == "部分回答"
+    ));
+    // 坐标正确（batch 1 / turn 0）
+    assert_eq!(assistant.batch, Some(1));
+    assert_eq!(assistant.turn, Some(0));
+}
+
+#[tokio::test]
+async fn 推理后安全点_无内容不落空消息() {
+    // break 时无任何内容（空文本 + 空工具调用）→ delta 为空 → 不产生空消息（MUST）
+    let (engine, _cancel) = make_cancellable_engine(
+        Box::new(PartialCancelProvider {
+            partial: String::new(),
+            set_token: true,
+        }),
+        make_registry(),
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "触发停止").await.unwrap();
+
+    // 仍返回 Stopped（停止语义不因无内容而变）
+    assert!(matches!(outcome, LoopOutcome::Stopped { .. }));
+    // 消息表 0 条新增 assistant（无空消息污染）
+    assert!(
+        !session
+            .history
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, MessageRole::Assistant)),
+        "无内容收口不应产生空 assistant 消息"
+    );
+    // 用户消息仍保留
+    assert!(
+        session
+            .history
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, MessageRole::User)),
+        "用户输入消息不能丢"
+    );
+}
+
+#[tokio::test]
+async fn 停止收口_终态事件为run_finished_stopped() {
+    // 用捕获型 sink 收集事件：断言 StreamStart 后出现 StreamEnd { stop_reason: "stopped" }
+    let sink = Arc::new(RecordingSink::new());
+    let (engine, cancel) = make_cancellable_engine(
+        Box::new(MockProvider::new(vec![end_turn("不应到达")])),
+        make_registry(),
+        sink.clone(),
+    );
+    cancel.token().store(true, Ordering::Relaxed);
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "hi").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Stopped { .. }));
+
+    let events = sink.snapshot();
+    // 事件序列：StreamStart（run() 发）→ ... → StreamEnd(stopped)（run_core 终态块补发）
+    assert!(
+        matches!(events.first(), Some(AgentStreamEvent::StreamStart)),
+        "RUN_STARTED 应是流首事件"
+    );
+    let end = events.iter().find_map(|e| match e {
+        AgentStreamEvent::StreamEnd { stop_reason } => Some(stop_reason.as_str()),
+        _ => None,
+    });
+    assert_eq!(end, Some("stopped"), "终态事件 stop_reason 应为 stopped");
+}
+
+#[tokio::test]
+async fn 推理后安全点_优先于空响应防御() {
+    // 推理后令牌置位时：不走空响应 Completed 路径——取消优先于空响应防御
+    // （Provider 返回空响应 + 置位令牌 → 必须 Stopped 而非 Completed）
+    let (engine, _cancel) = make_cancellable_engine(
+        Box::new(PartialCancelProvider {
+            partial: String::new(),
+            set_token: true,
+        }),
+        make_registry(),
+        Arc::new(NoopSink),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "空响应").await.unwrap();
+    assert!(
+        matches!(outcome, LoopOutcome::Stopped { .. }),
+        "取消优先于空响应防御，实际：{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn 未装配cancel_行为与既有一致() {
+    // 纯内存模式（cancel = None）：安全点短路为 false，行为与 ADR-025 前一致
+    let engine = LoopEngine::new(
+        Box::new(MockProvider::new(vec![end_turn("你好")])),
+        make_registry(),
+        HookEngine::new(),
+        None,
+        Arc::new(NoopSink),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "hi").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { ref text } if text == "你好"));
+    assert_eq!(session.history.messages.len(), 3);
 }
