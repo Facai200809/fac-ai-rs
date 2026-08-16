@@ -181,8 +181,8 @@ HTTP Request
 >
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >
-> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）。
-> `stopped` / `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
+> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）/ `stopped`（协作式停止，ADR-025——run 在安全点收口）。
+> `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
 
 ### 租户管理（`/tenant`）
 
@@ -284,6 +284,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 | 方法 | 路径 | 认证 | Content-Type | 响应 |
 |------|------|------|-------------|------|
 | POST | `/chat` | 需要 | application/json | `200 application/json`（ChatAcceptResponse 受理响应） |
+| POST | `/chat/stop` | 需要 | application/json | `200 JSON {status, message}` |
 | GET | `/chat/stream` | 需要 | — | `text/event-stream` (SSE) |
 | GET | `/chat/health` | 需要 | — | `200 {"status":"ok"}` |
 
@@ -310,9 +311,11 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 > 1. Gateway 鉴权后校验 conversation 归属（tenant + user + 软删）与状态：
 >    - `running`：拦截（防并发，422）
 >    - `waiting` + 非 resume 请求：拦截（422，提示"待回答问题需先回答"）；`waiting` + resume 请求放行走恢复流程
-> 2. 任务写入 `agent_run_jobs` PG 队列表（`status = pending`）
-> 3. 返回 JSON 受理响应 `ChatAcceptResponse`（不再返回 SSE 流；事件订阅走 GET /chat/stream）
-> 4. Worker 进程消费 PG 队列执行 LoopEngine 并通过 Redis pub/sub 发布 AG-UI 事件
+>    - **存在未收口 job（pending / claimed，含 run 执行中）**：拦截（422，决策 9——running 拦截之外的双提交闭合，与 `/chat/stop` 写标志共用「存在未收口 job」判定，同一查询点同一语义）
+> 2. **入队清除取消标志**（决策 8）：全部校验通过、写入 job 前执行一次 Redis `DEL agent:cancel:{conversation_id}`（run 与 resume 两类 job 统一处理）——清除失败 → 500 可重试（fail-closed，保决策 5「入口 DEL 只消费本次入队之后写入的合法停止标志」论断）。**POST /chat 因此依赖 Redis 可用性**（Redis 已是事件流核心依赖，失败语义明确：5xx 可重试）
+> 3. 任务写入 `agent_run_jobs` PG 队列表（`status = pending`）
+> 4. 返回 JSON 受理响应 `ChatAcceptResponse`（不再返回 SSE 流；事件订阅走 GET /chat/stream）
+> 5. Worker 进程消费 PG 队列执行 LoopEngine 并通过 Redis pub/sub 发布 AG-UI 事件
 >
 > **字段映射**：
 > - `threadId` = conversation_id 十进制字符串
@@ -352,6 +355,23 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 > - `text`（默认）：`{ type: "string" }`
 >
 > 客户端在新 run 的 `RunAgentInput.resume` 中回复（见 agent-contract.md §6 流式事件映射表）。
+
+### `/chat/stop` 停止语义（ADR-025）
+
+**请求体**：`ChatStopInput { threadId: string }`（threadId = conversation_id 十进制字符串，ADR-015）
+
+**响应**：`ChatStopResponse { status: string, message: string }`——幂等，无论何种分支均 `200`。
+
+| status | 语义 | 副作用 |
+|--------|------|--------|
+| `accepted` | 存在未收口 job（pending / claimed，含 run 执行中）→ 已写入取消标志 `agent:cancel:{conversation_id}`（带 TTL），run 在下一安全点（入口 / 轮头 / LLM chunk）收口 | 写 Redis 标志 |
+| `waiting_hint` | `conversation.status == "waiting"` → 无未收口 run 可停，提示走 resume 决策取消挂起 | **不写标志**（防误停 resume 后 run） |
+| `noop` | 已结束（completed / stopped / failed / budget_exhausted）或无未收口 job → 无 run 可停 | **不写标志**（防残留标志误伤后续 run） |
+
+- **归属校验同 `/chat`**：tenant_id 过滤（404 防跨租户探测）+ user_id 匹配（401）+ deleted_at 过滤。
+- **幂等**：`set_cancel_flag` 为幂等 SET（覆盖同值）；重复 stop、stop 与自然完成竞态均有确定性语义（标志由入口消费 / 收口删除 / TTL 三重处置）。
+- **Redis 故障**：写入失败 → `500`，用户可重试（run 不受影响继续——入口消费失败 fail-open）。
+- **已知限制（waiting 两步语义）**：waiting 会话 stop 仅返回提示，取消挂起须先 `resume` 提交决策，run 运行中再次 stop 才真正停止——响应 `message` 如实描述，不伪装成「已停止」。
 
 ### Worker 消费行为
 
@@ -445,7 +465,7 @@ Gateway 启动后提供交互式 API 文档界面：
 - 每个端点 **SHOULD** 生成 OpenAPI 文档条目（通过 `EndpointDoc` trait）。
 - List 端点 **MUST** 为白名单字段生成查询参数描述。
 - 所有 Schema **MUST** 实现 `ToSchema`（utoipa）。
-- `/chat`、`/chat/stream`、`/chat/health` 绕过 Namespace 框架（JSON 受理响应 / SSE 流式响应），其 OpenAPI 条目 **MUST** 在 `build_openapi()` 中通过独立的 `#[derive(OpenApi)]` 存根（`ChatOpenApi`）手动合并，保证 Swagger UI 与离线 spec 都覆盖这三个端点。
+- `/chat`、`/chat/stop`、`/chat/stream`、`/chat/health` 绕过 Namespace 框架（JSON 受理响应 / SSE 流式响应），其 OpenAPI 条目 **MUST** 在 `build_openapi()` 中通过独立的 `#[derive(OpenApi)]` 存根（`ChatOpenApi`）手动合并，保证 Swagger UI 与离线 spec 都覆盖这四个端点。
 
 ### 离线生成（gen-doc CLI）
 
@@ -460,7 +480,7 @@ Gateway 启动后提供交互式 API 文档界面：
 - **MUST** 复用 `gateway::router::namespaces()` 与 `build_openapi()`，保证离线生成的 spec 与运行时 Swagger UI 展示的内容完全一致。
 - **MUST NOT** 在生成过程中启动网络监听或访问数据库——纯静态生成，便于 CI 校验文档漂移。
 - 路由清单（`namespaces()`）是 Namespace 资源的单一事实来源：新增资源只需在此函数追加，在线/离线两路输出同步生效。
-- `/chat` / `/chat/stream` / `/chat/health` 不进 `namespaces()`，其文档存根独立维护在 `router.rs` 内。
+- `/chat` / `/chat/stop` / `/chat/stream` / `/chat/health` 不进 `namespaces()`，其文档存根独立维护在 `router.rs` 内。
 
 ---
 

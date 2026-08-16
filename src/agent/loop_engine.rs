@@ -24,7 +24,7 @@ use crate::agent::session::{RunStatus, Session, SuspendedCall};
 use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
-use crate::shared::schema::chat::{Message, ToolCall, ToolResult};
+use crate::shared::schema::chat::{ContentBlock, Message, MessageRole, ToolCall, ToolResult};
 use crate::shared::schema::stream::{AgentStreamEvent, SuspendedCallData};
 
 // ════════════════════════════════════════════════════════════════
@@ -69,6 +69,14 @@ pub enum LoopOutcome {
         text: String,
         /// 等待决策的挂起调用清单
         suspended_calls: Vec<SuspendedCall>,
+    },
+    /// 协作式停止（ADR-025）——用户经 /chat/stop 请求停止，run 在安全点收口
+    ///
+    /// 收口已含部分内容落盘（persist_step(status="stopped")）；job 由执行器标记 completed
+    /// （停止是正常收口而非失败）。`partial` 为停止前已产出的部分文本（入口即停 / 轮头停为 None）。
+    Stopped {
+        /// 停止前已产出的部分文本（如有）
+        partial: Option<String>,
     },
 }
 
@@ -119,6 +127,10 @@ pub struct LoopEngine {
     mcp_cfg: Option<McpRuntimeConfig>,
     /// 装配幂等标记（同一 engine 实例只装配一次；AtomicBool 无锁检查）
     mcp_assembled: AtomicBool,
+
+    // ── 协作式停止（ADR-025）──
+    /// 协作式停止协调器（持久化模式经 enable_cancel 注入；纯内存模式为 None）
+    cancel: Option<Arc<crate::agent::cancel::RunCancel>>,
 }
 
 impl LoopEngine {
@@ -157,6 +169,7 @@ impl LoopEngine {
             skills: ctx_cfg.skills,
             mcp_cfg: None,
             mcp_assembled: AtomicBool::new(false),
+            cancel: None,
         }
     }
 
@@ -238,6 +251,24 @@ impl LoopEngine {
         });
     }
 
+    /// 注入协作式停止协调器（ADR-025；对齐 enable_mcp 模式，仅持久化模式调用）
+    ///
+    /// 纯内存模式不调用——`cancel` 保持 None，全部安全点检查短路为 false，
+    /// 两模式共用同一套 LoopEngine 代码（agent-contract §2 双模式保证）。
+    pub fn enable_cancel(&mut self, cancel: Arc<crate::agent::cancel::RunCancel>) {
+        self.cancel = Some(cancel);
+    }
+
+    /// 是否已请求停止（令牌检查；None → false）
+    fn cancel_requested(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_requested())
+    }
+
+    /// 取消令牌（供 provider.chat_stream_cancellable 传参；None → None）
+    fn cancel_token(&self) -> Option<Arc<AtomicBool>> {
+        self.cancel.as_ref().map(|c| c.token())
+    }
+
     /// 运行完整循环
     ///
     /// 从用户输入开始，reason → tool → feedback 循环，
@@ -283,6 +314,43 @@ impl LoopEngine {
             session.restore_from_snapshot(restore);
         }
 
+        // ── 入口安全点（ADR-025 决策 5：原子 DEL 判定 + 清除合一，pending/claimed 窗口闭合）──
+        // 位置：checkpoint 恢复之后、StreamStart 之前——persist_step(status="stopped")
+        // 依赖 session.budget（恢复之后执行保证 stopped checkpoint 保留会话既有 batch/turn 坐标）；
+        // 此刻 run 尚未产生任何副作用（无消息落盘 / 无 checkpoint / 无工具执行），收口成本最低。
+        if let Some(ref cancel) = self.cancel {
+            // 消费失败 fail-open（见设计要点 4）：Redis 故障视为未命中，run 不受影响继续
+            let cancelled = match cancel.consume_entry().await {
+                Ok(hit) => hit,
+                Err(e) => {
+                    tracing::warn!(error = %e, "取消标志入口消费失败，按未命中继续（Redis 故障 fail-open）");
+                    false
+                }
+            };
+            if cancelled {
+                // 发 RUN_STARTED + RUN_FINISHED：sink 需要 StreamStart 分配 runId 才能翻译
+                // StreamEnd 为 RUN_FINISHED——发完整生命周期对前端是「run 被接受并被停止」的一致认知
+                self.emit_event(AgentStreamEvent::StreamStart).await;
+                self.emit_event(AgentStreamEvent::StreamEnd {
+                    stop_reason: "stopped".into(),
+                })
+                .await;
+                // 用户输入随 stopped checkpoint 落盘（首轮即停时用户消息不能丢）：
+                // 坐标对齐 run_core 的 seed_messages 约定——start_batch 后取 batch（用户消息 turn = None）；
+                // resume（空输入）不追加用户消息（对齐 run_core 的 has_input 语义）。
+                let mut delta: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
+                if !effective_input.is_empty() {
+                    session.start_batch();
+                    let user_msg = Message::user(effective_input.clone());
+                    session.append(user_msg.clone());
+                    delta.push((user_msg, Some(session.budget.batch as i32), None));
+                }
+                // conversation/snapshot → stopped（唯一写入口 checkpoint）
+                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                return Ok(LoopOutcome::Stopped { partial: None });
+            }
+        }
+
         // ── StreamStart：确保 RUN_STARTED 是 SSE 流的第一个事件 ──
         // AG-UI 协议要求每个 run 以 RUN_STARTED 开头；后续 Suspended 等事件必须在 RUN_STARTED 之后。
         // stream_sink 首次收到 StreamStart 时分配 runId 并发 RUN_STARTED；
@@ -325,6 +393,14 @@ impl LoopEngine {
                 }
             }
         };
+
+        // ── 收口删除（ADR-025 决策 5 卫生性清理）──
+        // 入口即停路径已由 GETDEL 消费删除；其余路径统一 DEL（幂等无害；失败仅 warn，TTL 兜底）
+        if let Some(ref cancel) = self.cancel {
+            if let Err(e) = cancel.cleanup().await {
+                tracing::warn!(error = %e, "取消标志收口删除失败（TTL 兜底）");
+            }
+        }
 
         Ok(outcome)
     }
@@ -416,6 +492,16 @@ impl LoopEngine {
                 .await;
             }
 
+            // 协作式停止（ADR-025）→ RUN_FINISHED { outcome: Success, stopReason: "stopped" }
+            // 收口 checkpoint 已在安全点完成（persist_step(status="stopped")），此处仅补发终态事件；
+            // sink 翻译沿用既有 StreamEnd 路径（stopReason 为 passthrough 扩展字段，AG-UI 合规）。
+            LoopOutcome::Stopped { .. } => {
+                self.emit_event(AgentStreamEvent::StreamEnd {
+                    stop_reason: "stopped".into(),
+                })
+                .await;
+            }
+
             // 正常结束 / 预算耗尽 → 补发 StreamEnd
             _ => {
                 self.emit_event(AgentStreamEvent::StreamEnd {
@@ -426,9 +512,14 @@ impl LoopEngine {
         }
 
         // ── 最终状态落盘（checkpoint 唯一写入口）──
-        // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过
+        // Suspended 的 checkpoint（含挂起 state）已在 run_inner 内完成，此处跳过；
+        // Stopped 的收口 checkpoint（status="stopped"）已在安全点完成（对齐 Suspended 模式），
+        // 此处跳过避免冗余写——「一轮收口一次写」。
         if let Some(ref store) = self.store {
-            if !matches!(outcome, LoopOutcome::Suspended { .. }) {
+            if !matches!(
+                outcome,
+                LoopOutcome::Suspended { .. } | LoopOutcome::Stopped { .. }
+            ) {
                 let (status, batch, turns, total_turns, cost) = match &outcome {
                     LoopOutcome::Completed { .. } => (
                         "completed",
@@ -451,7 +542,9 @@ impl LoopEngine {
                         session.budget.total_turns as i32,
                         *cost_usd,
                     ),
-                    LoopOutcome::Suspended { .. } => unreachable!("已在上方跳过"),
+                    LoopOutcome::Suspended { .. } | LoopOutcome::Stopped { .. } => {
+                        unreachable!("已在上方跳过")
+                    }
                 };
                 store
                     .checkpoint(&CheckpointDelta {
@@ -754,6 +847,16 @@ impl LoopEngine {
             // ── 更新 sink 的推理坐标（批次 + 轮次）──
             self.event_sink.set_coord(batch, turn);
 
+            // ── 轮次级安全点（循环头，REASON 前；ADR-025 决策 2）──
+            // 覆盖「工具执行期 / 轮间间隙」到达的停止；本轮尚未产生内容 → 空消息收口。
+            // 首轮（seed_messages 尚未被取走）即停时，用户输入必须随 stopped checkpoint 落盘
+            // （首轮即停时用户消息不能丢）；次轮起 seed_messages 已空，幂等无害。
+            if self.cancel_requested() {
+                let delta = std::mem::take(&mut seed_messages);
+                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                return Ok(LoopOutcome::Stopped { partial: None });
+            }
+
             // ── REASON ── LLM 推理（流式，含相位注入，演进重构步骤 6）──
             // 构造推理请求的可变视图：BeforeInference hooks 可修改 history / tools；
             // AfterInference hooks 可修改响应（如改为 EndTurn 触发终止）。
@@ -791,7 +894,12 @@ impl LoopEngine {
 
             let mut response = match self
                 .provider
-                .chat_stream(&req.history, &req.tools, self.event_sink.as_ref())
+                .chat_stream_cancellable(
+                    &req.history,
+                    &req.tools,
+                    self.event_sink.as_ref(),
+                    self.cancel_token().as_deref(), // chunk 级安全点（ADR-025 决策 2，Provider 实现）
+                )
                 .await
             {
                 Ok(resp) => resp,
@@ -836,6 +944,51 @@ impl LoopEngine {
                 .run_after_inference(&hook_ctx, &mut response)
                 .await
                 .map_err(anyhow::Error::msg)?;
+
+            // ── 推理后安全点（ADR-025 决策 2：chunk 级 break 的收口点，同轮即停）──
+            // chunk 级检查（Provider 实现）在流式消费循环内 break 后返回部分响应；
+            // 此处判定停止并收口，避免部分响应被当作正常响应进入决策逻辑（否则会误走 Completed 路径）。
+            if self.cancel_requested() {
+                // 本轮已产生的内容照常按消息格式落盘（ADR-025 决策 3）：
+                // - 用户输入（seed_messages）与部分文本/推理落盘
+                // - 不产生空消息：无内容时 delta 为空（MUST，ADR-025 负面后果）
+                // - 部分工具调用已由 provider 丢弃（不落盘，防 tool_use/tool_result 配对断裂）
+                let mut delta = std::mem::take(&mut seed_messages);
+                let has_content = response.text.as_deref().is_some_and(|s| !s.is_empty())
+                    || response.reasoning.as_deref().is_some_and(|s| !s.is_empty())
+                    || !response.tool_calls.is_empty();
+                if has_content {
+                    // 组装消息：**禁止**用 `response.to_message()`——该方法仅在
+                    // `stop_reason == EndTurn` 时携带文本；取消响应（`Other("cancelled")`
+                    // 且 `tool_calls` 已丢弃为空）经 `to_message()` 会产出**空 content**
+                    // 消息，直接违反「不产生空消息、不破坏 content 结构」MUST。
+                    // 改为按部分输出手工组装：`content = [Reasoning?] + [Text?]`，无 ToolUse 块。
+                    let mut content = Vec::new();
+                    if let Some(r) = response.reasoning.as_deref().filter(|s| !s.is_empty()) {
+                        content.push(ContentBlock::Reasoning {
+                            reasoning: r.to_string(),
+                        });
+                    }
+                    if let Some(t) = response.text.as_deref().filter(|s| !s.is_empty()) {
+                        content.push(ContentBlock::Text { text: t.to_string() });
+                    }
+                    let msg = Message {
+                        role: MessageRole::Assistant,
+                        content,
+                        batch: Some(batch as i32),
+                        turn: Some(turn as i32),
+                    };
+                    session.append(msg.clone());
+                    delta.push((msg, Some(batch as i32), Some(turn as i32)));
+                }
+                // turn 计数照常递增（计划 06 设计要点 4：停止收口不依赖成本——
+                // 成本 0 但 turn 计数不跳过，会话级 total_turns 不因停止而漏记）
+                session.consume_turn(0.0);
+                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                return Ok(LoopOutcome::Stopped {
+                    partial: response.text,
+                });
+            }
 
             let assistant_msg = response.to_message().with_coord(batch as i32, turn as i32);
 
