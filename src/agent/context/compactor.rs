@@ -74,6 +74,8 @@ fn estimate_content_block_tokens(block: &ContentBlock) -> usize {
         } => estimate_tokens(tool_use_id) + estimate_tokens(content) + 4,
         // 推理内容也计入 token 估算（压缩决策需要准确计量）
         ContentBlock::Reasoning { reasoning } => estimate_tokens(reasoning),
+        // 产物路径极短，按文本估算即可（ADR-028 决策 6：不进 LLM 上下文，仅 token 预估）
+        ContentBlock::Artifact { path } => estimate_tokens(path),
     }
 }
 
@@ -144,6 +146,8 @@ pub(crate) fn serialize_history_for_summary(history: &ConversationHistory) -> St
                 }
                 // 推理内容跳过——不参与摘要生成
                 ContentBlock::Reasoning { .. } => continue,
+                // 产物路径不进摘要输入（ADR-028 决策 6）
+                ContentBlock::Artifact { .. } => continue,
             };
             // 截断超长单行（避免单条消息过长，按 char 边界安全截断）
             let truncated = truncate_text(&text, 2000, "", "...(已截断)");

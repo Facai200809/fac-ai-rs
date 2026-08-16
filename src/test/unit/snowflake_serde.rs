@@ -64,6 +64,7 @@ fn conversation_雪花id字段序列化为string() {
         max_cost_usd: 5.0,
         total_turns: 3,
         total_cost_usd: 0.1,
+        artifact_paths: vec![],
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_001,
     };
@@ -89,6 +90,7 @@ fn conversation_时间戳与小整数保持数字() {
         max_cost_usd: 5.0,
         total_turns: 3,
         total_cost_usd: 0.1,
+        artifact_paths: vec![],
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_001,
     };

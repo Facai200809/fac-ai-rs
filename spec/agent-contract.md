@@ -367,11 +367,22 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | end | `TextEnd { message_id, whole }` | `ReasonEnd { message_id }` | `ToolEnd { message_id }` |
 
 外加流级别事件（无 message_id）：`StreamStart` / `StreamEnd { stop_reason }` / `StreamError { error }`。
-外加自定义产物事件：`Custom { event_type, payload }`（ArtifactSink 产出，翻译为 AG-UI RAW）。
+外加自定义产物事件：`Custom { source, event_type, payload }`（翻译为 AG-UI RAW）。
 
 - `message_id`：text/reason 用 UUID，tool 用 `tool_call_id`。
 - `meta`：TextStart 的可选信封头，当前始终 `None`，后续扩展占位。
 - `whole`：TextEnd 的完整文本，从聚合结果填充。
+
+#### 产物事件约定（ADR-028）
+
+- **新机制（生效中）**：`write_file` 完整成功后 LoopEngine 发**单发** `Custom` 事件（非三段式）：
+  `source = "artifact"`、`event_type = "artifact-file-written"`、`payload = { path: "<workspace 相对路径>" }`
+  （路径与 artifact 消息 / `conversations.artifact_paths` 同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3）。
+  经 Custom → RAW 通道翻译为 `RAW { event: { type: "artifact-file-written", path }, source: "artifact" }`，
+  与旧 ArtifactSink DSL 三段式事件在 `event_type` 与载荷上天然区分（前端按 `source + event_type` 路由）。
+- **旧机制（已废弃，ADR-028 取代 ADR-013）**：ArtifactSink DSL 三段式产物事件（start/content/end）
+  不再发出——agent 启动不再装配 ArtifactSink 装饰器（直连 RedisStreamSink）；代码与
+  `agent_artifact_rules` 数据保留供回退。
 
 ### Redis pub/sub channel 命名
 
@@ -403,7 +414,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段。取值：`end_turn`（正常完成）/ `max_tokens` 等 / **`"stopped"`（ADR-025 协作式停止——outcome 恒为 success，停止表达走 stopReason）** |
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
-| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（ArtifactSink = `"artifact"`，标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段 |
+| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（产物事件 = `"artifact"`（ADR-028 决策 3），标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段。产物单发事件示例：`RAW { event: { type: "artifact-file-written", path: "data.json" }, source: "artifact" }`（ADR-028 决策 3） |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
 | **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |
@@ -424,7 +435,14 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - **明确不做（12 个事件变体 + protobuf 出口）**：STEP_*、CHUNK 便捷事件（3 种）、REASONING_START/END、REASONING_ENCRYPTED_VALUE、ACTIVITY_*、CUSTOM、META_EVENT、protobuf 出口——不做理由见总纲 §五。
 - `RUN_FINISHED` 当前仅 `outcome: success`；interrupt 变体（P2-01）实现后将扩展为 `outcome: { type: "interrupt", interrupts: [...] }`。
 
-### ArtifactSink 产物流拦截（ADR-013）
+### ArtifactSink 产物流拦截（ADR-013）——**已废弃（ADR-028，2026-08-16）**
+
+> **状态：已废弃**。ADR-028 取代 ADR-013：agent 启动**不再装配** ArtifactSink 装饰器
+> （`build_persistent_engine` / `AgentSession::new_persistent` 直连 RedisStreamSink），旧 DSL
+> 三段式产物事件**不再发出**；代码与 `agent_artifact_rules` 表数据**保留不删**（可回退）。
+> 产物传输改走：media 路由 + 单发 `artifact-file-written` 事件（见「产物事件约定（ADR-028）」）。
+
+原机制行为（历史记录，仅供参考）：
 
 持久化模式下，若 tenant 配置了 `agent_artifact_rules` 规则，RedisStreamSink 会被 ArtifactSink 装饰器包装：
 
@@ -476,9 +494,10 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 ### 写入口
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
-- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total_turns**（会话累计）/ cost_usd / state）。
-- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态；任一失败 **MUST** 整体回滚。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、本轮新增产物路径 `artifact_paths`（ADR-028 决策 5）、run 状态投影（status / **batch** / turn（batch 内相对）/ **total_turns**（会话累计）/ cost_usd / state）。
+- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（若 `artifact_paths` 非空）`chat_conversations.artifact_paths` 追加；任一失败 **MUST** 整体回滚。
 - `chat_conversations.total_turns` **MUST** 始终写会话级累计值（`Budget.total_turns`），语义不随 turn 归零变化。
+- `chat_conversations.artifact_paths` **MUST** 顺序追加不去重（写入事件索引语义，前端按需去重，ADR-028 决策 2/5）；追加实现为事务内 SELECT → 合并 → Set（agent 对同一 conversation 串行运行，无丢失更新）。
 
 ### 持久化时机（持久化模式）
 
@@ -559,7 +578,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 |------|------|:-----------:|:-------------:|----------|
 | `run_script` | script | ✗ | | Deno 沙箱 + 依赖白名单 + 静态校验 |
 | `read_file` | data | ✓ | | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型） |
-| `write_file` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型 |
+| `write_file` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**完整成功后触发产物三动作**（单发 `artifact-file-written` 事件 + assistant artifact 消息 + `conversations.artifact_paths` 追加，ADR-028 决策 5） |
 | `ls_dir` | data | ✓ | | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内 |
 | `http_request` | http | ✗ | | 域名白名单（支持子域名后缀匹配） |
 | `web_structure` | web | ✓ | | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文 |
@@ -582,6 +601,25 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - 空 `summary` **MUST** 跳过物化与事件发布，但 finish 轮消息仍 **MUST** 落库。
 - 检测到挂起信号（`ToolResult.suspended == true` 或 Hook `Suspend` 决策）**MUST** 停止本轮并返回 `LoopOutcome::Suspended`，run 状态置为 `waiting`（见 §1）。
 - 终止 / 挂起检查 **MUST** 在 FEEDBACK（tool_result 注入上下文）之后执行。
+
+### write_file 产物三动作（ADR-028 决策 5）
+
+- `write_file` **完整调用成功**（工具声明 `produces_artifact()` 且 `!is_error` 且 `!suspended`）后 **MUST** 执行三动作：
+  1. **单发事件（即时）**：发一条 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL）。
+  2. **artifact 消息（随 StepEnd 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path}]`，坐标与 write_file 所在轮次 `(batch, turn)` 一致。
+  3. **artifact_paths 追加（随 StepEnd 同事务）**：`conversations.artifact_paths` 追加一条（顺序不去重）。
+- **SSE 事件即时发送，不依赖 DB 事务**；DB 侧消息 + artifact_paths 随 StepEnd checkpoint 原子落库（Q4）。
+- **挂起批次边界（用户决策 Q2）**：write_file 成功 + 同批其他工具挂起时，挂起 return 前对已成功完成的非挂起产物结果**先行补登记三动作**（事件即时发；artifact 消息 / artifact_paths 随 waiting checkpoint 落库）。
+- **replay 路径一致**：挂起恢复 Replay 分支重放 write_file 完整成功时同样执行三动作。
+- 失败 / 被 Hook 拦截 / 挂起的 write_file 结果 **MUST NOT** 触发三动作。
+
+### artifact 消息不进 LLM 上下文（ADR-028 决策 6）
+
+- 构建推理上下文时 **MUST** 过滤 `ContentBlock::Artifact` 块，**MUST NOT** 注入 LLM：
+  - provider 序列化路径（`convert_blocks_to_parts`）块级过滤；
+  - 恢复路径（`load_recent_messages` / `model_to_message`）同步过滤（跨 run 恢复的历史不含 Artifact 块）；
+  - `convert_history_to_genai` 对块级过滤后 parts 为空的非 System 消息**整条跳过**（不产生 `content: []` 的 assistant 请求）。
+- 展示 / 回放路径（REPL history、gateway `MessageRecord`）**保留** Artifact 块（前端展示 + 历史回放用途）。
 
 ### 注册保证
 

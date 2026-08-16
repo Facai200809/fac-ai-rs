@@ -77,6 +77,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         skills_dir: cfg.agent.skills_dir.clone(),
         mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
+        workspace_root: cfg.agent.workspace.clone(),
     }
 }
 

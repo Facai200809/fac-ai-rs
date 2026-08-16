@@ -295,3 +295,67 @@ async fn 工具call返回成功结果() {
     assert!(!result.is_error);
     assert!(result.content.contains("hi"));
 }
+
+// ════════════════════════════════════════════════════════════════
+// ADR-028：Artifact 块序列化 + 推理上下文过滤
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn 产物内容块_序列化tag为artifact() {
+    let block = ContentBlock::Artifact {
+        path: "data.json".into(),
+    };
+    let v: serde_json::Value = serde_json::to_value(&block).unwrap();
+    assert_eq!(v["type"], "artifact");
+    assert_eq!(v["path"], "data.json");
+
+    // round-trip：反序列化回 Artifact
+    let de: ContentBlock = serde_json::from_value(v).unwrap();
+    assert!(matches!(de, ContentBlock::Artifact { path } if path == "data.json"));
+}
+
+#[test]
+fn 助手产物消息构造器_角色与内容正确() {
+    let msg = Message::assistant_artifact("data.json");
+    assert!(matches!(msg.role, MessageRole::Assistant));
+    assert!(matches!(
+        &msg.content[..],
+        [ContentBlock::Artifact { path }] if path == "data.json"
+    ));
+    assert!(msg.batch.is_none() && msg.turn.is_none(), "构造器初始无坐标");
+}
+
+#[test]
+fn 推理上下文_convert_blocks_to_parts跳过Artifact块() {
+    let blocks = vec![
+        ContentBlock::Text { text: "你好".into() },
+        ContentBlock::Artifact { path: "data.json".into() },
+        ContentBlock::ToolUse {
+            id: "call_1".into(),
+            name: "echo".into(),
+            input: json!({}),
+        },
+    ];
+    let parts = crate::agent::provider::core::convert_blocks_to_parts(&blocks);
+    // Artifact 不产生任何 part；Text / ToolUse 保留
+    assert_eq!(parts.len(), 2, "Artifact 块应被过滤");
+    assert!(matches!(parts[0], genai::chat::ContentPart::Text(_)));
+    assert!(matches!(parts[1], genai::chat::ContentPart::ToolCall(_)));
+}
+
+#[test]
+fn 纯artifact消息_convert_history_to_genai整条跳过() {
+    // history = [system, user(text), assistant([Artifact])]
+    let history = ConversationHistory {
+        messages: vec![
+            Message::system("你是助手"),
+            Message::user("请写文件"),
+            Message::assistant_artifact("data.json"),
+        ],
+    };
+    let req = crate::agent::provider::core::convert_history_to_genai(&history, &[]);
+    // 纯 Artifact assistant 消息整条跳过——不产生 content: [] 的 assistant 消息
+    assert_eq!(req.messages.len(), 1, "应只剩 user 消息");
+    let msg = &req.messages[0];
+    assert_eq!(msg.role, genai::chat::ChatRole::User, "剩余消息应为 user");
+}

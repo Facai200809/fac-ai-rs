@@ -28,7 +28,7 @@
 | 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
 | 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
 | 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展 MUST 遵循 AG-UI 标准；Phase 2 总纲为唯一范围索引 |
-| 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Accepted | 2026-08-09 | 装饰器旁路监听 ToolCall，DSL 匹配转译为 RAW 产物事件 |
+| 013 | [ArtifactSink 产物流拦截器](./013-artifact-sink.md) | Deprecated | 2026-08-09 | 旁路监听 ToolCall，DSL 匹配转译 RAW 产物事件（ADR-028 废弃） |
 | 014 | [Gateway Chat 异步调度架构](./014-gateway-chat-async-dispatch.md) | Accepted | 2026-08-09 | PG 队列 + Worker 消费 + Redis SSE 桥接，gateway 与 agent 解耦 |
 | 015 | [Gateway 响应雪花 ID 序列化为 String](./015-snowflake-id-string-serialization.md) | Accepted | 2026-08-09 | 响应 DTO 雪花 ID 统一输出 JSON string，根治前端 i64 精度丢失 |
 | 016 | [Create 端点 user_id 从 AuthUser 取](./016-user-id-from-auth.md) | Accepted | 2026-08-09 | Create 请求 DTO 删 user_id，handler 统一从 auth 取，杜绝越权伪造 |
@@ -43,6 +43,7 @@
 | 025 | [协作式停止 Run](./025-cooperative-run-stop.md) | Accepted | 2026-08-14 | Redis 标志+两级安全点协作式停止，覆盖 pending/claimed，入队清除防残留，未收口 job 拒新入队 |
 | 026 | [Chat 发送与订阅拆分](./026-chat-send-subscribe-split.md) | Accepted | 2026-08-16 | POST /chat 纯触发+GET /chat/stream 订阅，断连可重订，流式定位体验增强 |
 | 027 | [Finish 终止路径落库与最终回复物化](./027-finish-summary-materialization.md) | Accepted | 2026-08-14 | finish 轮补 checkpoint，summary 物化为 assistant text 消息+三段式事件 |
+| 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引（Q1-Q4 定稿） |
 
 ## 历史决策前身（docs/design/，不迁移）
 

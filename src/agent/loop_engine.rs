@@ -346,7 +346,7 @@ impl LoopEngine {
                     delta.push((user_msg, Some(session.budget.batch as i32), None));
                 }
                 // conversation/snapshot → stopped（唯一写入口 checkpoint）
-                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
                 return Ok(LoopOutcome::Stopped { partial: None });
             }
         }
@@ -376,6 +376,7 @@ impl LoopEngine {
                         .checkpoint(&CheckpointDelta {
                             messages: Vec::new(),
                             tool_executions: Vec::new(),
+                            artifact_paths: Vec::new(),
                             status: "failed".into(),
                             batch: session.budget.batch as i32,
                             turn: session.budget.turns as i32,
@@ -550,6 +551,9 @@ impl LoopEngine {
                     .checkpoint(&CheckpointDelta {
                         messages: Vec::new(),
                         tool_executions: Vec::new(),
+                        // 最终状态 checkpoint 只写状态，不重复追加产物路径
+                        // （路径已在各 StepEnd 追加过，ADR-028 决策 5）
+                        artifact_paths: Vec::new(),
                         status,
                         batch,
                         turn: turns,
@@ -649,11 +653,14 @@ impl LoopEngine {
     ///
     /// 纯内存模式（`store = None`）下为空操作。
     /// CheckpointDelta 填 batch / turn / total_turns（与 Budget 同源，ADR-006）。
+    /// `artifact_paths`：本轮新增产物路径（write_file 三动作收集，随 checkpoint 同事务追加，
+    /// ADR-028 决策 5 + Q4）。
     async fn persist_step(
         &self,
         session: &Session,
         messages: Vec<(Message, Option<i32>, Option<i32>)>,
         execs: Vec<ToolExecRecord>,
+        artifact_paths: Vec<String>,
         status: &'static str,
         state: Option<serde_json::Value>,
     ) -> anyhow::Result<()> {
@@ -661,6 +668,7 @@ impl LoopEngine {
             let delta = CheckpointDelta {
                 messages,
                 tool_executions: execs,
+                artifact_paths,
                 status,
                 batch: session.budget.batch as i32,
                 turn: session.budget.turns as i32,
@@ -717,6 +725,83 @@ impl LoopEngine {
         message_id
     }
 
+    /// 解析单个工具结果是否满足「产物完整成功」并推导 workspace 相对路径（ADR-028 决策 5）
+    ///
+    /// 完整成功判定：工具声明 `produces_artifact()` && `!is_error` && `!suspended`
+    /// （挂起 = 写未发生，不得登记）。
+    ///
+    /// 返回 `Some(相对路径)` 时调用方执行三动作；返回 `None` 的情形：
+    /// 非产物工具 / 结果错误 / 结果挂起 / 无 path 参数 / 路径无法归一为 workspace 相对路径
+    /// （越界路径——工具层已拒绝，理论上不会到达，仅 warn 不登记，ADR-028 Q3）。
+    fn artifact_rel_path(
+        &self,
+        tool_calls: &[ToolCall],
+        result: &ToolResult,
+        session: &Session,
+    ) -> Option<String> {
+        // 工具名按 tool_use_id 从本轮调用清单关联（ToolResult 不携带名称）
+        let tool_name = tool_calls
+            .iter()
+            .find(|c| c.id == result.tool_use_id)
+            .map(|c| c.name.as_str())
+            .unwrap_or("tool");
+        // trait 标记判定产物工具身份（loop_engine 不硬编码工具名）
+        let is_artifact_producer = self
+            .registry
+            .get(tool_name)
+            .map(|t| t.produces_artifact())
+            .unwrap_or(false);
+        if !is_artifact_producer || result.is_error || result.suspended {
+            return None;
+        }
+        let path = tool_calls
+            .iter()
+            .find(|c| c.id == result.tool_use_id)
+            .and_then(|c| c.args.get("path"))
+            .and_then(|v| v.as_str())?;
+        // 相对路径推导（shared 路径工具，write_file/read_file/ls_dir 与 media 路由共用一套）
+        let rel = crate::shared::schema::artifact::workspace_relative_path(&session.workspace, path);
+        if rel.is_none() {
+            tracing::warn!(path, "write_file 产物路径无法归一为 workspace 相对路径，跳过产物登记");
+        }
+        rel
+    }
+
+    /// write_file 完整成功后的产物三动作（ADR-028 决策 5）
+    ///
+    /// ① 立即发单发产物事件：Custom { source: "artifact", event_type: "artifact-file-written",
+    ///    payload: { path } }——经既有 Custom→RAW 翻译为
+    ///    RAW { event: { type: "artifact-file-written", path }, source: "artifact" }
+    ///    （事件即时发送，不依赖 DB 事务，Q4）
+    /// ② delta_messages 追加 assistant artifact 消息（与轮次同坐标 batch/turn，
+    ///    按 push 顺序排列：tool_result → artifact）
+    /// ③ delta_artifacts 收集路径（随本步 StepEnd checkpoint 追加 conversations.artifact_paths）
+    async fn register_written_artifact(
+        &self,
+        session: &mut Session,
+        rel_path: &str,
+        batch: usize,
+        turn: usize,
+        delta_messages: &mut Vec<(Message, Option<i32>, Option<i32>)>,
+        delta_artifacts: &mut Vec<String>,
+    ) {
+        // ① 事件（即时）：复用既有 Custom→RAW 通道，零新 wire 类型（coding-rule.md §13）
+        self.emit_event(AgentStreamEvent::Custom {
+            source: crate::shared::schema::artifact::ARTIFACT_EVENT_SOURCE.into(),
+            event_type: crate::shared::schema::artifact::ARTIFACT_EVENT_TYPE.into(),
+            payload: serde_json::json!({ "path": rel_path }),
+        })
+        .await;
+
+        // ② 消息：assistant artifact 消息（与轮次同坐标，与 tool_result 同批落库）
+        let msg = Message::assistant_artifact(rel_path).with_coord(batch as i32, turn as i32);
+        delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
+        session.append(msg);
+
+        // ③ 收集：随本步 StepEnd checkpoint 追加 conversations.artifact_paths
+        delta_artifacts.push(rel_path.to_string());
+    }
+
     /// 消费恢复决策并重放挂起调用（演进重构步骤 5）
     ///
     /// 在 `run()` 恢复阶段调用：`Waiting` 状态 + 决策表有未消费决策时，
@@ -744,6 +829,8 @@ impl LoopEngine {
 
         let mut messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         let mut execs: Vec<ToolExecRecord> = Vec::new();
+        // 本轮重放产生的产物路径（随 persist_step 同事务追加，ADR-028 决策 5 replay 路径）
+        let mut artifact_paths: Vec<String> = Vec::new();
         let mut remaining: Vec<SuspendedCall> = Vec::new();
 
         // 先克隆挂起清单，避免与 session.append 的可变借用冲突
@@ -764,6 +851,25 @@ impl LoopEngine {
                         messages.push((msg.clone(), Some(batch as i32), Some(turn)));
                         session.append(msg);
                         execs.append(&mut exec_recs);
+
+                        // ADR-028 扩展：replay 重放 write_file 完整成功 → 三动作
+                        // （文件确实被重新完整写入，产物登记语义一致，复用 register_written_artifact）
+                        let call_ref = [ToolCall {
+                            id: call.tool_use_id.clone(),
+                            name: call.tool_name.clone(),
+                            args: call.args.clone(),
+                        }];
+                        if let Some(rel) = self.artifact_rel_path(&call_ref, &result, session) {
+                            self.register_written_artifact(
+                                session,
+                                &rel,
+                                batch,
+                                turn as usize,
+                                &mut messages,
+                                &mut artifact_paths,
+                            )
+                            .await;
+                        }
                     }
                 }
                 Some(ResumePlan::UseResult(value)) => {
@@ -823,7 +929,7 @@ impl LoopEngine {
             None
         };
         let status = if still_suspended { "waiting" } else { "running" };
-        self.persist_step(session, messages, execs, status, state)
+        self.persist_step(session, messages, execs, artifact_paths, status, state)
             .await?;
 
         // 消费决策（软删）
@@ -853,7 +959,7 @@ impl LoopEngine {
             // （首轮即停时用户消息不能丢）；次轮起 seed_messages 已空，幂等无害。
             if self.cancel_requested() {
                 let delta = std::mem::take(&mut seed_messages);
-                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
                 return Ok(LoopOutcome::Stopped { partial: None });
             }
 
@@ -925,6 +1031,7 @@ impl LoopEngine {
                         session,
                         std::mem::take(&mut seed_messages),
                         Vec::new(),
+                        Vec::new(), // 本轮产物路径（LLM 失败兜底：无新产物登记）
                         "failed",
                         None,
                     )
@@ -984,7 +1091,7 @@ impl LoopEngine {
                 // turn 计数照常递增（计划 06 设计要点 4：停止收口不依赖成本——
                 // 成本 0 但 turn 计数不跳过，会话级 total_turns 不因停止而漏记）
                 session.consume_turn(0.0);
-                self.persist_step(session, delta, Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
                 return Ok(LoopOutcome::Stopped {
                     partial: response.text,
                 });
@@ -1012,6 +1119,9 @@ impl LoopEngine {
             let mut delta_messages: Vec<(Message, Option<i32>, Option<i32>)> =
                 std::mem::take(&mut seed_messages);
             let mut delta_execs: Vec<ToolExecRecord> = Vec::new();
+            // 本轮新增产物路径（write_file 三动作收集，随本步 StepEnd checkpoint 追加，
+            // ADR-028 决策 5；与 delta_messages 同生命周期，每轮新建、StepEnd 消费）
+            let mut delta_artifacts: Vec<String> = Vec::new();
             delta_messages.push((assistant_msg.clone(), Some(batch as i32), Some(turn as i32)));
 
             session.append(assistant_msg);
@@ -1021,7 +1131,15 @@ impl LoopEngine {
 
             // EndTurn：正常完成
             if response.stop_reason == StopReason::EndTurn {
-                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
+                self.persist_step(
+                    session,
+                    delta_messages,
+                    delta_execs,
+                    std::mem::take(&mut delta_artifacts),
+                    "running",
+                    None,
+                )
+                .await?;
                 return Ok(LoopOutcome::Completed {
                     text: response.text.unwrap_or_default(),
                 });
@@ -1029,7 +1147,15 @@ impl LoopEngine {
 
             // 预算耗尽
             if session.is_budget_exhausted() {
-                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
+                self.persist_step(
+                    session,
+                    delta_messages,
+                    delta_execs,
+                    std::mem::take(&mut delta_artifacts),
+                    "running",
+                    None,
+                )
+                .await?;
                 return Ok(LoopOutcome::BudgetExhausted {
                     turns: session.budget.turns,
                     cost_usd: session.budget.cost_usd,
@@ -1039,7 +1165,15 @@ impl LoopEngine {
 
             // 非 ToolUse 非 EndTurn（如 MaxTokens）→ 视为完成
             if response.stop_reason != StopReason::ToolUse {
-                self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
+                self.persist_step(
+                    session,
+                    delta_messages,
+                    delta_execs,
+                    std::mem::take(&mut delta_artifacts),
+                    "running",
+                    None,
+                )
+                .await?;
                 return Ok(LoopOutcome::Completed {
                     text: response.text.unwrap_or_default(),
                 });
@@ -1080,10 +1214,29 @@ impl LoopEngine {
                     .unwrap_or_default();
                 tracing::info!(n = suspended_calls.len(), "工具挂起，run 进入 Waiting");
 
+                // ⚠️ 挂起批次边界（用户决策 Q2 答复，2026-08-16）：return 前先行补登记——
+                // 对已成功完成的非挂起产物结果（write_file 成功 + 同批其他工具挂起）执行三动作：
+                // 事件即时发，artifact 消息 / artifact_paths 随 waiting checkpoint 落库；
+                // 该轮 tool_result 消息按既有 HITL 语义不注入（artifact 消息与 tool_result 在历史中不对称）。
+                for result in &tool_results {
+                    if let Some(rel) = self.artifact_rel_path(&response.tool_calls, result, session) {
+                        self.register_written_artifact(
+                            session,
+                            &rel,
+                            batch,
+                            turn,
+                            &mut delta_messages,
+                            &mut delta_artifacts,
+                        )
+                        .await;
+                    }
+                }
+
                 self.persist_step(
                     session,
                     delta_messages,
                     delta_execs,
+                    std::mem::take(&mut delta_artifacts),
                     "waiting",
                     Some(serde_json::json!({ "suspended_calls": suspended_calls })),
                 )
@@ -1123,6 +1276,21 @@ impl LoopEngine {
 
                 delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                 session.append(msg);
+
+                // ── ADR-028：write_file 完整成功 → 产物三动作 ──
+                // 完整成功判定：工具声明 produces_artifact() && !is_error && !suspended
+                // （suspended 结果在挂起检测分支提前 return，此处防御性再查一次）
+                if let Some(rel) = self.artifact_rel_path(&response.tool_calls, result, session) {
+                    self.register_written_artifact(
+                        session,
+                        &rel,
+                        batch,
+                        turn,
+                        &mut delta_messages,
+                        &mut delta_artifacts,
+                    )
+                    .await;
+                }
             }
 
             // ── 终止工具检查（ADR-027：落库 + 物化）──
@@ -1152,8 +1320,15 @@ impl LoopEngine {
 
                         // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 物化消息）全量落库
                         // status = "running"（与 EndTurn 路径一致）；最终 "completed" 由 run_core 末尾 checkpoint 落
-                        self.persist_step(session, delta_messages, delta_execs, "running", None)
-                            .await?;
+                        self.persist_step(
+                            session,
+                            delta_messages,
+                            delta_execs,
+                            std::mem::take(&mut delta_artifacts),
+                            "running",
+                            None,
+                        )
+                        .await?;
 
                         return Ok(LoopOutcome::Completed { text });
                     }
@@ -1165,7 +1340,15 @@ impl LoopEngine {
             self.maybe_compact(session).await?;
 
             // ── StepEnd checkpoint（唯一写入口）──
-            self.persist_step(session, delta_messages, delta_execs, "running", None).await?;
+            self.persist_step(
+                session,
+                delta_messages,
+                delta_execs,
+                std::mem::take(&mut delta_artifacts),
+                "running",
+                None,
+            )
+            .await?;
         }
     }
 
