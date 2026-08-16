@@ -15,7 +15,7 @@
 |------|------|----------|
 | [agent-contract.md](./agent-contract.md) | Agent 运行时 | master loop 循环、Tool 系统、Hook 引擎、Session/预算、Provider 适配、持久化策略、脚本沙箱 |
 | [database-contract.md](./database-contract.md) | 数据库 | 表结构、ID/时间戳约定、软删行为、多租户隔离 |
-| [api-contract.md](./api-contract.md) | HTTP API | 端点定义、请求/响应格式、错误码、分页/过滤 |
+| [api-contract.md](./api-contract.md) | HTTP API | 端点定义、请求/响应格式、错误码、分页/过滤、Doc MCP 文档服务（ADR-029） |
 | [auth-contract.md](./auth-contract.md) | 认证与安全 | JWT 生命周期、白名单放行、多租户强制隔离 |
 | [migration-contract.md](./migration-contract.md) | 数据迁移 | 版本化迁移、幂等保证、新增迁移流程 |
 
