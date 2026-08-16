@@ -403,17 +403,17 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段。取值：`end_turn`（正常完成）/ `max_tokens` 等 / **`"stopped"`（ADR-025 协作式停止——outcome 恒为 success，停止表达走 stopReason）** |
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
-| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（ArtifactSink = `"artifact"`，标题更新 = `"title"`）；event 合并 type + payload 字段 |
+| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（ArtifactSink = `"artifact"`，标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段 |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
 | **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |
 
 契约规则：
 
-- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 SSE 流首事件（Suspended 等后续事件均在其后）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
+- `RUN_STARTED` 与 `RUN_FINISHED` / `RUN_ERROR` 是每个 loop 的必发边界；`RUN_ERROR` 后不再有更多事件。`run()` 在 `run_core` 之前显式 `emit(StreamStart)` 确保 `RUN_STARTED` 是 agent 发布到 redis 通道的首事件（Suspended 等后续事件均在其后）；客户端 SSE 流首条 data 可能为 gateway 注入的订阅就绪 RAW 事件（ADR-026，先于任何 run 事件到达且不携带扩展字段，见 api-contract.md §5）；`run_core` 返回 `Err` 时 `run()` 统一 catch → 补发 `StreamError` + 持久化 `failed`，确保流闭环。
 - tool_use 轮次的 `StreamEnd` 被抑制（不发 `RUN_FINISHED`），loop 继续下一轮推理。Loop 引擎在 `run()` 返回后补发一次 `StreamEnd`（sink 内置去重：run_id 已空时抑制），确保所有结束路径都产出终态事件。
 - run 状态（`run_id`）仅存在于 sink 内存：首轮 `StreamStart` 分配、`StreamEnd`(非 tool_use) 清空、`StreamError` 后由 sink 清空整个 `RunState`。进程崩溃后下一次 `run()` 自然重建（redis 无状态）。
-- wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。
+- wire 载荷含自定义扩展字段（sequence / sessionId / turn / stopReason），AG-UI `BaseEventSchema` 为 `passthrough`，官方 SDK 宽松兼容。**例外**：gateway 注入的订阅就绪 RAW 事件（ADR-026）不携带扩展字段——它是订阅通道首事件（先于任何 run 事件），消费端按到达顺序处理即可，见 api-contract.md §5。
 - 事件 type 使用非弃用事件（REASONING_* 而非 THINKING_*）。
 
 ### Phase 2 范围与不做声明（ADR-007 修订）

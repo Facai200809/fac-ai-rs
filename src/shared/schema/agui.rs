@@ -11,6 +11,35 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// 订阅就绪确认事件的内层 type（ADR-026）
+///
+/// Gateway GET /chat/stream 建立 Redis 订阅后注入的 RAW 事件内层 type，
+/// 语义为「订阅已就绪，可 POST /chat 发送」——服务「先订阅后发送」时序，
+/// 前端收到此事件后再 POST，确保 run 首事件（RUN_STARTED）不漏收。
+///
+/// 不使用 CUSTOM 事件（ADR-007 Phase 2 明确不做）与自定义响应头
+/// （原生 EventSource 不可读）；RAW 为 AG-UI 标准事件（ADR-013 已有用例）。
+pub const SUBSCRIPTION_READY_EVENT_TYPE: &str = "subscription-ready";
+
+/// 构造订阅就绪确认的 RAW 事件（ADR-026）
+///
+/// wire 形态与 ArtifactSink 产物 RAW 事件一致（`type` 在顶层）：
+/// `{ "type": "RAW", "event": { "type": "subscription-ready", "conversationId": "42" }, "source": "gateway" }`
+/// `source` 固定 `"gateway"` 标识注入方（区别于 agent 侧 artifact / title 等 source）。
+///
+/// 就绪事件不携带 `sequence` / `sessionId` / `turn` 扩展字段——它是订阅通道的
+/// 首事件（先于任何 run 事件），前端按到达顺序消费即可；若强行编 sequence 会与
+/// sink 侧 `AtomicU64::new(0)` 起始序号（RUN_STARTED 为 0）冲突，破坏严格排序器。
+pub fn subscription_ready_raw(conversation_id: i64) -> AguiEvent {
+    AguiEvent::Raw {
+        event: serde_json::json!({
+            "type": SUBSCRIPTION_READY_EVENT_TYPE,
+            "conversationId": conversation_id.to_string(),
+        }),
+        source: Some("gateway".into()),
+    }
+}
+
 /// AG-UI 事件类型——redis 通道载荷（一条 PUBLISH = 一个事件 JSON）
 ///
 /// 字段命名遵循官方 schema（camelCase），Rust 侧 snake_case 经 serde 映射。

@@ -21,7 +21,9 @@ use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
 use crate::shared::schema::agui::RunAgentInput;
-use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
+use crate::shared::schema::chat::{
+    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
+};
 
 /// 构建 gateway 主 Router。
 ///
@@ -39,13 +41,15 @@ pub fn build_router(state: AppState) -> Router {
         router = ns.initialize(router);
     }
 
-    // chat 端点（SSE 流式响应，不经过 Namespace/Endpoint 框架）
-    // POST /chat：AG-UI 协议入口——写 PG 队列 + 返回 SSE 流
+    // chat 端点（JSON 受理响应 / SSE 流式响应，不经过 Namespace/Endpoint 框架）
+    // POST /chat：AG-UI 协议入口——写 PG 队列 + 返回 JSON 受理响应（纯触发，ADR-026）
     // POST /chat/stop：协作式停止 run（ADR-025）——幂等 JSON 受理响应
+    // GET /chat/stream：会话事件流订阅（SSE，conversation_id 必填，ADR-026）
     // GET /chat/health：chat 端点可用性探测
     router = router
         .route("/chat", axum::routing::post(chat::chat_run))
         .route("/chat/stop", axum::routing::post(chat::chat_stop))
+        .route("/chat/stream", axum::routing::get(chat::chat_stream))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
     // skill 独立路由（multipart / PUT 无请求体，不经过 Endpoint 框架）
@@ -109,18 +113,19 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
         openapi.merge(ns.to_openapi());
     }
 
-    // /chat 与 /chat/health 绕过 Namespace 框架（SSE 流式响应），
+    // /chat、/chat/stream、/chat/health 绕过 Namespace 框架（JSON 受理响应 / SSE 流式响应），
     // 手动合并其 OpenAPI 条目，保证在线 Swagger UI 与离线 gen-doc 输出一致。
     openapi.merge(chat_openapi());
 
     openapi
 }
 
-// ── /chat 端点的 OpenAPI 文档（SSE 流式响应，不接入 Namespace 框架）──
+// ── /chat 端点的 OpenAPI 文档（JSON 受理响应 / SSE 流式响应，不接入 Namespace 框架）──
 //
-// /chat 返回 text/event-stream，无法用标准 JSON schema 描述响应体，
-// 故这里用 #[utoipa::path] 存根函数仅声明请求体与 HTTP 语义，
-// 响应统一标注为 200 text/event-stream，详细事件类型见 agent-contract.md。
+// /chat 返回 JSON 受理响应（ChatAcceptResponse）、/chat/stream 返回 text/event-stream，
+// 后者无法用标准 JSON schema 描述响应体，故这里用 #[utoipa::path] 存根函数仅声明
+// 请求体 / 查询参数与 HTTP 语义，响应统一标注为 200 text/event-stream，
+// 详细事件类型见 agent-contract.md。
 
 // chat::chat_run 的 OpenAPI 文档存根（不参与实际路由，仅用于 spec 生成）
 #[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
@@ -129,18 +134,39 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     path = "/chat",
     tag = "chat",
     operation_id = "chat_run",
-    description = "启动 agent run（AG-UI 协议入口）。将任务写入 PG 队列，返回 SSE 流桥接 Redis 事件。响应体为 text/event-stream，事件类型定义见 agent-contract.md。",
+    description = "启动 agent run（AG-UI 协议入口，纯触发，ADR-026）。将任务写入 PG 队列，返回 JSON 受理响应（含 conversation_id / job_id）。事件订阅走 GET /chat/stream。",
     request_body = RunAgentInput,
     responses(
-        (status = 200, description = "SSE 流（AG-UI 协议事件，content-type: text/event-stream）",
-         content_type = "text/event-stream"),
-        (status = 400, description = "参数错误：threadId 非数字 / conversation 正在运行中"),
+        (status = 200, description = "受理成功（job 入队确认）",
+         body = ChatAcceptResponse, content_type = "application/json"),
+        (status = 422, description = "参数错误：threadId 非数字 / conversation 正在运行中 / 有待回答的问题"),
         (status = 401, description = "未登录或无权操作此 conversation"),
         (status = 404, description = "conversation 不存在"),
     ),
     security(("bearer_jwt" = []))
 )]
 fn chat_run_doc() {}
+
+// chat::chat_stream 的 OpenAPI 文档存根（不参与实际路由，仅用于 spec 生成）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    get,
+    path = "/chat/stream",
+    tag = "chat",
+    operation_id = "chat_stream",
+    description = "订阅会话事件流（SSE，ADR-026）。conversation_id 必填；建立订阅后先推送订阅就绪 RAW 事件，随后原样透传 AG-UI 事件；收到 RUN_FINISHED / RUN_ERROR 后关闭。断线后可任意重订阅（窗口内事件不补发）。",
+    params(ChatStreamQuery),
+    responses(
+        (status = 200, description = "SSE 流（首条为订阅就绪 RAW 事件，随后为 AG-UI 协议事件，content-type: text/event-stream）",
+         content_type = "text/event-stream"),
+        (status = 400, description = "conversation_id 缺失（axum Query 提取器拒绝，handler 未执行）"),
+        (status = 422, description = "conversation_id 非数字"),
+        (status = 401, description = "未登录或无权操作此 conversation"),
+        (status = 404, description = "conversation 不存在"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn chat_stream_doc() {}
 
 // chat::chat_health 的 OpenAPI 文档存根（不参与实际路由，仅用于 spec 生成）
 #[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
@@ -178,9 +204,15 @@ fn chat_stop_doc() {}
 /// /chat 端点独立 OpenAPI spec——聚合上述文档存根。
 #[derive(OpenApiDerive)]
 #[openapi(
-    paths(chat_run_doc, chat_health_doc, chat_stop_doc),
-    components(schemas(RunAgentInput, ChatStopInput, ChatStopResponse)),
-    tags((name = "chat", description = "AG-UI 协议入口（SSE 流式响应）+ 协作式停止"))
+    paths(chat_run_doc, chat_stream_doc, chat_health_doc, chat_stop_doc),
+    components(schemas(
+        RunAgentInput,
+        ChatAcceptResponse,
+        ChatStreamQuery,
+        ChatStopInput,
+        ChatStopResponse
+    )),
+    tags((name = "chat", description = "AG-UI 协议入口（发送触发 + 事件订阅）+ 协作式停止"))
 )]
 struct ChatOpenApi;
 

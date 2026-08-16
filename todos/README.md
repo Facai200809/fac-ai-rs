@@ -20,12 +20,12 @@
 
 ### 2. [ADR-026：Chat 发送与订阅拆分](../decisions/026-chat-send-subscribe-split.md)（破坏性接口变更，需前后端协同）
 
-- [ ] POST /chat 改纯触发：返回 JSON 受理响应（不再升级 SSE），状态校验语义不变
-- [ ] 新增 GET /chat/stream?conversation_id=xxx 订阅端点（conversation_id 必填，归属校验同 POST）
-- [ ] 订阅建立即推 RAW 就绪确认事件；run 终态事件（RUN_FINISHED / RUN_ERROR）后关流
-- [ ] 移除 SSE idle 超时假 RUN_ERROR 兜底（保留 keep-alive）
-- [ ] OpenAPI 存根（ChatOpenApi）同步更新 /chat 响应形态 + 新增 /chat/stream 条目
-- [ ] `docs/external/frontend-integration-guide.md` 重写（create → 订阅 → 发送时序、断连重订阅、@ag-ui/client 适配结论）
+- [x] POST /chat 改纯触发：返回 JSON 受理响应（不再升级 SSE），状态校验语义不变
+- [x] 新增 GET /chat/stream?conversation_id=xxx 订阅端点（conversation_id 必填，归属校验同 POST）
+- [x] 订阅建立即推 RAW 就绪确认事件；run 终态事件（RUN_FINISHED / RUN_ERROR）后关流
+- [x] 移除 SSE idle 超时假 RUN_ERROR 兜底（保留 keep-alive）
+- [x] OpenAPI 存根（ChatOpenApi）同步更新 /chat 响应形态 + 新增 /chat/stream 条目
+- [x] `docs/external/frontend-integration-guide.md` 重写（create → 订阅 → 发送时序、断连重订阅、@ag-ui/client 适配结论）
 
 ### 3. [ADR-025：协作式停止 Run](../decisions/025-cooperative-run-stop.md)（新增能力）
 

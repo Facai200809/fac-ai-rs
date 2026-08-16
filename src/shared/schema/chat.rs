@@ -12,7 +12,7 @@
 // （消息 wire 格式为 ContentBlock::ToolResult，不含该字段），api-contract 无需同步。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 use crate::shared::schema::model_dto;
 
@@ -404,4 +404,44 @@ pub struct ChatStopResponse {
     pub status: String,
     /// 明确提示文案（前端可直接展示）
     pub message: String,
+}
+
+/// POST /chat 受理响应——job 入队确认（ADR-026 纯触发语义）
+///
+/// POST /chat 不再升级为 SSE 流，改为返回本结构：前端据此感知「发送已受理，
+/// job 已入队」，可据此做发送侧超时 / 重试；事件订阅走 GET /chat/stream。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAcceptResponse {
+    /// 会话 ID（雪花 ID，序列化为 string，ADR-015）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
+    pub conversation_id: i64,
+    /// 入队 job ID（雪花 ID，序列化为 string，ADR-015）——前端排障 / 追踪句柄
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
+    pub job_id: i64,
+    /// 受理状态（恒 "accepted"，表示 job 已入队）
+    pub status: String,
+    /// 入队任务类型（"run" / "resume"）——前端可据此渲染发送侧反馈
+    pub job_type: String,
+}
+
+/// GET /chat/stream 查询参数（ADR-026）
+///
+/// conversation_id 必填，不支持下空参隐式建会话——新会话由前端显式调用
+/// 既有 POST /conversation/create 创建后，凭返回的 conversation_id 建立订阅。
+/// 查询参数沿用项目 snake_case 风格（对齐 /message/list 的 conversation_id 过滤）。
+///
+/// 必须 derive `IntoParams`（而非仅 `ToSchema`）：`#[utoipa::path(params(ChatStreamQuery))]`
+/// 在编译期展开为 `<ChatStreamQuery as utoipa::IntoParams>::into_params(...)`，
+/// utoipa 5.5.0 不存在 `ToSchema → IntoParams` 的自动实现，缺 derive 会编译失败。
+/// 同时必须显式声明 `parameter_in = Query`：`params(...)` 走纯宏路径时
+/// `parameter_in` 提供者恒为 `None`（仅 utoipa-axum 提取器路径才会自动推断），
+/// 缺省 `IntoParams` 默认 `ParameterIn::Path`，会导致 query 参数错误渲染为 path 参数。
+#[derive(Debug, Clone, Deserialize, IntoParams, ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct ChatStreamQuery {
+    /// 会话 ID（十进制字符串，与 ADR-015 string 序列化一致；handler 内 parse 为 i64）
+    pub conversation_id: String,
 }
