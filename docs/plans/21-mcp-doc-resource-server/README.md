@@ -46,9 +46,13 @@ src/
 ├── shared/config/
 │   ├── loader.rs                   ← +doc_mcp: Option<DocMcpConfig>（可选段，缺省用默认值）
 │   └── config.example.toml         ← +[doc-mcp] 段示例
-├── gateway/
-│   └── router.rs                   ← 步骤 7（待用户确认）：build_openapi 后处理附加鉴权元数据
-├── test/unit/mcp_doc/              ← 新增单测：spec_parse / endpoint_query / schema_expand
+├── gateway/                        ← 步骤 7（用户已确认方案 A）：gen-doc 附加鉴权元数据
+│   ├── spec_auth.rs                ← 新增：annotate_auth（按中间件白名单常量打 x-auth / security）
+│   ├── router.rs                   ← build_openapi 末尾调用 spec_auth::annotate_auth（纯追加）
+│   └── middleware/jwt.rs、auth.rs  ← 白名单常量 PUBLIC_PATHS / SUPER_ADMIN_PATHS / ADMIN_PATHS 改 pub(crate)
+├── test/unit/
+│   ├── mcp_doc/                    ← 新增单测：spec_parse / endpoint_query / schema_expand
+│   └── spec_auth.rs                ← 新增单测：annotate_auth / classify_path（步骤 7）
 └── lib.rs                          ← +pub mod mcp_server;
 Cargo.toml                          ← rmcp 增加 transport-streamable-http-server feature
 ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5 变更登记新模块
@@ -68,7 +72,7 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
 | 4 | [04-schema-expand.md](./04-schema-expand.md) | component schema 按名解析 + $ref 递归展开（循环 / 深度保护） | 2 |
 | 5 | [05-mcp-handler-tools.md](./05-mcp-handler-tools.md) | 4 个 MCP 工具 handler + DTO（rmcp `#[tool_router]`） | 3, 4 |
 | 6 | [06-http-server-assembly.md](./06-http-server-assembly.md) | axum + `nest_service("/mcp")` + StreamableHttpService 装配与启动 | 5 |
-| 7 | [07-auth-metadata.md](./07-auth-metadata.md) | get_endpoint 鉴权要求：gateway spec 附加鉴权元数据（**待用户决策**，备选：MCP 内置静态表） | 2 |
+| 7 | [07-auth-metadata.md](./07-auth-metadata.md) | gateway `build_openapi` 附加鉴权元数据（`x-auth: public/jwt/admin/super_admin` + `security`/`securitySchemes`，按中间件白名单常量）；MCP 纯读 spec——**用户已确认方案 A** | 2（模型字段，仅验证用）；与 3~6 并行 |
 | 8 | [08-contract-sync-acceptance.md](./08-contract-sync-acceptance.md) | 契约同步（spec/api-contract.md）+ 全量测试 + 手工验收闭环 | 6, 7 |
 
 ---
@@ -80,31 +84,30 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
   └──→ 步骤 2（宽松解析模型）
         ├──→ 步骤 3（端点检索索引） ──┐
         ├──→ 步骤 4（schema 展开） ──┤（3、4 可并行）
-        │                            ↓
-        └──→ 步骤 7（鉴权元数据）──→ 步骤 5（MCP 工具 handler）
-                                         ↓
-                                      步骤 6（HTTP 服务装配）
-                                         ↓
-                                      步骤 8（契约 + 测试 + 验收）
+        │                           ↓
+        └─────────────→ 步骤 5（MCP 工具 handler）→ 步骤 6（HTTP 服务装配）
+步骤 7（gateway 鉴权元数据：annotate_auth + 常量 pub(crate) + 单测）
+  ↑ 与步骤 2~6 完全并行（只读既有中间件常量，不依赖 mcp_server）
+步骤 8（契约 + 测试 + 验收）← 汇聚步骤 6、7 产物
 ```
 
 - 步骤 3 与 4 在步骤 2 之后可并行（互不依赖）。
-- 步骤 7 与 3~6 无强依赖（只依赖步骤 2 的模型字段 + 步骤 5 的 get_endpoint 输出），可并行开发；**但步骤 7 的方案需用户先拍板**（见 README「待用户决策」）。
+- 步骤 7 是 gateway 侧独立改动（`annotate_auth` 纯函数 + 白名单常量可见性），与步骤 2~6 完全并行；MCP 侧读取已由步骤 2/3 预留字段，端到端验证在步骤 8。
 - 步骤 8 是汇聚点，依赖 6、7。
 
 ---
 
-## 待用户决策
+## 已确认决策（用户答复）
 
 **get_endpoint 的「鉴权要求」数据来源**（详见 [07-auth-metadata.md](./07-auth-metadata.md)）：
 
-现状：openapi.yaml 中仅 /chat、/media 存根带 `security` 标注，namespace 框架生成的其余端点**无任何鉴权信息**；JWT 白名单（`PUBLIC_PATHS`）与角色规则（`SUPER_ADMIN_PATHS` / `ADMIN_PATHS`）是 gateway 中间件里的静态常量。要让 MCP 返回准确的鉴权要求，需在以下方案中选一：
+现状：openapi.yaml 中仅 /chat、/media 存根带 `security` 标注，namespace 框架生成的其余端点**无任何鉴权信息**；JWT 白名单（`PUBLIC_PATHS`）与角色规则（`SUPER_ADMIN_PATHS` / `ADMIN_PATHS`）是 gateway 中间件里的静态常量。
 
-- **A（推荐）**：gateway `build_openapi` 按中间件白名单常量给每个 operation 附加鉴权元数据（`x-auth: public|jwt|admin|super_admin` + `security`/`securitySchemes`）；MCP 纯读 spec。鉴权规则变更只需重新 gen-doc + 重启，MCP 零改动（符合「一次编写」）。
-- **B**：MCP 内置静态鉴权映射表（路径前缀 → 鉴权要求），与中间件白名单平行维护；零 gateway 改动，但鉴权规则变更需改 MCP 代码并重新部署（与「一次编写」冲突）。
-- **C**：get_endpoint 不返回鉴权要求；实现最简，但偏离 ADR-029 决策 3 的工具描述。
+- **A（用户已确认，采纳）**：gateway `build_openapi` 按中间件白名单常量给每个 operation 附加鉴权元数据（`x-auth: public|jwt|admin|super_admin` + `security`/`securitySchemes`）；MCP 纯读 spec。鉴权规则变更只需重新 gen-doc + 重启，MCP 零改动（符合「一次编写」）；代价是需一次性小改 gateway 的 `build_openapi`（纯追加，不影响 Swagger UI 与既有消费者）。
+- **B（放弃）**：MCP 内置静态鉴权映射表（路径前缀 → 鉴权要求），与中间件白名单平行维护；零 gateway 改动，但鉴权规则变更需改 MCP 代码并重新部署（与「一次编写」冲突）。
+- **C（放弃）**：get_endpoint 不返回鉴权要求；实现最简，但偏离 ADR-029 决策 3 的工具描述。
 
-> 计划按选项 A 编写主路径，备选 B 的改动点在 07-auth-metadata.md 中单独标注；用户答复后按需修订该步。
+> 计划已按方案 A 定稿：步骤 7 为 gateway 侧 `annotate_auth`（含单测），MCP 侧读取由步骤 2/3 预留；用户决策已同步 ADR-029 修订记录。
 
 ---
 
@@ -116,5 +119,6 @@ ARCHITECTURE.md                     ← §2 应用层表 / §3.1 白名单 / §5
 - **错误处理**：`anyhow::Result`；openapi.yaml 缺失 / 解析失败 → 报错退出并提示先执行 `fac gen-doc`（ADR-029 负面后果缓解）。
 - **日志**：`tracing`（启动信息、工具调用统计 debug 级）；不打印完整 spec 内容。
 - **注释**：中文；公开函数带 `///` 文档注释。
-- **测试归口**：纯逻辑单测进 `src/test/unit/mcp_doc/`（按功能点拆文件，test-rule §2）；服务冒烟测试放 `src/test/integration/`。
+- **测试归口**：纯逻辑单测进 `src/test/unit/mcp_doc/`（按功能点拆文件，test-rule §2）；gateway 侧 `annotate_auth` 单测进 `src/test/unit/spec_auth.rs`；服务冒烟测试放 `src/test/integration/`。
 - **复用铁律**：能复用绝不造轮子——rmcp（已有依赖，仅加 feature）、serde_yml（已有依赖）、axum/tokio（已有）全部复用；`utoipa::openapi::OpenApi` 反序列化经验证不可行（见步骤 2 设计要点 1），故自定义宽松解析模型并记录理由。
+- **gateway 侧改动边界（步骤 7，用户已确认方案 A）**：`annotate_auth` 对 spec 只做**追加**（x-auth 扩展 / security / securitySchemes），不改动既有 path / schema / 描述，Swagger UI 与既有消费者零影响；白名单常量仅改可见性（`pub(crate)`），运行时鉴权行为不变。

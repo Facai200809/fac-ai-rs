@@ -88,3 +88,4 @@
 |------|---------|
 | 2026-08-16 | 初次建档：确立 openapi.yaml 驱动的 gateway 接口文档 MCP 服务（数据源 / 传输 / 工具集 / 模块归属 / 安全基线五项决策） |
 | 2026-08-16 | 用户确认两项核心决策：① 数据源=启动读取 openapi.yaml（由 fac gen-doc 生成，接口变动后先 gen-doc 再重启服务，MCP 与 gateway 代码完全解耦）；② 传输=仅 Streamable HTTP（与 ADR-009 一致，长驻服务按 URL 接入任意 MCP 客户端、可多客户端共享）。备选方案定稿为放弃 |
+| 2026-08-16 | 用户确认「get_endpoint 鉴权要求」数据来源（决策 3 细化）：方案 A 采纳——gateway build_openapi 按中间件白名单常量（PUBLIC_PATHS / SUPER_ADMIN_PATHS / ADMIN_PATHS）给每个 operation 附加鉴权元数据（x-auth: public/jwt/admin/super_admin + security/securitySchemes），MCP 纯读 spec；鉴权规则变更 = 重新 gen-doc + 重启，MCP 零改动（符合「一次编写」）。备选方案 B（MCP 内置静态映射表，与中间件平行维护）/ C（不返回鉴权要求）放弃。实现细节归 docs/plans/21-mcp-doc-resource-server/ |

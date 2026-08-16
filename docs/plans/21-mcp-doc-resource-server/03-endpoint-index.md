@@ -58,7 +58,7 @@ pub struct EndpointSummary {
     pub tag: String,
     pub operation_id: Option<String>,
     pub summary: Option<String>,
-    /// 鉴权要求（步骤 7 填充；缺省 None）
+    /// 鉴权要求（来源见步骤 7：spec 的 x-auth 扩展；缺省 None）
     pub auth: Option<String>,
 }
 
@@ -97,7 +97,7 @@ pub struct EndpointDetail {
     pub request_body: Option<serde_json::Value>,
     /// 响应（status → {description, schema}；含 422/500 等框架响应）
     pub responses: Vec<serde_json::Value>,
-    /// 鉴权要求：public / jwt / admin / super_admin（步骤 7 提供来源）
+    /// 鉴权要求：public / jwt / admin / super_admin（来源见步骤 7：spec 的 x-auth 扩展）
     pub auth: Option<String>,
 }
 ```
