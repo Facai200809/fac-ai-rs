@@ -76,9 +76,10 @@ src/test/integration/
 | `mcp_doc/endpoint_query.rs`（步骤 3） | tag/path/method/keyword 过滤（AND）；大小写不敏感；limit 截断 + total；`(method, path)` 定位；无 operationId 端点；auth 推导（x-auth → security 兜底 → None） |
 | `mcp_doc/schema_expand.rs`（步骤 4） | 嵌套 $ref 展开；循环引用标注；深度截断；缺失 ref 标注；Raw 透传 |
 | `mcp_doc/host_policy.rs`（步骤 6） | `is_loopback_host`：`127.0.0.1` / `::1` / `localhost` 回环；`0.0.0.0` / `::` / 具体内网 IP 非回环；空串 / 畸形 host 归非回环（保守） |
+| `mcp_doc/handler_note.rs`（review 补建） | get_endpoint / list_endpoints 对旧 spec（无 x-auth 标注）附 note 提示：端点契约顶层 / 结果顶层（spec/api-contract §10 兜底承诺） |
 | `spec_auth.rs`（步骤 7） | `classify_path` 四分支 + 前缀边界（`/chat/health`→jwt）；`annotate_auth` 全量标注 / securitySchemes 幂等 / 既有内容不被破坏 |
 
-`src/test/unit/mcp_doc/mod.rs` 登记四个子模块（spec_parse / endpoint_query / schema_expand / host_policy），`src/test/unit/mod.rs` 登记 `spec_auth`（test-rule §2）。
+`src/test/unit/mcp_doc/mod.rs` 登记五个子模块（spec_parse / endpoint_query / schema_expand / host_policy / handler_note），`src/test/unit/mod.rs` 登记 `spec_auth`（test-rule §2）。
 
 ### 验收流程（手工）
 

@@ -29,7 +29,9 @@ src/mcp_server/
 > rmcp `#[tool]` 宏要求参数经 `Parameters<T>` 包装且 `T: Deserialize + ToSchema`（rmcp 复用 schemars 生成 input_schema）；输出经 `Json<T>` 包装（JSON 文本内容）。DTO 全部为扁平结构，字段可空。
 
 ```rust
-use rmcp::schemars::JsonSchema;   // rmcp 重导出 schemars（server feature 启用），避免为 DTO 新增直接依赖
+use rmcp::schemars::JsonSchema;   // rmcp 重导出 schemars（server feature 启用）；但 #[derive(JsonSchema)]
+                                   // 宏生成代码以 `::schemars` 引用该 crate，故 Cargo.toml 仍须声明直接依赖
+                                   // （schemars = "1"，版本与 rmcp 3.1.2 锁定的 1.x 对齐，理由见 Cargo.toml 注释）
 use serde::{Deserialize, Serialize};
 
 /// list_endpoints 输入（全可选；空 = 枚举全部）
