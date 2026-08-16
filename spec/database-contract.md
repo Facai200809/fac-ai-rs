@@ -96,7 +96,7 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd` |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 
 #### `chat_conversations.status` 值域
@@ -185,6 +185,8 @@
 > `agent_skills` 另有部分唯一索引 `uk_agent_skills_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 >
 > `agent_mcp_servers` 另有部分唯一索引 `uk_agent_mcp_servers_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+
+> **`chat_conversations.artifact_paths` 无需新增索引**（ADR-028 决策 2）：产物索引仅整列追加读取（随 checkpoint 事务内 SELECT → 合并 → Set），无按路径查询维度。
 
 ---
 
