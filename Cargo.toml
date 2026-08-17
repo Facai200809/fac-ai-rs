@@ -78,4 +78,14 @@ hex = "0.4"
 # ── 交互式 REPL ──
 rustyline = "15"
 serde_yml = "0.0.13"
-rmcp = { version = "3.1.2", features = ["client", "transport-streamable-http-client-reqwest"] }
+# rmcp：client（已有）+ server（default 已含 server，显式声明便于自检）+ streamable http server 传输
+#（ADR-029：doc-mcp-server 仅 Streamable HTTP 传输）
+rmcp = { version = "3.1.2", features = [
+    "client",
+    "transport-streamable-http-client-reqwest",
+    "transport-streamable-http-server",
+] }
+# MCP 工具 DTO 的 input_schema 生成：rmcp 复用 schemars 的 JsonSchema derive，但 derive 宏生成的
+# 代码以 `::schemars` 引用该 crate，必须在 extern prelude 中可直接解析（与 rmcp 自身测试一致），
+# 故将 schemars 声明为直接依赖（版本与 rmcp 3.1.2 锁定的 schemars 1.x 对齐）
+schemars = "1"
