@@ -33,12 +33,14 @@ use crate::gateway::middleware::jwt::AuthUser;
 use crate::shared::schema::system::UserRole;
 
 /// 超级管理员专属路径前缀（仅超级管理员可访问）。
-const SUPER_ADMIN_PATHS: &[&str] = &[
+/// `pub(crate)`：供 `spec_auth::annotate_auth` 读取（仅可见性变更，运行时行为不变）。
+pub(crate) const SUPER_ADMIN_PATHS: &[&str] = &[
     "/tenant", // 租户管理（跨租户平台级操作）
 ];
 
 /// 管理员路径前缀（超级管理员 + 租户管理员可访问）。
-const ADMIN_PATHS: &[&str] = &[
+/// `pub(crate)`：供 `spec_auth::annotate_auth` 读取（仅可见性变更，运行时行为不变）。
+pub(crate) const ADMIN_PATHS: &[&str] = &[
     "/user",       // 用户管理
     "/group",      // 用户组管理
     "/access-log", // 访问日志

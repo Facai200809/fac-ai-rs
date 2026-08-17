@@ -16,3 +16,6 @@ pub mod worker_smoke;
 
 #[cfg(test)]
 pub mod chat_stop_smoke;
+
+#[cfg(test)]
+pub mod mcp_doc_smoke;

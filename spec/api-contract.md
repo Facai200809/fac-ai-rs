@@ -492,6 +492,7 @@ Gateway 启动后提供交互式 API 文档界面：
 | `fac gen-doc -o docs/api.yaml` | 写入指定路径 |
 
 - **MUST** 复用 `gateway::router::namespaces()` 与 `build_openapi()`，保证离线生成的 spec 与运行时 Swagger UI 展示的内容完全一致。
+- `build_openapi()` 会为每个 operation 追加鉴权元数据（`x-auth` 扩展 + 非 public 端点的 `security: [{bearer_jwt: []}]` + `components.securitySchemes.bearer_jwt`，ADR-029 方案 A，纯追加不改既有内容），Swagger UI 与离线 spec 输出一致；该元数据的取值规则与维护流程见 §10「Doc MCP 服务」。
 - **MUST NOT** 在生成过程中启动网络监听或访问数据库——纯静态生成，便于 CI 校验文档漂移。
 - 路由清单（`namespaces()`）是 Namespace 资源的单一事实来源：新增资源只需在此函数追加，在线/离线两路输出同步生效。
 - `/chat` / `/chat/stop` / `/chat/stream` / `/chat/health` 不进 `namespaces()`，其文档存根独立维护在 `router.rs` 内。
@@ -501,3 +502,42 @@ Gateway 启动后提供交互式 API 文档界面：
 ## 9. 内部 Schema 类型（非 HTTP API DTO）
 
 `shared/schema/mcp.rs`（ADR-009）定义 MCP server 元数据类型（`McpAuthType` / `McpServerStatus` / `McpServerMeta`），用于 CLI 管理（`mas mcp`）和 agent 首 turn 装配。这些类型 **不经过** HTTP API 暴露，行为契约见 `agent-contract.md` §9「MCP 扩展」。
+
+---
+
+## 10. Doc MCP 服务（ADR-029）
+
+> 独立应用层服务，`cargo run doc-mcp-server` 启动；以 openapi.yaml 为唯一真相源，
+> 仅 Streamable HTTP 传输（端点 URL = `http://{host}:{port}/mcp`）。
+
+- **数据源**：`[doc-mcp].openapi-path` 指向的 openapi.yaml（由 `fac gen-doc` 生成）。
+  - 启动时加载解析，失败 **MUST** 报错退出并提示先执行 `fac gen-doc`（不静默降级）。
+  - 接口变更流程 = 重新 gen-doc → 重启服务，MCP 代码零改动（不做热更）。
+- **工具契约**：
+  - `list_endpoints`：入参 tag / path / method / keyword / limit（全可选，默认 50 上限 200）；
+    返回 { total, items: [{method, path, tag, operation_id?, summary?, auth?}] }。
+  - `get_endpoint`：入参 method（必填）+ path（必填，`(method, path)` 唯一标识）；
+    返回完整契约：parameters / request_body / responses（schema 已递归展开）+ auth。
+  - `get_schema`：入参 name（必填）+ depth（默认 5 上限 10）；
+    返回自包含 JSON 树（`$ref` 递归展开）；循环引用 / 缺失 ref 处保留 `$ref` 并带
+    note 标注（`circular` / `missing`），达到 depth 上限处仅保留 `$ref`（不带 note，
+    供客户端二次 `get_schema` 继续下钻）。
+  - `get_server_info`：无参；返回 spec 标题 / 版本 / 更新时间 / 端点与 schema 计数 / tag 清单。
+  - 未命中兜底：`get_endpoint`（(method, path) 无匹配）与 `get_schema`（名称无匹配）
+    返回 `{ error, hint, suggestions }` 提示结构（不抛协议级错误），suggestions 为
+    相似路径 / 相似 schema 名称，最多 5 条。
+- **安全基线**：默认监听 `127.0.0.1:8081`（端口避开 gateway 8080）；仅暴露接口契约
+  （不含业务数据与密钥）；服务自身强鉴权为可配置后置项（本阶段不提供）。
+  - 内网接入（用户已确认方案 B）：`[doc-mcp].host` 为回环（`127.0.0.1` / `::1` / `localhost`）
+    时保持 rmcp 默认 Host 校验；非回环（`0.0.0.0` / `::` / 具体内网 IP）时自动
+    `disable_allowed_hosts()` 放开 Host 校验——只改 host 即达内网接入，配置面零新增。
+- **鉴权要求**：`get_endpoint` / `list_endpoints` 的 `auth` 字段来源为 spec 的 `x-auth` 扩展
+  （gateway gen-doc 按中间件白名单常量标注；public / jwt / admin / super_admin，用户已确认方案 A）。
+  - gateway `build_openapi` 对每个 operation 追加 `x-auth`，非 public 端点同步补
+    `security: [{bearer_jwt: []}]`，`components.securitySchemes` 幂等登记 `bearer_jwt`
+    （type: http, scheme: bearer）——openapi.yaml 为自包含鉴权契约，Swagger UI / 既有消费者零影响（纯追加）。
+  - 鉴权规则变更流程 = 修改中间件白名单常量（`jwt.rs::PUBLIC_PATHS` / `auth.rs::SUPER_ADMIN_PATHS` / `ADMIN_PATHS`）
+    → 重新 gen-doc → 重启 doc-mcp-server，MCP 代码零改动。
+  - MCP 侧兜底：`x-auth` 缺失且 `security` 非空 → 推导 `jwt`；完全无标注 → `auth` 为空并附
+    note「spec 未标注鉴权，请确认已重新 gen-doc」（不臆造 public）——`list_endpoints` 在结果
+    顶层附 note（存在无标注端点时），`get_endpoint` 在端点契约顶层附 note。

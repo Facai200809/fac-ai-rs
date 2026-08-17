@@ -28,6 +28,8 @@
 //! - [`skill`]：skill 扩展层（共享类型 / frontmatter 解析 / 目录扫描 / SkillManager / activate_skill）。
 //! - [`mcp`]：MCP 扩展层（schema 序列化 / 类型转换）。
 //! - [`mcp_store`]：MCP store 密钥加解密（AES-256-GCM 往返 / 边界条件）。
+//! - [`mcp_doc`]：Doc MCP 服务纯逻辑（spec 解析 / 端点检索 / schema 展开 / host 策略，计划 21）。
+//! - [`spec_auth`]：gateway gen-doc 鉴权元数据（annotate_auth / classify_path，计划 21 步骤 7）。
 //! - [`snowflake_serde`]：雪花 ID 序列化为 string（ADR-015，响应 DTO ID 字段类型）。
 //! - [`cancel`]：RunCancel 协作式停止协调器（ADR-025，令牌语义 / watcher 生命周期）。
 
@@ -43,9 +45,11 @@ pub mod config;
 pub mod endpoint;
 pub mod namespace;
 pub mod logger;
+pub mod mcp_doc;
 pub mod migration;
 pub mod pagination;
 pub mod soft_delete;
+pub mod spec_auth;
 pub mod tool_registry;
 pub mod hook_engine;
 pub mod json_extractor;

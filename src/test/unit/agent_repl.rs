@@ -87,6 +87,7 @@ fn test_config() -> AppConfig {
             password: String::new(),
             db: 0,
         },
+        doc_mcp: None,
     }
 }
 

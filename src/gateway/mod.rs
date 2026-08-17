@@ -22,6 +22,7 @@ pub mod handler;
 pub mod middleware;
 pub mod router;
 pub mod service;
+pub mod spec_auth;
 
 /// API 统一错误类型 re-export
 pub use crate::gateway::error::ApiError;
