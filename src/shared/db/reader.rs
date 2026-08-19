@@ -181,7 +181,12 @@ where
 {
     let select: sea_orm::Select<E> = E::find();
     let select = select.apply_filters(&query.filters)?;
-    let select = select.apply_orders(&query.order_by)?;
+    // 全局默认排序：未显式指定任何排序时，按 updated_at 降序（最新更新在前）
+    let select = if query.order_by.is_empty() {
+        select.apply_orders(std::slice::from_ref(&OrderBy::desc("updated_at")))?
+    } else {
+        select.apply_orders(&query.order_by)?
+    };
 
     let total = select.clone().count(db).await?;
     let items = select
