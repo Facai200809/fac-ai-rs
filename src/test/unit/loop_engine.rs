@@ -270,6 +270,21 @@ fn finish_use(summary: &str) -> ProviderResponse {
     }])
 }
 
+/// 构造「正文 + finish 工具调用」同响应（正文+工具同响应场景，如模型边输出答案边调 finish）
+fn finish_use_with_text(body: &str, summary: &str) -> ProviderResponse {
+    ProviderResponse {
+        stop_reason: StopReason::ToolUse,
+        text: Some(body.into()),
+        tool_calls: vec![ToolCall {
+            id: "call_finish".into(),
+            name: "finish".into(),
+            args: json!({ "summary": summary }),
+        }],
+        cost_usd: 0.01,
+        reasoning: None,
+    }
+}
+
 // ════════════════════════════════════════════════════════════════
 // RecordingSink——录制发布的事件序列（纯内存断言用）
 // ════════════════════════════════════════════════════════════════
@@ -742,6 +757,54 @@ async fn 终止工具finish触发循环结束() {
         "物化消息应为 assistant text 块，实际：{:?}",
         last.content
     );
+}
+
+#[tokio::test]
+async fn finish正文与工具同响应_豁免物化不发布summary事件() {
+    // 模型边输出真实正文、边在同一响应调 finish（正文+工具同响应，复原批次 2 吞输出场景）
+    let provider =
+        MockProvider::new(vec![finish_use_with_text("已整理可用工具共 13 个，分类如下...", "已完成整理")]);
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(FinishTool));
+
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+
+    let outcome = engine.run(&mut session, "罗列工具").await.unwrap();
+
+    // 有真实正文 → 最终输出 = 正文，而非 summary 参数
+    assert!(
+        matches!(outcome, LoopOutcome::Completed { ref text } if text == "已整理可用工具共 13 个，分类如下..."),
+        "有正文时不得用 finish summary 冒充正文，实际：{outcome:?}"
+    );
+    // system + user + assistant(正文+tool_use) + tool_result = 4：无第 5 条物化消息
+    assert_eq!(session.history.messages.len(), 4);
+    let assistant = &session.history.messages[2];
+    assert!(matches!(assistant.role, MessageRole::Assistant));
+    assert_eq!(assistant.content.len(), 2);
+    assert!(matches!(
+        &assistant.content[0],
+        ContentBlock::Text { text } if text == "已整理可用工具共 13 个，分类如下..."
+    ));
+    assert!(matches!(
+        &assistant.content[1],
+        ContentBlock::ToolUse { name, .. } if name == "finish"
+    ));
+    // 无正文时才有 finish 物化 TEXT_MESSAGE 事件；本轮不发布
+    let events = sink.snapshot();
+    let text_events: Vec<&AgentStreamEvent> = events
+        .iter()
+        .filter(|e| matches!(e, AgentStreamEvent::TextStart { .. }))
+        .collect();
+    assert!(text_events.is_empty(), "有真实正文时不应物化 summary 事件，{text_events:?}");
 }
 
 #[tokio::test]

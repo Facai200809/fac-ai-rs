@@ -1300,25 +1300,49 @@ impl LoopEngine {
             for call in &response.tool_calls {
                 if let Some(tool) = self.registry.get(&call.name) {
                     if tool.is_terminal() {
-                        let text = tool_results
+                        let summary = tool_results
                             .iter()
                             .find(|r| r.tool_use_id == call.id)
                             .map(|r| r.content.clone())
                             .unwrap_or_default();
                         tracing::info!(tool = %call.name, "终止工具触发，循环结束");
 
-                        // summary 非空 → 物化独立 assistant text 消息（ADR-027 决策 2/4）
-                        if !text.is_empty() {
+                        // 带条件的豁免（仅终止类工具，如 finish）：
+                        // - finish 轮已流式产出真实正文时（正文+工具同响应，to_message 已保留 Text 块）
+                        //   → 正文即最终答，禁止把 summary 参数物化为正文/发 TEXT_MESSAGE；summary 仅存于
+                        //     ToolUse.input 参数，永不冒充正文落库/发送。
+                        // - 仅当本轮无任何真实正文时，才用 summary 兜底填充为正文（ADR-027 原语义）。
+                        let body_text = delta_messages
+                            .iter()
+                            .rev()
+                            .filter(|(m, _, _)| matches!(m.role, MessageRole::Assistant))
+                            .find_map(|(m, _, _)| {
+                                m.content.iter().find_map(|b| match b {
+                                    ContentBlock::Text { text } if !text.is_empty() => {
+                                        Some(text.clone())
+                                    }
+                                    _ => None,
+                                })
+                            });
+                        let has_body = body_text.as_deref().map_or(false, |t| !t.is_empty());
+
+                        let mut final_text = summary.clone();
+                        if has_body {
+                            // 豁免分支：有真实正文 → 不物化 summary、不发 TEXT_MESSAGE
+                            final_text = body_text.unwrap();
+                        } else if !summary.is_empty() {
+                            // 无正文兜底：物化 summary 为独立 assistant text 消息（ADR-027 决策 2/4）
                             let (msg, truncated_text) = self
-                                .materialize_finish_summary(&text, &session.workspace, batch, turn)?;
+                                .materialize_finish_summary(&summary, &session.workspace, batch, turn)?;
                             // ADR-027 决策 3：物化消息走既有 TEXT_MESSAGE 三段式（独立 messageId，零新事件类型）
                             // 事件先发、消息后落（与 EndTurn 路径时序观感一致；persist_step 失败时前端也已见最终文本）
                             self.emit_text_message(&truncated_text).await;
                             delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                             session.append(msg);
+                            final_text = truncated_text;
                         }
 
-                        // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 物化消息）全量落库
+                        // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 兜底物化消息）全量落库
                         // status = "running"（与 EndTurn 路径一致）；最终 "completed" 由 run_core 末尾 checkpoint 落
                         self.persist_step(
                             session,
@@ -1330,7 +1354,7 @@ impl LoopEngine {
                         )
                         .await?;
 
-                        return Ok(LoopOutcome::Completed { text });
+                        return Ok(LoopOutcome::Completed { text: final_text });
                     }
                 }
             }

@@ -90,7 +90,34 @@ fn 响应消息_tooluse生成工具调用消息() {
     };
     let msg = resp.to_message();
     assert!(matches!(msg.role, MessageRole::Assistant));
-    // ToolUse 分支使用 assistant_tool_use，忽略 text，只构造 ToolUse blocks
+    // ToolUse 分支正文与会工具调用并存——先 Text（流式正文）后 ToolUse
+    assert_eq!(msg.content.len(), 2);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Text { text } if text == "正在查询"
+    ));
+    assert!(matches!(
+        &msg.content[1],
+        ContentBlock::ToolUse { id, name, .. }
+            if id == "call_1" && name == "get_weather"
+    ));
+}
+
+#[test]
+fn 响应消息_tooluse无正文时仅生成工具调用消息() {
+    let tool_calls = vec![ToolCall {
+        id: "call_1".into(),
+        name: "get_weather".into(),
+        args: json!({"city": "北京"}),
+    }];
+    let resp = ProviderResponse {
+        stop_reason: StopReason::ToolUse,
+        text: None,
+        tool_calls: tool_calls.clone(),
+        cost_usd: 0.005,
+        reasoning: None,
+    };
+    let msg = resp.to_message();
     assert_eq!(msg.content.len(), 1);
     assert!(matches!(
         &msg.content[0],
@@ -100,8 +127,8 @@ fn 响应消息_tooluse生成工具调用消息() {
 }
 
 #[test]
-fn 响应消息_maxtokens走工具调用分支() {
-    // MaxTokens 不是 EndTurn，走 else 分支
+fn 响应消息_maxtokens保留部分文本() {
+    // MaxTokens 不是 EndTurn，走 else 分支；截断/部分正文同样保留（不吞输出）
     let resp = ProviderResponse {
         stop_reason: StopReason::MaxTokens,
         text: Some("被截断的文本".into()),
@@ -110,8 +137,11 @@ fn 响应消息_maxtokens走工具调用分支() {
         reasoning: None,
     };
     let msg = resp.to_message();
-    // 无 tool_calls 时 content 为空 Vec（LoopEngine 负责处理此边缘情况）
-    assert!(msg.content.is_empty());
+    assert_eq!(msg.content.len(), 1);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Text { text } if text == "被截断的文本"
+    ));
 }
 
 // ── calculate_cost ────────────────────────────────────────
