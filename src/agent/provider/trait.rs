@@ -32,7 +32,10 @@ pub struct ProviderResponse {
     /// 停止原因
     pub stop_reason: StopReason,
 
-    /// 模型输出的文本内容（`EndTurn` 时有值）
+    /// 模型输出的文本内容
+    ///
+    /// `EndTurn` 时必有；`ToolUse` / `MaxTokens` 时若有（正文+工具调用同响应、
+    /// 截断/部分输出）同样保留并随消息落库，不丢弃。
     pub text: Option<String>,
 
     /// 模型请求的工具调用（`ToolUse` 时有值）
@@ -71,6 +74,16 @@ impl ProviderResponse {
                 text: self.text.as_deref().unwrap_or("").to_string(),
             });
         } else {
+            // 正文 + 工具调用可共存（模型同响应的正文流 + ToolUse）：
+            // 流式正文在 ToolUse 轮不得被丢弃，否则前端可见正文、落库后消失
+            // （历史 BUG：DB 只剩 finish 物化摘要，真实正文被吞）。
+            if let Some(text) = &self.text {
+                if !text.is_empty() {
+                    content.push(ContentBlock::Text {
+                        text: text.clone(),
+                    });
+                }
+            }
             for tc in &self.tool_calls {
                 content.push(ContentBlock::ToolUse {
                     id: tc.id.clone(),

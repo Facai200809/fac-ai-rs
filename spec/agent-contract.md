@@ -595,10 +595,14 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - `finish` 的 `is_terminal()` 返回 `true`；`ask_user` 不再是终止工具（`is_terminal() == false`，改为挂起语义）。
 - LoopEngine 在 DISPATCH 后检测到终止工具调用（`finish`）**MUST** 提取结果内容退出循环，返回 `LoopOutcome::Completed`。
 - 终止工具触发后、退出循环前 **MUST** 执行一次 StepEnd checkpoint（唯一写入口不变）：
-  finish 轮 assistant（reasoning + tool_use）与 tool_result 全量落库，**MUST NOT** 丢弃。
-- 非空 `summary` **MUST** 物化为一条独立 assistant text 消息（与 finish 轮同坐标、同事务），
-  并以 `TEXT_MESSAGE_START → CONTENT → END` 三段式事件发布（独立 messageId，零新事件类型）。
-- 空 `summary` **MUST** 跳过物化与事件发布，但 finish 轮消息仍 **MUST** 落库。
+  finish 轮 assistant（reasoning [+ text（若有，正文+工具调用同响应）] + tool_use）与 tool_result 全量落库，**MUST NOT** 丢弃。
+- 默认原则：工具参数（含 `finish.summary`）**MUST NOT** 作为正文落库或发送；正文只来源于模型流式输出的
+  `type=text` 块（SSE 走 `text_*` 事件）。`finish` 带条件的豁免——仅当 finish 轮 assistant **无任何真实正文**时，
+  才允许将非空 `summary` 物化为一条独立 assistant text 消息（与 finish 轮同坐标、同事务），并以
+  `TEXT_MESSAGE_START → CONTENT → END` 三段式事件发布（独立 messageId，零新事件类型）。
+- **豁免的分支**：finish 轮已流式产出真实正文（正文+工具调用同响应）时，正文即最终答；此时 **MUST NOT** 物化
+  `summary`、**MUST NOT** 发布其 TEXT_MESSAGE 事件，`summary` 仅留存于 `ToolUse.input` 参数。
+- 空 `summary`（且无正文）**MUST** 跳过物化与事件发布，但 finish 轮消息仍 **MUST** 落库。
 - 检测到挂起信号（`ToolResult.suspended == true` 或 Hook `Suspend` 决策）**MUST** 停止本轮并返回 `LoopOutcome::Suspended`，run 状态置为 `waiting`（见 §1）。
 - 终止 / 挂起检查 **MUST** 在 FEEDBACK（tool_result 注入上下文）之后执行。
 
