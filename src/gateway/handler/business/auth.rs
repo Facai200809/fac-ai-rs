@@ -8,10 +8,10 @@
 use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-use crate::gateway::error::ApiError;
-use crate::gateway::handler::{Endpoint, Namespace, NoQuery, Req};
-use crate::gateway::middleware::jwt;
 use crate::gateway::AppState;
+use crate::gateway::error::ApiError;
+use crate::gateway::handler::{Endpoint, Namespace, NoBody, NoQuery, Req};
+use crate::gateway::middleware::jwt;
 use crate::shared::auth;
 use crate::shared::db::reader;
 use crate::shared::models::system::user;
@@ -60,11 +60,34 @@ fn login_handler(
     })
 }
 
-/// 认证资源路由组。
+/// 登录用户信息端点 handler。
 ///
-/// 挂载路径前缀 `/auth`，登录端点完整路径为 `/auth/login`。
+/// 从 JWT 中提取用户信息，返回用户详情。
+/// 仅在登录后调用，路径为 `/auth/current`。
+
+fn current_user_handler(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> BoxFuture<'static, Result<User, ApiError>> {
+    Box::pin(async move {
+        let user_auth = req.auth()?;
+        // 根据用户ID查询用户详情
+        let user_model = reader::one(
+            &state.db,
+            user::Entity::find()
+                .filter(user::Column::Id.eq(user_auth.user_id))
+                .filter(user::Column::DeletedAt.is_null()),
+        )
+        .await?
+        .ok_or_else(|| ApiError::Unauthorized("用户不存在".into()))?;
+        Ok(User::from(user_model))
+    })
+}
+
 pub fn group() -> Namespace<AppState> {
-    let login =
-        Endpoint::new("/login", "POST", "登录：校验密码并签发 JWT", login_handler);
-    Namespace::new("auth", "认证接口", "/auth").endpoint(login)
+    let login = Endpoint::new("/login", "POST", "登录：校验密码并签发 JWT", login_handler);
+    let current_user = Endpoint::new("/current", "GET", "查询当前登录信息", current_user_handler);
+    Namespace::new("auth", "认证接口", "/auth")
+        .endpoint(login)
+        .endpoint(current_user)
 }
