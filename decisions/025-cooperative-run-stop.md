@@ -26,7 +26,7 @@
    - **轮次级**：run 入口（原子 DEL 判定即停，见决策 5）+ 每轮循环头（REASON 前）检查标志；
    - **chunk 级**：LLM 流式消费循环内检查，推理途中即可秒级中断（长推理响应性痛点）。注：流式 chunk 消费循环位于 provider 层（`chat_stream` 内部），chunk 级检查需向 provider 注入取消检查点（如进程内取消令牌，由 worker 观察 Redis 标志后置位，置位须覆盖 run 全周期——含入口之后新到达的 stop）——安全点**层级**属本决策，注入机制归实现计划。
 3. **收口语义**（完整复用既有路径，不新增破坏性逻辑）：检测到标志 → 本轮已产生的内容照常按消息格式落盘 → `persist_step(status="stopped")` → 返回 `LoopOutcome::Stopped` → 发布 `RUN_FINISHED { outcome: Success, stopReason: "stopped" }`（AG-UI 官方 outcome 枚举 + 既有 passthrough 扩展字段，对齐 ADR-012）→ job 标记 `completed`（执行器正常收口）→ conversation 状态置 `stopped`（**启用 DB 既有预留值**，不发明新状态）。
-4. **stop 端点语义**：幂等。对**存在未收口 job（pending / claimed，含 run 执行中）的会话**写入取消标志——覆盖「job 已入队、run 尚未开始执行」的窗口（ADR-026 后 POST /chat 为纯触发、受理响应即时返回，前端「发送后立刻点停止」必踩该窗口），run 入口原子 DEL 判定即停（见决策 5）；`waiting` 返回成功并提示走 resume 决策取消挂起——**已知限制（2026-08-16 用户决策，保持现状）**：waiting 时 run 已收口、无未收口 run 可停，取消挂起仅将挂起工具以「已取消」错误收尾，run 随后可能继续（≠停止），真正停止需 resume 后 run 运行中再次 stop（两步语义见负面后果）；已结束（`completed` / `stopped` / `failed` / `budget_exhausted`）返回成功无副作用且**不写标志**（避免残留标志误伤后续 run）。归属校验同 `/chat`。
+4. **stop 端点语义**：幂等。对**存在未收口 job（pending / claimed，含 run 执行中）的会话**写入取消标志——覆盖「job 已入队、run 尚未开始执行」的窗口（ADR-026 后 POST /chat 为纯触发、受理响应即时返回，前端「发送后立刻点停止」必踩该窗口），run 入口原子 DEL 判定即停（见决策 5）；`waiting` 返回成功并提示走 resume 决策取消挂起——**已知限制（2026-08-16 用户决策，保持现状）**：waiting 时 run 已收口、无未收口 run 可停，取消挂起仅将挂起工具以「已取消」错误收尾，run 随后可能继续（≠停止），真正停止需 resume 后 run 运行中再次 stop（两步语义见负面后果）；对**无未收口 job 但 status 卡在 `running` 的会话**（2026-08-20 用户决策）兜底**强置 `stopped`**并返回已受理——worker 崩溃/异常残留导致 run 已不可能再来收口，直接清理 DB 状态解除「永远 running」；已结束/空闲（`completed` / `stopped` / `failed` / `budget_exhausted` / `active`）返回成功无副作用且**不写标志**（避免残留标志误伤后续 run）。归属校验同 `/chat`。
 5. **run 入口原子 DEL（判定 + 清除合一）**：命中取消标志 → 立即经收口路径停止（此刻 run 尚未产生任何副作用，收口成本最低，pending/claimed 窗口由此闭合）；未命中 → 正常执行。**防残留误杀**：新 run 入队即清除（POST /chat 先 DEL，见决策 8）——入口 DEL 只可能消费「本次入队之后写入」的合法停止标志，旧 run 残留标志在 run 启动前已被清除，残留误杀**彻底消除**；run 收口删除（正常路径）与 TTL 兜底（worker 崩溃悬挂）降级为卫生性清理。**准入守卫（决策 9 扩展后）**：会话存在未收口 job（pending / claimed，含 run 执行中）拒绝新 job 入队（422）——与 stop 写标志共用「存在未收口 job」判定，双提交闭合，故入口 DEL 判定的对象必为当前 job 对应的 run，该论断在**全部未收口阶段**成立（conversation.status 仅在 run 启动时才置 `running`，running 拦截覆盖不了 pending/claimed 窗口，须靠决策 9 的未收口 job 拦截显式补位）。
 6. **`stopped` 为终态**：后续 `/chat` 准入恢复（对齐既有状态机校验，无需新增逻辑）。
 7. **SSE 断连不自动触发停止**：SSE 是观察窗口而非生命周期所有者（对齐 ADR-014 解耦设计）。刷新/网络抖动不应误杀任务；前端可在自身断连策略中主动调 `/chat/stop`。断连后事件可见性由 ADR-026 的独立订阅端点（GET /chat/stream）恢复——可随时重新订阅接收**后续**事件，但断连窗口内已发生的事件仍无回放（彻底回放另行决策，ADR-018 预留）。
@@ -60,6 +60,7 @@
 11. **入队清除是残留误杀的最廉价根治**：入口 DEL / 收口删除 / TTL 兜底三件套只能把残留暴露窗口「有界化」而无法消除——worker 崩溃或 stop 与自然完成竞态仍可能留标志；入队清除在信号源头切断「旧标志影响新 run」的唯一通路（run 只由 POST /chat 触发，入队必先于入口 DEL），一次 Redis DEL 换取确定性，零新增依赖。备选「job 作用域标志」需 stop 感知 job id 并引入按 job 的消费分支，复杂度换不来入队清除之外的额外收益，故放弃。
 12. **waiting 保持提示语义而非写标志**：waiting 时 run 已收口（job 终态、会话挂起等待用户决策），无未收口 run 可停——stop 没有可作用的收口对象，提示是唯一确定语义；「waiting 亦写标志」会使标志被 resume 后 run 的入口 DEL 消费而误停 resume 的 run（除非排除 resume 入队清除，复杂度上升），且挂起工具关闭本就须走 resume 决策（checkpoint 唯一写入口），waiting 写标志收益不明。故保持现状并标注为已知限制（两步语义：resume 决策取消挂起 → run 运行中再次 stop）。
 13. **准入扩展是决策 5 论断成立的充要条件**：conversation.status 仅在 run 启动时才置 `running`，running 拦截覆盖不了 pending/claimed 窗口，双提交可放行第二个 job，stop 标志消费对象随之不确定；「存在未收口 job 即拒（422）」与 stop 写标志共用同一判定、零新机制，双提交闭合，决策 5 的确定性论断在全部未收口阶段成立。
+14. **`running` 卡死态必须兜底清理**：正常路径下 `status=running` 必伴随未收口 job，run 收口会将其改写为终态；但 worker 崩溃/异常残留时 job 可能已被 stale 恢复机制置终态而 conversation 仍停在 `running`（既有 stale 恢复只重跑 worker 启动、不保证状态归位），此时 stop 无「未收口 run」可停却存在「永远 running」的死锁——前端无法发送新消息。为此 stop 对「无未收口 job 且 status=running」强置 `stopped`（终态），解除卡死。**仅限 `running` 这一卡死态**：`active` 是正常空闲态、`completed`/`stopped`/`failed`/`budget_exhausted` 已是终态，均不越权改写（避免把「本可继续对话的空闲会话」误置终态，也避免重写已终态记录）。
 
 ## 正面后果
 
@@ -72,6 +73,7 @@
 - 收口路径全复用，新增逻辑集中在安全点检查与收口映射，可测性好（确定性路径）。
 - 同会话并发 run 不可能：pending/claimed 窗口内再次 POST /chat 被 422 拒绝（决策 9），stop 标志的消费对象唯一（决策 5 论断成立），「后 run 吞标志、前 run 照常继续」的异常路径不存在。
 - waiting 停止语义文档化（已知限制）：stop 对 waiting 会话返回成功 + 明确提示，两步语义（resume 决策取消挂起 → run 运行中再次 stop）如实写入负面后果，前端可据此引导用户，无静默行为。
+- **`running` 卡死态可被 stop 解除**：worker 崩溃/异常残留导致的「永远 running」会话（无未收口 job）经 stop 直接强置 `stopped`（终态），前端可据此恢复可交互或引导新建，不再永久锁死。
 
 ## 负面后果与缓解
 
@@ -87,6 +89,8 @@
   - 缓解：受理响应含明确错误语义（422 + 「会话存在未收口 job」原因），前端提示「上一条消息仍在处理」；此为确定性语义，非竞态失败。
 - **`stopping` 过程无独立可见状态**：conversation 在收口前仍显示 `running`，前端无法区分「跑着」与「正在停」。
   - 缓解：stop 响应返回已受理语义，前端可轮询 conversation 状态；引入 `cancelling` 中间状态列为**非目标**（避免信号通道与状态机耦合，正是方案 C 被否的原因）。
+- **卡死态强置 `stopped` 存在误置风险**：若判定时序上「stop 读到无未收口 job + running」的间隙恰好有 worker 正在重启/恢复该 job，强置终态可能打断本应继续的 run。
+  - 缓解：误置窗口极窄；`running` 且无未收口 job 本身已是异常态（正常路径两者互斥），强置是确定性兜底；如确有恢复诉求，用户可基于会话快照重建新会话（ADR-018 预留）。该兜底仅作用于 `running` 这一卡死态，不触碰 `active`/终态等正常状态。
 - **chunk 级中断的部分输出正确性风险**：半途 break 流式消费需保证部分内容按消息格式完整组装。
   - 缓解：契约层面 MUST（部分输出落盘不产生空消息、不破坏 content 结构），实现计划须含专项测试。
 - **断连窗口事件丢失不随本决策解决**：为既有独立缺口。
@@ -107,3 +111,4 @@
 | 2026-08-16 | 修订（残留误杀根治，用户决策）：新增决策 8「入队清除」——POST /chat（run/resume 统一处理）入队先行清除取消标志，残留误杀彻底消除，TTL 兜底降级为卫生性清理；放弃「job 作用域标志」；决策 1/5、理由 11、正面/负面后果同步更新；审查发现两项待决策（waiting 状态 stop 语义、pending/claimed 窗口准入守卫），已标注于决策 4/5 注 |
 | 2026-08-16 | 修订（waiting stop 语义，用户决策）：决策 4 移除待决标注——保持「返回成功 + 提示」语义并标注为已知限制：waiting 无未收口 run 可停、取消挂起仅关闭挂起工具（≠停止）、真正停止需 resume 后 run 运行中再次 stop；两步语义写入负面后果；放弃「waiting 亦写标志」（会被 resume 后 run 入口 DEL 消费而误停、挂起工具关闭须走 resume 决策）；理由 12、备选方案表 F 行同步 |
 | 2026-08-16 | 修订（POST /chat 准入扩展，用户决策）：新增决策 9——会话存在未收口 job（pending/claimed）拒绝新 job 入队（422），与 stop 写标志共用「存在未收口 job」判定，双提交闭合、决策 5「入口 DEL 判定对象必为当前 job 对应 run」在全部未收口阶段成立；决策 5 注更新；联动修订 ADR-026 决策 1（状态校验扩展为 running 拦截 + 未收口 job 拦截）；理由 13、正面/负面后果、备选方案表 E 行同步 |
+| 2026-08-20 | 修订（running 卡死态兜底，用户决策）：决策 4 新增第四分支——对「无未收口 job 且 status=running」的卡死会话强置 `stopped` 返回已受理，解除「永远 running」；仅限 `running` 这一卡死态，`active`/终态仍返回 noop 不写；新增理由 14、正面/负面后果条目；联动更新 spec/database-contract 取值说明与 /chat/stop 端点语义 |
