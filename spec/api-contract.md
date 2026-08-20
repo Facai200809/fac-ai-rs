@@ -182,7 +182,7 @@ HTTP Request
 >
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >
-> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）/ `stopped`（协作式停止，ADR-025——run 在安全点收口）。
+> **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）/ `stopped`（协作式停止，ADR-025——run 在安全点收口）。另外，**无未收口 job 但卡在 `running` 的残留会话**可由 `/chat/stop` 兜底强置 `stopped`（ADR-025 决策 4，worker 崩溃后的「永远 running」解除）。
 > `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
 
 ### 租户管理（`/tenant`）
@@ -379,8 +379,11 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 | status | 语义 | 副作用 |
 |--------|------|--------|
 | `accepted` | 存在未收口 job（pending / claimed，含 run 执行中）→ 已写入取消标志 `agent:cancel:{conversation_id}`（带 TTL），run 在下一安全点（入口 / 轮头 / LLM chunk）收口 | 写 Redis 标志 |
+| `accepted` | `conversation.status == "running"` 且无未收口 job（卡死态，worker 崩溃/异常残留，run 不会再来收口）→ 兜底强置 `stopped` 解除「永远 running」 | 写 DB（`status` → `stopped`） |
 | `waiting_hint` | `conversation.status == "waiting"` → 无未收口 run 可停，提示走 resume 决策取消挂起 | **不写标志**（防误停 resume 后 run） |
-| `noop` | 已结束（completed / stopped / failed / budget_exhausted）或无未收口 job → 无 run 可停 | **不写标志**（防残留标志误伤后续 run） |
+| `noop` | 空闲 / 已结束（active / completed / stopped / failed / budget_exhausted）且无未收口 job → 无 run 可停 | **不写标志**（防残留标志误伤后续 run） |
+
+> `accepted` 覆盖两类已生效的停止场景：写取消标志（有未收口 job）与 DB 强置 `stopped`（`running` 卡死态）。区分信息在 `message` 文案中给出（「已受理停止请求…」/「检测到 run 异常残留，已强制结束会话」）。`running` 为唯一被兜底改写的卡死态，`active`/终态不越权改写。
 
 - **归属校验同 `/chat`**：tenant_id 过滤（404 防跨租户探测）+ user_id 匹配（401）+ deleted_at 过滤。
 - **幂等**：`set_cancel_flag` 为幂等 SET（覆盖同值）；重复 stop、stop 与自然完成竞态均有确定性语义（标志由入口消费 / 收口删除 / TTL 三重处置）。

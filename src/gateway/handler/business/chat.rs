@@ -183,12 +183,15 @@ pub(crate) async fn has_unclosed_job(
 
 /// POST /chat/stop — 协作式停止 run（ADR-025 决策 4）
 ///
-/// 幂等语义三分支：
+/// 幂等语义（四分支）：
 /// - 存在未收口 job（pending / claimed，含 run 执行中）→ 写入取消标志 `agent:cancel:{id}`，
 ///   返回 `accepted`（覆盖「job 已入队、run 尚未开始」窗口，run 入口原子 DEL 判定即停）
 /// - `conversation.status == "waiting"` → 返回 `waiting_hint`，**不写标志**（已知限制：
 ///   waiting 无未收口 run 可停；取消挂起须走 resume 决策，真正停止需 resume 后 run 运行中再次 stop）
-/// - 已结束（completed / stopped / failed / budget_exhausted，且无未收口 job）→ 返回 `noop`，不写标志
+/// - `conversation.status == "running"`（无未收口 job）→ 卡死状态兜底：强置 `stopped` 并返回
+///   `accepted`（worker 崩溃/异常残留导致 status 卡 running，run 已不可能收口，直接清理 DB 状态）
+/// - 其余已结束/空闲（completed / stopped / failed / budget_exhausted / active，且无未收口 job）
+///   → 返回 `noop`，不写标志
 ///
 /// 归属校验同 POST /chat：tenant_id + user_id + deleted_at。
 pub async fn chat_stop(
@@ -223,6 +226,26 @@ pub async fn chat_stop(
         Ok(Json(ChatStopResponse {
             status: "waiting_hint".into(),
             message: "会话挂起中（等待决策）。停止挂起请先 resume 提交决策，run 运行中可再次停止".into(),
+        }))
+    } else if conv.status == "running" {
+        // 卡死状态兜底：无未收口 job 但 status 卡在 running（worker 崩溃/异常残留，
+        // 后续 run 不可能再来收口）→ 强置 stopped，清理 DB 状态，解除「永远 running」。
+        let now = crate::shared::models::base::now_millis();
+        conversation::Entity::update_many()
+            .col_expr(
+                conversation::Column::Status,
+                sea_orm::sea_query::Expr::value("stopped"),
+            )
+            .col_expr(
+                conversation::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now),
+            )
+            .filter(conversation::Column::Id.eq(conversation_id))
+            .exec(&state.db)
+            .await?;
+        Ok(Json(ChatStopResponse {
+            status: "accepted".into(),
+            message: "检测到 run 异常残留，已强制结束会话".into(),
         }))
     } else {
         // completed / stopped / failed / budget_exhausted / active 且无未收口 job —— 无 run 可停
