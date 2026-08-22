@@ -93,6 +93,8 @@ fn mcp_server_meta_默认构造() {
         status: McpServerStatus::Unknown,
         last_error: None,
         last_synced_at: None,
+        owner_user_id: 0,
+        visibility: crate::shared::schema::agent::Visibility::Tenant,
     };
 
     assert_eq!(meta.name, "test-server");

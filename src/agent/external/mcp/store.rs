@@ -28,6 +28,9 @@ fn model_to_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         status: McpServerStatus::from_db_str(&m.status),
         last_error: m.last_error.clone(),
         last_synced_at: m.last_synced_at,
+        owner_user_id: m.owner_user_id,
+        visibility: crate::shared::schema::agent::Visibility::from_db_str(&m.visibility)
+            .unwrap_or_default(),
     }
 }
 

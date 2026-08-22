@@ -127,6 +127,8 @@ pub struct LoopEngine {
     mcp_cfg: Option<McpRuntimeConfig>,
     /// 装配幂等标记（同一 engine 实例只装配一次；AtomicBool 无锁检查）
     mcp_assembled: AtomicBool,
+    /// agent 绑定集（ADR-031）：Some = 仅装配绑定清单；None = 按 tenant 全量（存量会话现状）
+    mcp_bound: Option<Vec<crate::shared::schema::mcp::McpServerMeta>>,
 
     // ── 协作式停止（ADR-025）──
     /// 协作式停止协调器（持久化模式经 enable_cancel 注入；纯内存模式为 None）
@@ -169,6 +171,7 @@ impl LoopEngine {
             skills: ctx_cfg.skills,
             mcp_cfg: None,
             mcp_assembled: AtomicBool::new(false),
+            mcp_bound: None,
             cancel: None,
         }
     }
@@ -243,12 +246,18 @@ impl LoopEngine {
     ///
     /// 只复制标量（max_servers / timeout_secs / secret_key）进 `McpRuntimeConfig`，
     /// 不持有 `&AppConfig` 引用——LoopEngine 生命周期独立于配置对象，避免自引用。
-    pub fn enable_mcp(&mut self, cfg: &crate::shared::config::loader::AppConfig) {
+    /// `bound` 为 agent 绑定集（ADR-031）：`Some` → 仅装配绑定清单；`None` → 按 tenant 全量（存量会话现状）。
+    pub fn enable_mcp(
+        &mut self,
+        cfg: &crate::shared::config::loader::AppConfig,
+        bound: Option<Vec<crate::shared::schema::mcp::McpServerMeta>>,
+    ) {
         self.mcp_cfg = Some(McpRuntimeConfig {
             max_servers: cfg.agent.mcp_max_servers,
             timeout_secs: cfg.agent.tool_timeout_secs,
             secret_key: cfg.agent.mcp_secret_key.clone(),
         });
+        self.mcp_bound = bound;
     }
 
     /// 注入协作式停止协调器（ADR-025；对齐 enable_mcp 模式，仅持久化模式调用）
@@ -460,13 +469,27 @@ impl LoopEngine {
         if let Some(ref store) = self.store {
             if let Some(ref mcp) = self.mcp_cfg {
                 if !self.mcp_assembled.swap(true, Ordering::SeqCst) {
-                    let count = crate::agent::external::mcp::load_and_register(
-                        &self.registry,
-                        store.db(),
-                        session.tenant_id,
-                        mcp,
-                    )
-                    .await?;
+                    let count = match &self.mcp_bound {
+                        // agent 绑定集：仅装配绑定清单（ADR-031 §12.3）
+                        Some(mcps) => {
+                            crate::agent::external::mcp::load_and_register_for_agent(
+                                &self.registry,
+                                store.db(),
+                                mcp,
+                                session.tenant_id,
+                                mcps,
+                            )
+                            .await?
+                        }
+                        // 无 agent 绑定：按 tenant 全量（存量会话现状）
+                        None => crate::agent::external::mcp::load_and_register(
+                            &self.registry,
+                            store.db(),
+                            session.tenant_id,
+                            mcp,
+                        )
+                        .await?,
+                    };
                     tracing::info!(count, "MCP 工具装配完成");
                 }
             }

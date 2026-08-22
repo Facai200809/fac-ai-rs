@@ -44,6 +44,8 @@ fn valid_meta() -> SkillMeta {
         enabled: true,
         version: "1.0.0".into(),
         author: "platform".into(),
+        owner_user_id: 0,
+        visibility: crate::shared::schema::agent::Visibility::Tenant,
     }
 }
 
@@ -98,7 +100,9 @@ fn skill_meta_可解析snake_case来源字段() {
         "trust": "low",
         "enabled": true,
         "version": "0.0.0",
-        "author": "unknown"
+        "author": "unknown",
+        "owner_user_id": 0,
+        "visibility": "tenant"
     }"#;
     let meta: SkillMeta = serde_json::from_str(json).unwrap();
     assert_eq!(meta.source, SkillSource::Remote);

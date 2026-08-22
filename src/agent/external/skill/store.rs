@@ -40,6 +40,9 @@ fn model_to_meta(m: &agent_skill::Model) -> SkillMeta {
         enabled: m.enabled,
         version: m.version.clone(),
         author: m.author.clone(),
+        owner_user_id: m.owner_user_id,
+        visibility: crate::shared::schema::agent::Visibility::from_db_str(&m.visibility)
+            .unwrap_or_default(),
     }
 }
 

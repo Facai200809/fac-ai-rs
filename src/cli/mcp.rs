@@ -143,6 +143,8 @@ async fn run_inner(cfg: &AppConfig, args: McpArgs) -> anyhow::Result<()> {
                 status: McpServerStatus::Unknown,
                 last_error: None,
                 last_synced_at: None,
+                owner_user_id: 0,
+                visibility: crate::shared::schema::agent::Visibility::Tenant,
             };
 
             let db = connect(cfg).await?;
