@@ -77,31 +77,11 @@ pub fn group() -> Namespace<AppState> {
             "删除 agent 定义（软删）",
             |s, r| Box::pin(delete_agent(s, r)),
         ))
-        .endpoint(Endpoint::new(
-            "/{id}/skill/{skill_id}",
-            "PUT",
-            "绑定 skill 到 agent（可见性门槛判定）",
-            |s, r| Box::pin(bind_skill(s, r)),
-        ))
-        .endpoint(Endpoint::new(
-            "/{id}/skill/{skill_id}",
-            "DELETE",
-            "从 agent 解绑 skill",
-            |s, r| Box::pin(unbind_skill(s, r)),
-        ))
-        .endpoint(Endpoint::new(
-            "/{id}/mcp/{server_id}",
-            "PUT",
-            "绑定 mcp server 到 agent（仅本租户，强拒 global）",
-            |s, r| Box::pin(bind_mcp(s, r)),
-        ))
-        .endpoint(Endpoint::new(
-            "/{id}/mcp/{server_id}",
-            "DELETE",
-            "从 agent 解绑 mcp server",
-            |s, r| Box::pin(unbind_mcp(s, r)),
-        ))
 }
+
+// bind / unbind（PUT/DELETE + 无请求体）不再经 Endpoint 框架：
+// `NoBody + NoQuery` 的 register 仅支持 GET/DELETE，PUT 会 panic（endpoint.rs 红线）。
+// 与 mcp enable/disable 先例一致，改为独立 axum handler，在 router.rs 中手动挂载。
 
 // ── 查询 / 路径参数 ──
 
@@ -118,20 +98,6 @@ struct AgentListQuery {
 #[derive(Deserialize)]
 struct IdPath {
     id: i64,
-}
-
-/// 路径参数 {id} + {skill_id}（skill 绑定）
-#[derive(Deserialize)]
-struct SkillIdPath {
-    id: i64,
-    skill_id: i64,
-}
-
-/// 路径参数 {id} + {server_id}（mcp 绑定）
-#[derive(Deserialize)]
-struct McpIdPath {
-    id: i64,
-    server_id: i64,
 }
 
 // ── Endpoint handler：CRUD ──
@@ -293,23 +259,34 @@ async fn delete_agent(state: AppState, req: Req<NoBody, NoQuery>) -> Result<Agen
     Ok(meta)
 }
 
-// ── Endpoint handler：绑定管理 ──
+// ── 独立 axum handler：绑定管理（PUT / DELETE + 无请求体）──
 
 /// 绑定 skill 到 agent（可见性门槛：Private 仅本人/平台可绑；Tenant/Global 可绑）
-async fn bind_skill(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMeta, ApiError> {
-    let auth = req.auth()?;
-    let path: SkillIdPath = req.path()?;
+/// PUT /agent/{id}/skill/{skill_id}
+pub async fn bind_skill(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<AgentMeta>, ApiError> {
+    let skill_id: i64 = params
+        .get("skill_id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 skill_id 参数".into()))?;
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
 
-    ensure_agent_belongs(&state, auth, path.id).await?;
+    ensure_agent_belongs(&state, &auth, id).await?;
 
     // 校验 skill 有"入口"（ADR-031 §12.2）：可见性非 Private，或 Private 但 owner 为本人/平台
     let skill = reader::one(
         &state.db,
-        AgentSkillEntity::find_by_id(path.skill_id)
+        AgentSkillEntity::find_by_id(skill_id)
             .filter(agent_skill::Column::DeletedAt.is_null()),
     )
     .await?
-    .ok_or_else(|| ApiError::NotFound(format!("技能 {} 不存在", path.skill_id)))?;
+    .ok_or_else(|| ApiError::NotFound(format!("技能 {} 不存在", skill_id)))?;
 
     let vis = Visibility::from_db_str(&skill.visibility).unwrap_or_default();
     let is_own = skill.owner_user_id == auth.user_id || skill.owner_user_id == 0;
@@ -320,37 +297,59 @@ async fn bind_skill(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentM
         )));
     }
 
-    insert_skill_binding(&state, auth, path.id, path.skill_id).await?;
-    let model = ensure_agent_belongs(&state, auth, path.id).await?;
-    Ok(model_to_meta(&model))
+    insert_skill_binding(&state, &auth, id, skill_id).await?;
+    let model = ensure_agent_belongs(&state, &auth, id).await?;
+    Ok(Json(model_to_meta(&model)))
 }
 
 /// 从 agent 解绑 skill（软删绑定行）
-async fn unbind_skill(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMeta, ApiError> {
-    let auth = req.auth()?;
-    let path: SkillIdPath = req.path()?;
+/// DELETE /agent/{id}/skill/{skill_id}
+pub async fn unbind_skill(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<AgentMeta>, ApiError> {
+    let skill_id: i64 = params
+        .get("skill_id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 skill_id 参数".into()))?;
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
 
-    ensure_agent_belongs(&state, auth, path.id).await?;
-    soft_delete_skill_binding(&state, path.id, path.skill_id).await?;
+    ensure_agent_belongs(&state, &auth, id).await?;
+    soft_delete_skill_binding(&state, id, skill_id).await?;
 
-    let model = ensure_agent_belongs(&state, auth, path.id).await?;
-    Ok(model_to_meta(&model))
+    let model = ensure_agent_belongs(&state, &auth, id).await?;
+    Ok(Json(model_to_meta(&model)))
 }
 
 /// 绑定 mcp server 到 agent（仅本租户可绑；mcp 强拒 global → 422）
-async fn bind_mcp(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMeta, ApiError> {
-    let auth = req.auth()?;
-    let path: McpIdPath = req.path()?;
+/// PUT /agent/{id}/mcp/{server_id}
+pub async fn bind_mcp(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<AgentMeta>, ApiError> {
+    let server_id: i64 = params
+        .get("server_id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 server_id 参数".into()))?;
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
 
-    ensure_agent_belongs(&state, auth, path.id).await?;
+    ensure_agent_belongs(&state, &auth, id).await?;
 
     let server = reader::one(
         &state.db,
-        AgentMcpServerEntity::find_by_id(path.server_id)
+        AgentMcpServerEntity::find_by_id(server_id)
             .filter(agent_mcp_server::Column::DeletedAt.is_null()),
     )
     .await?
-    .ok_or_else(|| ApiError::NotFound(format!("MCP server {} 不存在", path.server_id)))?;
+    .ok_or_else(|| ApiError::NotFound(format!("MCP server {} 不存在", server_id)))?;
 
     // mcp 不上市场（ADR-031）：强拒 global
     let vis = Visibility::from_db_str(&server.visibility).unwrap_or_default();
@@ -368,21 +367,32 @@ async fn bind_mcp(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMet
         )));
     }
 
-    insert_mcp_binding(&state, auth, path.id, path.server_id).await?;
-    let model = ensure_agent_belongs(&state, auth, path.id).await?;
-    Ok(model_to_meta(&model))
+    insert_mcp_binding(&state, &auth, id, server_id).await?;
+    let model = ensure_agent_belongs(&state, &auth, id).await?;
+    Ok(Json(model_to_meta(&model)))
 }
 
 /// 从 agent 解绑 mcp server（软删绑定行）
-async fn unbind_mcp(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMeta, ApiError> {
-    let auth = req.auth()?;
-    let path: McpIdPath = req.path()?;
+/// DELETE /agent/{id}/mcp/{server_id}
+pub async fn unbind_mcp(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<AgentMeta>, ApiError> {
+    let server_id: i64 = params
+        .get("server_id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 server_id 参数".into()))?;
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
 
-    ensure_agent_belongs(&state, auth, path.id).await?;
-    soft_delete_mcp_binding(&state, path.id, path.server_id).await?;
+    ensure_agent_belongs(&state, &auth, id).await?;
+    soft_delete_mcp_binding(&state, id, server_id).await?;
 
-    let model = ensure_agent_belongs(&state, auth, path.id).await?;
-    Ok(model_to_meta(&model))
+    let model = ensure_agent_belongs(&state, &auth, id).await?;
+    Ok(Json(model_to_meta(&model)))
 }
 
 // ── 独立 axum handler：get_def（装配只读视图）──
