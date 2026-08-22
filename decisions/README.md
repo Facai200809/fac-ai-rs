@@ -23,7 +23,7 @@
 | 005 | [取消轮次预算限制](./005-cancel-turn-budget-limit.md) | Accepted | 2026-08-07 | 轮次上限默认无限制，机制保留，成本上限仍作终止条件 |
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
 | 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷切换 AG-UI 事件 JSON；Phase 2 范围已明确（4 项纳入/12 项不做） |
-| 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Accepted | 2026-08-07 | Skill 扩展层遵循 Agent Skills 开放标准，三来源供给、专用激活工具、渐进式披露 |
+| 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Superseded by 031 | 2026-08-07 | Skill 开放标准/激活/渐进披露/信任分级（供给来源与所有权由 031 承接） |
 | 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
 | 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
 | 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
@@ -46,6 +46,7 @@
 | 028 | [产物文件传输（一期极简）](./028-artifact-file-transmission.md) | Accepted | 2026-08-16 | 产物经 media 路径访问；write_file 后登记事件+消息+索引（Q1-Q4 定稿） |
 | 029 | [MCP Doc Resource Server](./029-mcp-doc-resource-server.md) | Accepted | 2026-08-16 | gateway 接口文档 MCP，openapi 驱动，重启即更新 |
 | 030 | [reasoning 内嵌持久化进 assistant 消息](./030-reasoning-embedded-persistence.md) | Accepted | 2026-08-19 | reasoning 内嵌 assistant content 落库，历史可还原 |
+| 031 | [用户自定义 Agent 与资源资产模型](./031-agent-resource-asset-model.md) | Accepted | 2026-08-22 | agent定义：owner归属/可见性/绑定表/运行时拷贝；取代008 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

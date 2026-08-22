@@ -637,6 +637,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 技能遵循 Agent Skills 开放标准（agentskills.io）：`{skills_root}/**/SKILL.md` frontmatter 解析（name / description 必需，宽松校验：结构性缺失跳过、风格问题 warn 照常加载），catalog 三级渐进式披露。
 
+> **ADR-031 绑定装配语义**：当资源资产模型生效时，装配取"仅 agent 绑定的集合"（`agent↔skill` 绑定集 + 运行时拷贝进 conversation 沙箱），见 §12.3；本节的供给来源/信任分级/激活机制/渐进披露/安全策略全部沿用。
+
 #### 供给与信任
 
 - 三来源供给：内置（`{workspace}/skills/builtin/`，种子常量幂等落盘，trust=High）、租户（`{workspace}/skills/tenant-{id}/` + `agent_skills` 表，trust=Medium）、远程（Git URL 安装，trust=Low）；workspace 内 `.agents/skills/` 经 `skill-trust-workspace` 显式信任后按 trust=Low 加载（默认关闭）。
@@ -670,9 +672,11 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - 技能装配（种子落盘 / 扫描 / DB 合并）失败 **MUST NOT** 阻断 agent 启动：仅 `warn!` 并按未启用技能处理（`skills = None`）。
 - 目录扫描规则：深度 1（`root/*/SKILL.md`），跳过 `.git` / `node_modules`，子目录上限 2000；同名技能保留后扫描到的（shadow，warn）。
 
-### MCP 扩展（ADR-009 / plan 09）
+### MCP 扩展（ADR-009 / plan 09 → ADR-031 扩展）
 
 MCP（Model Context Protocol）扩展允许 agent 首 turn 动态装配远端 MCP server 的工具，实现跨进程工具复用。
+
+> **ADR-031 装配语义**：装配取"仅 agent 绑定的集合"而非按 tenant 全量；MCP 仅本租户可绑定、不上市场、平台永不内置 MCP，见 §12.2/§12.3。下述 `tenant_id` scope 表述在绑定模型生效时由 `agent↔mcp` 绑定集覆盖。
 
 #### 装配时机与入口
 
@@ -835,3 +839,56 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 
 - 配置在 `AppConfig::validate()` 中校验，非法值直接 `exit(1)`。
 - API Key **MUST NOT** 在日志中打印完整明文。
+
+---
+
+## 12. Agent 定义模型（ADR-031）
+
+> 定义"用户自定义 agent"的资源资产模型与装配语义。依据 ADR-031；
+> 取代 ADR-008 的供给来源/所有权模型（格式/激活/渐进披露/信任分级沿用），
+> 扩展 ADR-009 的 MCP 装配语义（见 §9.4）。
+
+### 12.1 Agent 定义
+
+- 用户自定义 agent **MUST** 由以下能力面构成：**模型（provider/model）+ budget + systemPrompt + [skill 绑定集] + [mcp 绑定集] + [hook 集] + [工具白名单]**。
+- agent-loop（`LoopEngine`）是**共享写死的主体运行时**（ADR-031 决策 1）：**MUST NOT** 作为可定制零件，**MUST** 在任何 agent 运行时发挥主体作用；用户可定义的是上列能力面旋钮，而非循环状态机本身。
+
+### 12.2 资源资产归属与可见性
+
+- agent / skill / mcp 均为一等资源资产，所有者 **MUST** 为 `tenant_id`（组织）与 `owner_user_id`（个人）两级共存。
+- **系统保留 ID**：`tenant_id = 0` 与 `user_id = 0` 代表虚拟系统（虚拟用户 0 属虚拟租户 0）；系统内置 skill 资源默认全局可见。
+- **平台永不内置 MCP**（ADR-031 决策 3）：平台要提供工具 **MUST** 走 builtin 工具集 / preset 模式，**MUST NOT** 通过内置 MCP server 供给。
+- **skill 可见性枚举**：`仅自己可见`｜`租户空间内可见`｜`全局可见（市场）`。
+- **mcp 可见性枚举**：`仅自己可见`｜`租户空间内可见`；**MUST NOT** 上市场，**MUST** 仅本租户可绑定。
+- 可见性 **MUST** 只决定"用户有无关联入口"（能否把该资源绑定到自己 agent），**MUST NOT** 直接代表关联/加载——关联与加载由绑定关系驱动（§12.3）。
+
+### 12.3 绑定与装配
+
+- 存在 **agent↔skill、agent↔mcp 绑定关系**（关联表驱动）。
+- **skill 装配 **MUST** 取 `仅 agent 绑定的集合`**（ADR-031 决策 5）：
+  - skill 与租户解耦，可通过**市场订阅**其他用户（不限租户）发布的 skill；
+  - 不再按"tenant 全量"装配。
+- **mcp 装配 **MUST** 取 `仅 agent 绑定的集合`**，且 **MUST** 限定本租户内可绑定的 server（ADR-031 决策 5；跨租户绑定/市场订阅不适用）——见 §9.4 装配时机与流程（绑定集语义覆盖"按 tenant_id scope"表述）。
+- **绑定集只装配启用资源**：无论在"仅 agent 绑定集"还是"按 tenant 全量"路径，装配 **MUST** 只拉取 `enabled = true` 且未软删的 skill/mcp（绑定集语义不绕过启停开关，与 ADR-009 §9.4 装配只看 enabled 一致）。
+- **存储层单原本**：skill/mcp 的元数据与资源在存储层 **MUST** 只保留一份原本（不复制分发）。
+- **运行时拷贝（skill）**：agent 运行时建立**自己的 conversation 沙箱**（`workspace/{conversation_id}/`，沙箱绑 `conversation_id` 而非 `tenant/owner`），找到绑定 skill 后 **MUST** 将 `SKILL.md` **拷贝**进 `workspace/{conversation_id}/.agents/skills/<name>/skill.md`，随后从沙箱加载。
+- **跟随式更新**：运行时拷贝 **MUST** 为"逐 run 拉最新"——作者更新原本后，订阅方下一次运行自然取到新版（ADR-031 采纳的建议默认值）。
+- **审计元数据保留**：拷贝进沙箱的 skill **MUST** 保留原作者 `source`/`author` 元数据，供运行时审计留痕备查（ADR-031 采纳的建议默认值）。
+
+### 12.4 system_prompt 结构
+
+- 最终完整 system_prompt **MUST** 至少由以下段构成：
+  1. **用户信息**：当前用户画像（冷记忆）+ 近期用户行为（温记忆）；
+  2. **工具 index**：`tools_with_index`；
+  3. **技能 index**：`skills_with_index`——由已绑定/可用 skill 的 `SKILL.md` **frontmatter 信封头**（name/description）构造注入；
+  4. **custom_system_prompt**：用户自定义的**指导主体**（如分阶段编排指令）。
+- 用户自定义部分 **MUST** 只作为指导主体段，**MUST NOT** 替代完整 system_prompt。
+- **编排为软指令**（ADR-031 决策 2）：system_prompt 对 skill 的编排（如"先调数据分析 skill 再调写材料 skill"）仅作全局指导，技能正文 **MUST** 仍依赖模型调用 `activate_skill` 激活（或用户 `/技能名` 显式激活）后注入；
+  - "模型可能不执行分阶段编排"（不激活目标 skill）**MUST** 视为可接受偏差，不是契约违约；
+  - 未来若需强编排，可升级为"绑定即自动注入"——当前不启用。
+
+### 12.5 安全扩展点（预留，不生效）
+
+- 与个人所有权 / 市场订阅相关的安全约束（如跨租户订阅的信任/审计门禁）**MUST** 当前**不实装、默认忽略**，仅保留相关字段作为扩展点（ADR-031 决策 6）。
+- 依据：当前无 bash，外部脚本仅跑 Deno 沙箱（§8），所有安全问题在工具闸门 / Deno 白名单权限控制处已掐死。
+- 现有 skill 信任分级（§9.3）与既有 Deno/权限控制 **MUST** 照常生效，不受本节"预留"影响。

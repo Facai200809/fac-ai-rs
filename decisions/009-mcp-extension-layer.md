@@ -64,3 +64,4 @@
 |------|---------|
 | 2026-08-07 | 初次建档（依据 docs/design/mcp-扩展层-方案设计.md） |
 | 2026-08-13 | ADR-024 关联：新增 Gateway HTTP API 管理通道（与 CLI 并行，共享 mcp_store 层），MCP server CRUD 可通过前端管理 |
+| 2026-08-22 | ADR-031 扩展（不推翻本决策）：MCP server 增加 `owner_user_id` 个人所有权；新增 agent↔mcp 绑定表，装配改为仅 agent 绑定集；可见性枚举仅 `仅自己可见 | 租户空间内可见`（**不上市场**，仅本租户可绑定）；明确**平台永不内置 MCP**（平台提供工具走 builtin/preset）。本决策的 DB 表管理、首 turn 动态装配、仅 Streamable HTTP、密钥加密存储等核心约束保持一致 |

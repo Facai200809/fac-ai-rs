@@ -96,7 +96,7 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2） |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 
 #### `chat_conversations.status` 值域
@@ -121,8 +121,11 @@
 | `agent_tool_executions` | 多租户 | `conversation_id`, `batch`（批次号，1 起；0 = 旧数据未划分，读取端归一为 batch 1）, `turn`（batch 内相对轮次）, `tool_name`, `tool_use_id`, `args` (JSONB), `result_summary`, `is_error`, `denied_by_hook`, `duration_ms` |
 | `agent_run_snapshots` | 多租户 | `conversation_id`, `status`, `batch`（当前批次，1 起；0 = 旧快照，恢复时归一为 1）, `turn`（batch 内相对轮次）, `total_turns`（会话级累计轮次，恢复现场）, `cost_usd`, `state` (JSONB) —— 每 conversation 一份最新 run 快照（upsert） |
 | `agent_resume_decisions` | 多租户 | `conversation_id`, `tool_use_id`, `action`, `mode`, `value` (JSONB) —— 挂起恢复决策 |
-| `agent_skills` | 多租户 | `name`, `description`, `base_dir`（技能资源根目录绝对路径，SKILL.md 位于 base_dir/SKILL.md）, `source`（builtin / tenant / remote）, `trust_level`（high / medium / low）, `version`（默认 "0.0.0"）, `author`（默认 "unknown"）, `enabled` —— 技能 catalog 元数据；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与，软删除后可重建同名技能） |
-| `agent_mcp_servers` | 多租户 | `name`, `description`, `endpoint`, `transport`, `auth_type`, `auth_secret`（AES-256-GCM 加密，base64(nonce‖ciphertext)）, `enabled`, `status`（unknown / connected / failed）, `last_error`, `last_synced_at` —— MCP server 元数据（ADR-009）；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
+| `agent_skills` | 多租户 | `name`, `description`, `base_dir`（技能资源根目录绝对路径，SKILL.md 位于 base_dir/SKILL.md）, `source`（builtin / tenant / remote）, `trust_level`（high / medium / low）, `version`（默认 "0.0.0"）, `author`（默认 "unknown"）, `enabled`, `owner_user_id`（个人 owner，默认 0 = 平台虚拟用户 0（系统保留），ADR-031）, `visibility`（private / tenant / global，默认 'tenant'；global 仅 skill 可用，ADR-031） —— 技能 catalog 元数据；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与，软删除后可重建同名技能） |
+| `agent_mcp_servers` | 多租户 | `name`, `description`, `endpoint`, `transport`, `auth_type`, `auth_secret`（AES-256-GCM 加密，base64(nonce‖ciphertext)）, `enabled`, `status`（unknown / connected / failed）, `last_error`, `last_synced_at`, `owner_user_id`（个人 owner，默认 0 = 平台，ADR-031）, `visibility`（仅 private / tenant，默认 'tenant'；mcp 不上市场无 global，ADR-031） —— MCP server 元数据（ADR-009）；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
+| `agent_defs` | 多租户 | `owner_user_id`（个人 owner，默认 0 = 平台）, `name`, `description`, `system_prompt`（custom_system_prompt 指导主体段，注入完整 system_prompt 最末段）, `model`（provider/model）, `max_turns`（预算：轮次上限，默认 0 = 无限制）, `max_cost_usd`（预算：成本上限美元，默认 0 = 无限制）, `enabled` —— 用户自定义 agent 定义（ADR-031）；唯一约束 `(tenant_id, owner_user_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
+| `agent_skill_bindings` | 多租户 | `agent_id`（FK → agent_defs.id）, `skill_id`（FK → agent_skills.id） —— agent ↔ skill 绑定（ADR-031，装配取绑定集）；唯一约束 `(agent_id, skill_id)`（部分唯一索引） |
+| `agent_mcp_bindings` | 多租户 | `agent_id`（FK → agent_defs.id）, `mcp_server_id`（FK → agent_mcp_servers.id） —— agent ↔ mcp 绑定（ADR-031，mcp 仅本租户可绑定）；唯一约束 `(agent_id, mcp_server_id)`（部分唯一索引） |
 
 > `agent_run_snapshots` 是事务性 checkpoint 的落盘点（见 [agent-contract.md](./agent-contract.md) §7）：消息与工具审计仍在 `chat_messages` / `agent_tool_executions`，`checkpoint()` 在单事务内同时写入三者并更新 `chat_conversations` 状态。
 >
@@ -151,7 +154,7 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（26 条）
+### 索引清单（33 条）
 
 | 表 | 索引列 |
 |----|--------|
@@ -164,6 +167,7 @@
 | `sys_agent_logs` | `tenant_id` |
 | `chat_conversations` | `user_id` |
 | `chat_conversations` | `tenant_id` |
+| `chat_conversations` | `agent_id`（`idx_chat_conversations_agent`，ADR-031） |
 | `chat_messages` | `conversation_id` |
 | `chat_messages` | `tenant_id` |
 | `mem_cold` | `entity_id`, `entity_type`（复合） |
@@ -182,10 +186,19 @@
 | `agent_mcp_servers` | `tenant_id`, `enabled`（复合，`idx_agent_mcp_servers_tenant_enabled`） |
 | `agent_run_jobs` | `status`, `created_at`（复合，`idx_run_jobs_pending`，worker 轮询 pending） |
 | `agent_run_jobs` | `conversation_id`（`idx_run_jobs_conv`） |
+| `agent_defs` | `tenant_id`, `owner_user_id`（复合，`idx_agent_defs_owner`，ADR-031） |
+| `agent_skill_bindings` | `agent_id`（`idx_agent_skill_bindings_agent`，ADR-031） |
+| `agent_mcp_bindings` | `agent_id`（`idx_agent_mcp_bindings_agent`，ADR-031） |
 
 > `agent_skills` 另有部分唯一索引 `uk_agent_skills_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 >
 > `agent_mcp_servers` 另有部分唯一索引 `uk_agent_mcp_servers_tenant_name`（`(tenant_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+>
+> `agent_defs` 另有部分唯一索引 `uk_agent_defs_name`（`(tenant_id, owner_user_id, name) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+>
+> `agent_skill_bindings` 另有部分唯一索引 `uk_agent_skill_bindings`（`(agent_id, skill_id) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+>
+> `agent_mcp_bindings` 另有部分唯一索引 `uk_agent_mcp_bindings`（`(agent_id, mcp_server_id) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 
 > **`chat_conversations.artifact_paths` 无需新增索引**（ADR-028 决策 2）：产物索引仅整列追加读取（随 checkpoint 事务内 SELECT → 合并 → Set），无按路径查询维度。
 
