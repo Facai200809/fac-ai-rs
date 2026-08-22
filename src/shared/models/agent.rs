@@ -133,6 +133,10 @@ pub mod agent_skill {
         version: String,
         author: String,
         enabled: bool,
+        /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
+        owner_user_id: i64,
+        /// 可见性（ADR-031，枚举 snake_case）：private | tenant | global（global 仅 skill 可用）
+        visibility: String,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -169,6 +173,10 @@ pub mod agent_mcp_server {
         status: String,
         last_error: Option<String>,
         last_synced_at: Option<i64>,
+        /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
+        owner_user_id: i64,
+        /// 可见性（ADR-031，枚举 snake_case）：private | tenant（mcp 不上市场，无 global）
+        visibility: String,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -244,6 +252,88 @@ pub mod agent_artifact_rule {
         /// 流式输出字段名（可空）
         stream_field: Option<String>,
         enabled: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
+/// agent 定义表（ADR-031：用户自定义 agent 的资源资产载体）
+///
+/// 归档 `custom_system_prompt`（指导主体段）、模型与预算旋钮。
+/// 不与可见性绑定——agent 是个人自用资产，可见性语义只作用于 skill/mcp 这类可被关联/市场的资源。
+pub mod agent_def {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_defs", {
+        /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
+        owner_user_id: i64,
+        name: String,
+        description: String,
+        /// custom_system_prompt（指导主体段，注入完整 system_prompt 最末段）
+        system_prompt: String,
+        /// provider/model
+        model: String,
+        /// 预算：轮次上限（0 = 无限制）
+        max_turns: i32,
+        /// 预算：成本上限（美元，0 = 无限制）
+        max_cost_usd: f64,
+        enabled: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
+/// agent ↔ skill 绑定表（ADR-031）
+///
+/// 装配取"仅 agent 绑定的集合"；skill 与租户解耦，可市场订阅其他 owner/tenant 发布的 skill。
+pub mod agent_skill_binding {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_skill_bindings", {
+        /// FK → agent_defs.id
+        agent_id: i64,
+        /// FK → agent_skills.id
+        skill_id: i64,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
+/// agent ↔ mcp server 绑定表（ADR-031）
+///
+/// mcp 仅本租户可绑定、不上市场（可见性无 global）。
+pub mod agent_mcp_binding {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_mcp_bindings", {
+        /// FK → agent_defs.id
+        agent_id: i64,
+        /// FK → agent_mcp_servers.id
+        mcp_server_id: i64,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

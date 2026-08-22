@@ -28,6 +28,7 @@ use crate::gateway::AppState;
 use crate::shared::db::{operator, reader};
 use crate::shared::models::agent::agent_skill::{self, Entity as AgentSkillEntity};
 use crate::shared::schema::common::{PaginatedResult, Pagination};
+use crate::shared::schema::agent::{Visibility, VisibilityRequest};
 use crate::shared::schema::skill::{SkillApiDTO, UploadSkillResponse};
 
 /// 上传文件扩展名白名单
@@ -374,6 +375,47 @@ async fn set_skill_enabled(
     active.enabled = Set(enabled);
     let updated = operator::update(&state.db, active).await?;
     Ok(model_to_dto(&updated))
+}
+
+/// 设置技能可见性（PATCH /skill/{id}/visibility）
+///
+/// 可见性管理（ADR-031 §12.2）：仅租户内资源（tenant_id 匹配）+ owner 本人/平台可改。
+pub async fn set_skill_visibility(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+    Json(body): Json<VisibilityRequest>,
+) -> Result<Json<SkillApiDTO>, ApiError> {
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+
+    let visibility = Visibility::from_db_str(&body.visible)
+        .ok_or_else(|| ApiError::Validation(format!("无效的可见性: {}", body.visible)))?;
+
+    let model = reader::one(
+        &state.db,
+        AgentSkillEntity::find_by_id(id).filter(agent_skill::Column::DeletedAt.is_null()),
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("技能 {} 不存在", id)))?;
+
+    // 租户 + owner 隔离：非本租户 / 非本人（非平台）不可改可见性
+    if model.tenant_id != auth.tenant_id && model.tenant_id != 0 {
+        return Err(ApiError::Forbidden(format!("技能 {} 不属于当前租户", id)));
+    }
+    if model.owner_user_id != 0 && model.owner_user_id != auth.user_id {
+        return Err(ApiError::Forbidden(format!(
+            "技能 {} 非本人所有，无权修改可见性",
+            id
+        )));
+    }
+
+    let mut active: agent_skill::ActiveModel = model.into();
+    active.visibility = Set(visibility.to_db_str().to_string());
+    let updated = operator::update(&state.db, active).await?;
+    Ok(Json(model_to_dto(&updated)))
 }
 
 // ── frontmatter 解析（gateway 本地，不复用 agent 层）──

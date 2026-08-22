@@ -135,7 +135,7 @@ impl AgentSession {
         );
         // MCP 装配（对齐 build_persistent_engine；纯内存模式不装配——无 DB 连接）
         if cfg.agent.mcp_enable {
-            engine.enable_mcp(cfg);
+            engine.enable_mcp(cfg, None);
         }
         // 协作式停止装配（ADR-025）：RunCancel 复用 RedisStreamSink 同池；
         // engine 与 AgentSession 共享同一 Arc（engine 安全点检查 / chat 挂 watcher）

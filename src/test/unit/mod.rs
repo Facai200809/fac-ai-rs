@@ -32,6 +32,8 @@
 //! - [`spec_auth`]：gateway gen-doc 鉴权元数据（annotate_auth / classify_path，计划 21 步骤 7）。
 //! - [`snowflake_serde`]：雪花 ID 序列化为 string（ADR-015，响应 DTO ID 字段类型）。
 //! - [`cancel`]：RunCancel 协作式停止协调器（ADR-025，令牌语义 / watcher 生命周期）。
+//! - [`migration_agent_def`]：agent 定义迁移登记完整性（ADR-031，plan 22 步骤 1）。
+//! - [`agentdef`]：agentdef 装配（Visibility 往返 / materialize_skills 沙箱拷贝 / resolve_def 活体查询）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -73,6 +75,8 @@ pub mod role_auth;
 pub mod skill;
 pub mod mcp;
 pub mod mcp_store;
+pub mod agentdef;
+pub mod migration_agent_def;
 pub mod chat_handler;
 pub mod sse_bridge;
 pub mod worker_job;

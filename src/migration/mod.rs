@@ -32,6 +32,7 @@ pub mod m20260807_000004_agent_mcp_servers;
 pub mod m20260809_000001_agent_artifact_rules;
 pub mod m20260809_000002_agent_run_jobs;
 pub mod m20260816_000001_artifact_paths;
+pub mod m20260822_000001_agent_definitions;
 
 use sea_orm_migration::prelude::*;
 
@@ -58,6 +59,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260809_000001_agent_artifact_rules::Migration),
             Box::new(m20260809_000002_agent_run_jobs::Migration),
             Box::new(m20260816_000001_artifact_paths::Migration),
+            Box::new(m20260822_000001_agent_definitions::Migration),
         ]
     }
 }

@@ -28,6 +28,7 @@ use crate::shared::db::{operator, reader};
 use crate::shared::models::agent::agent_mcp_server::{self, Entity as AgentMcpServerEntity};
 use crate::shared::models::base;
 use crate::shared::schema::common::{PaginatedResult, Pagination};
+use crate::shared::schema::agent::{Visibility, VisibilityRequest};
 use crate::shared::schema::mcp::{
     CreateMcpRequest, McpApiDTO, McpToolInfo, McpToolListResponse,
 };
@@ -207,6 +208,7 @@ async fn create_server(
     let active = agent_mcp_server::ActiveModel {
         id: Set(base::next_id()),
         tenant_id: Set(auth_user.tenant_id),
+        owner_user_id: Set(auth_user.user_id),
         name: Set(body.name.clone()),
         description: Set(description),
         endpoint: Set(body.endpoint.clone()),
@@ -215,6 +217,7 @@ async fn create_server(
         auth_secret: Set(encrypted_secret),
         enabled: Set(true),
         status: Set("connected".into()),
+        visibility: Set("private".into()),
         last_error: Set(None),
         last_synced_at: Set(Some(now)),
         created_at: Set(now),
@@ -361,6 +364,58 @@ fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
+}
+
+/// 设置 MCP server 可见性（PATCH /mcp/{id}/visibility）
+///
+/// 可见性管理（ADR-031 §12.2）：mcp 不上市场，仅允许 private | tenant，
+/// 非本人（非平台）/ 非本租户不可改；请求 `global` 被拒绝（422）。
+pub async fn set_mcp_visibility(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+    Json(body): Json<VisibilityRequest>,
+) -> Result<Json<McpApiDTO>, ApiError> {
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+
+    let visibility = Visibility::from_db_str(&body.visible)
+        .ok_or_else(|| ApiError::Validation(format!("无效的可见性: {}", body.visible)))?;
+    // mcp 不上市场：不允许 global（强拒 → 422）
+    if matches!(visibility, Visibility::Global) {
+        return Err(ApiError::Validation(format!(
+            "MCP server 不支持 global 可见性（mcp 不上市场），仅 private | tenant"
+        )));
+    }
+
+    let model = reader::one(
+        &state.db,
+        AgentMcpServerEntity::find_by_id(id)
+            .filter(agent_mcp_server::Column::DeletedAt.is_null()),
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("MCP server {} 不存在", id)))?;
+
+    // 租户 + owner 隔离：非本租户 / 非本人（非平台）不可改可见性
+    if model.tenant_id != auth.tenant_id && model.tenant_id != 0 {
+        return Err(ApiError::Forbidden(format!(
+            "MCP server {} 不属于当前租户",
+            id
+        )));
+    }
+    if model.owner_user_id != 0 && model.owner_user_id != auth.user_id {
+        return Err(ApiError::Forbidden(format!(
+            "MCP server {} 非本人所有，无权修改可见性",
+            id
+        )));
+    }
+
+    let mut active: agent_mcp_server::ActiveModel = model.into();
+    active.visibility = Set(visibility.to_db_str().to_string());
+    let updated = operator::update(&state.db, active).await?;
+    Ok(Json(model_to_dto(&updated)))
 }
 
 /// 启用/停用 MCP server 的公共逻辑

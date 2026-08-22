@@ -8,6 +8,7 @@
 //! 基础设施（[`Endpoint`] / [`Namespace`] / View 生成器）位于 [`crate::gateway::handler`]，
 //! 本目录下的业务模块只消费框架类型，不含框架实现。
 
+pub mod agent;
 pub mod auth;
 pub mod chat;
 pub mod conversation;

@@ -14,6 +14,8 @@ pub mod conversation {
         total_cost_usd: f64,
         /// 会话级产物路径索引（text[]，默认空数组；write_file 成功追加，ADR-028 决策 2）
         artifact_paths: Vec<String>,
+        /// 绑定到的 agent 定义（ADR-031）：None = 未绑定，保持现状行为
+        agent_id: Option<i64>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

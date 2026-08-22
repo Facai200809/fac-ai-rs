@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 /// 认证方式（决定 add 时如何注入 Authorization header）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum McpAuthType {
     /// 无认证
@@ -42,21 +42,16 @@ impl McpAuthType {
 }
 
 /// server 运行态（CLI list 展示与诊断用；非装配依据——装配只看 enabled）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum McpServerStatus {
     /// 尚未尝试握手（新建）
+    #[default]
     Unknown,
     /// 最近一次握手 + tools/list 成功
     Connected,
     /// 最近一次握手/调用失败（last_error 存原因）
     Failed,
-}
-
-impl Default for McpServerStatus {
-    fn default() -> Self {
-        McpServerStatus::Unknown
-    }
 }
 
 impl McpServerStatus {
@@ -83,7 +78,7 @@ impl McpServerStatus {
 ///
 /// 注意：`auth_secret` **不进入**此结构（明文永不跨越 DB 边界），
 /// store 层单独用密文读写。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct McpServerMeta {
     /// server 名（1-64 字符，唯一约束 tenant_id + name + deleted_at）
     pub name: String,
@@ -103,6 +98,10 @@ pub struct McpServerMeta {
     pub last_error: Option<String>,
     /// 最近一次成功 tools/list 时间戳（毫秒，None = 未同步）
     pub last_synced_at: Option<i64>,
+    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
+    pub owner_user_id: i64,
+    /// 可见性（ADR-031）：仅 private | tenant（mcp 不上市场，无 global）
+    pub visibility: crate::shared::schema::agent::Visibility,
 }
 
 /// MCP server API 响应 DTO（不含 auth_secret 密文）

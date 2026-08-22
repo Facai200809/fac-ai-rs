@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 ///
 /// - `Validation`：反序列化失败，框架自动产生 → **422**
 /// - `Unauthorized`：未认证或认证失败 → **401**
+/// - `Forbidden`：已认证但无权操作（越权 / 资源超出可见性入口）→ **403**
 /// - `NotFound`：资源不存在，handler 手动返回 → **404**
 /// - `Internal`：内部错误（DB、IO 等）→ **500**
 #[derive(Debug)]
@@ -18,6 +19,8 @@ pub enum ApiError {
     Validation(String),
     /// 401 - 未认证或认证失败（token 缺失 / 失效 / 用户名密码错误）
     Unauthorized(String),
+    /// 403 - 已认证但无权限（非本人 owner 的 Private 资源 / mcp global 等越权）
+    Forbidden(String),
     /// 404 - 资源不存在
     NotFound(String),
     /// 500 - 内部错误
@@ -29,6 +32,7 @@ impl IntoResponse for ApiError {
         match self {
             ApiError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
             ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg).into_response(),
+            ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg).into_response(),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg).into_response(),
             ApiError::Internal(e) => {
                 tracing::error!(error = %e, "handler 执行失败");

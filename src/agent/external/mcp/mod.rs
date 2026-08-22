@@ -62,116 +62,142 @@ pub async fn load_and_register(
         &servers[..]
     };
 
-    let timeout = Duration::from_secs(cfg.timeout_secs);
     let mut total_registered = 0usize;
-
-    // 3. 逐个 server 装配（单点失败不阻断）
     for meta in servers {
-        // 解密密钥（None = 无认证 / 无密钥配置）
-        let secret = if meta.auth_type != McpAuthType::None {
-            match &cfg.secret_key {
-                Some(key) => {
-                    match store::get_decrypted_secret(db, tenant_id, &meta.name, key).await {
-                        Ok(Some(s)) => Some(s),
-                        Ok(None) => {
-                            tracing::warn!(
-                                server = %meta.name,
-                                "MCP server 配置了认证但无密钥，跳过"
-                            );
-                            store::set_server_status(
-                                db,
-                                tenant_id,
-                                &meta.name,
-                                McpServerStatus::Failed,
-                                Some("配置了认证但无密钥"),
-                                None,
-                            )
-                            .await
-                            .ok();
-                            continue;
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                server = %meta.name,
-                                error = %e,
-                                "MCP server 密钥解密失败，跳过"
-                            );
-                            store::set_server_status(
-                                db,
-                                tenant_id,
-                                &meta.name,
-                                McpServerStatus::Failed,
-                                Some(&format!("密钥解密失败：{e}")),
-                                None,
-                            )
-                            .await
-                            .ok();
-                            continue;
-                        }
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        server = %meta.name,
-                        "MCP server 配置了认证但未配置 mcp-secret-key，跳过"
-                    );
+        total_registered += assemble_one(registry, db, meta, cfg, tenant_id).await;
+    }
+    Ok(total_registered)
+}
+
+/// 绑定集装配：仅装配 agent 绑定（resolve_def 已给出）的 server 清单
+///
+/// - 复用 `assemble_one`（解密 + 握手 + 注册 + 状态回写），与 tenant 全量入口共享单点失败语义；
+/// - `bound` 由 `resolve_def().mcps` 提供（已按绑定表还原，含端点/transport/认证类型），
+///   绑定在管理路径已强校验"仅本租户 + 拒绝 Global"，此处无需再按 tenant 过滤；
+/// - 保留 tenant 全量入口 `load_and_register` 供无 agent 绑定（`conversation.agent_id` 为空的存量会话）使用。
+pub async fn load_and_register_for_agent(
+    registry: &ToolRegistry,
+    db: &DatabaseConnection,
+    cfg: &McpRuntimeConfig,
+    tenant_id: i64,
+    bound: &[crate::shared::schema::mcp::McpServerMeta],
+) -> anyhow::Result<usize> {
+    let servers = if cfg.max_servers > 0 && bound.len() > cfg.max_servers {
+        tracing::warn!(total = bound.len(), limit = cfg.max_servers, "MCP server 数超限，截断");
+        &bound[..cfg.max_servers]
+    } else {
+        &bound[..]
+    };
+    let mut total = 0usize;
+    for meta in servers {
+        // 绑定在管理路径已保证"仅本租户"，store 回写按 (tenant_id, name) 定位
+        total += assemble_one(registry, db, meta, cfg, tenant_id).await;
+    }
+    Ok(total)
+}
+
+/// 单个 server 装配（解密密钥 → 握手 + 注册 → 回写状态），单点失败不向上传播
+///
+/// `load_and_register` 与 `load_and_register_for_agent` 共用，避免两套平行逻辑（复用铁律）。
+/// 返回注册的工具数（失败或跳过返回 0）。
+async fn assemble_one(
+    registry: &ToolRegistry,
+    db: &DatabaseConnection,
+    meta: &crate::shared::schema::mcp::McpServerMeta,
+    cfg: &McpRuntimeConfig,
+    tenant_id: i64,
+) -> usize {
+    let timeout = Duration::from_secs(cfg.timeout_secs);
+
+    // 解密密钥（None = 无认证 / 无密钥配置）
+    let secret = if meta.auth_type != McpAuthType::None {
+        match &cfg.secret_key {
+            Some(key) => match store::get_decrypted_secret(db, tenant_id, &meta.name, key).await {
+                Ok(Some(s)) => Some(s),
+                Ok(None) => {
+                    tracing::warn!(server = %meta.name, "MCP server 配置了认证但无密钥，跳过");
                     store::set_server_status(
                         db,
                         tenant_id,
                         &meta.name,
                         McpServerStatus::Failed,
-                        Some("未配置 mcp-secret-key"),
+                        Some("配置了认证但无密钥"),
                         None,
                     )
                     .await
                     .ok();
-                    continue;
+                    return 0;
                 }
-            }
-        } else {
-            None
-        };
-
-        // 装配单 server
-        match assemble_server(registry, meta, secret, timeout).await {
-            Ok(count) => {
-                total_registered += count;
-                // 回写连接成功
-                let now = crate::shared::models::base::now_millis();
-                store::set_server_status(
-                    db,
-                    tenant_id,
-                    &meta.name,
-                    McpServerStatus::Connected,
-                    None,
-                    Some(now),
-                )
-                .await
-                .ok();
-            }
-            Err(e) => {
-                tracing::warn!(
-                    server = %meta.name,
-                    endpoint = %meta.endpoint,
-                    error = %e,
-                    "MCP server 装配失败，跳过"
-                );
-                // 回写失败状态（错误信息不含密钥）
+                Err(e) => {
+                    tracing::warn!(server = %meta.name, error = %e, "MCP server 密钥解密失败，跳过");
+                    store::set_server_status(
+                        db,
+                        tenant_id,
+                        &meta.name,
+                        McpServerStatus::Failed,
+                        Some(&format!("密钥解密失败：{e}")),
+                        None,
+                    )
+                    .await
+                    .ok();
+                    return 0;
+                }
+            },
+            None => {
+                tracing::warn!(server = %meta.name, "MCP server 配置了认证但未配置 mcp-secret-key，跳过");
                 store::set_server_status(
                     db,
                     tenant_id,
                     &meta.name,
                     McpServerStatus::Failed,
-                    Some(&e.to_string()),
+                    Some("未配置 mcp-secret-key"),
                     None,
                 )
                 .await
                 .ok();
+                return 0;
             }
         }
-    }
+    } else {
+        None
+    };
 
-    Ok(total_registered)
+    // 装配单 server
+    match assemble_server(registry, meta, secret, timeout).await {
+        Ok(count) => {
+            let now = crate::shared::models::base::now_millis();
+            store::set_server_status(
+                db,
+                tenant_id,
+                &meta.name,
+                McpServerStatus::Connected,
+                None,
+                Some(now),
+            )
+            .await
+            .ok();
+            count
+        }
+        Err(e) => {
+            tracing::warn!(
+                server = %meta.name,
+                endpoint = %meta.endpoint,
+                error = %e,
+                "MCP server 装配失败，跳过"
+            );
+            store::set_server_status(
+                db,
+                tenant_id,
+                &meta.name,
+                McpServerStatus::Failed,
+                Some(&e.to_string()),
+                None,
+            )
+            .await
+            .ok();
+            0
+        }
+    }
 }
 
 /// 单 server 装配（握手 + 工具拉取 + 注册）

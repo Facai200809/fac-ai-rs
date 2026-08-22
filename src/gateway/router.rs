@@ -14,7 +14,7 @@ use utoipa::OpenApi as OpenApiDerive;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::gateway::handler::business::{
-    auth, chat, conversation, group, log, mcp, media, memory, message, skill, tenant, user,
+    agent, auth, chat, conversation, group, log, mcp, media, memory, message, skill, tenant, user,
 };
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
@@ -52,17 +52,31 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat/stream", axum::routing::get(chat::chat_stream))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
-    // skill 独立路由（multipart / PUT 无请求体，不经过 Endpoint 框架）
+    // skill 独立路由（multipart / PUT 无请求体 / PATCH 可见性，不经过 Endpoint 框架）
     router = router
         .route("/skill/upload", axum::routing::post(skill::upload_skill))
         .route("/skill/{id}/enable", axum::routing::put(skill::enable_skill))
-        .route("/skill/{id}/disable", axum::routing::put(skill::disable_skill));
+        .route("/skill/{id}/disable", axum::routing::put(skill::disable_skill))
+        .route(
+            "/skill/{id}/visibility",
+            axum::routing::patch(skill::set_skill_visibility),
+        );
 
-    // mcp 独立路由（PUT 无请求体 / inspect 需 Extension）
+    // mcp 独立路由（PUT 无请求体 / inspect 需 Extension / PATCH 可见性）
     router = router
         .route("/mcp/{id}/enable", axum::routing::put(mcp::enable_server))
         .route("/mcp/{id}/disable", axum::routing::put(mcp::disable_server))
-        .route("/mcp/{id}/inspect", axum::routing::get(mcp::inspect_server));
+        .route("/mcp/{id}/inspect", axum::routing::get(mcp::inspect_server))
+        .route(
+            "/mcp/{id}/visibility",
+            axum::routing::patch(mcp::set_mcp_visibility),
+        );
+
+    // agent 独立路由（get_def 装配只读视图，聚合绑定集，不经过 Endpoint 框架）
+    router = router.route(
+        "/agent/{id}/def",
+        axum::routing::get(agent::get_agent_def),
+    );
 
     // media 独立路由（产物文件下载，不经过 Endpoint 框架；`{*path}` 为 axum 0.8 通配段）
     // ADR-028 Q1：GET /media/{conversation_id}/{*path} 直读 conversation workspace 文件
@@ -100,6 +114,7 @@ pub fn namespaces() -> Vec<Namespace<AppState>> {
         memory::group(),
         skill::group(),
         mcp::group(),
+        agent::group(),
     ]
 }
 

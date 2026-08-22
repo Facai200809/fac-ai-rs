@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 /// skill 来源（决定供给路径与默认信任级）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSource {
     /// 随部署产物内置（种子落盘）
@@ -19,8 +19,19 @@ pub enum SkillSource {
     Remote,
 }
 
+impl SkillSource {
+    /// 从 DB 存储字符串解析（未知值归为 Tenant）
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "builtin" => SkillSource::Builtin,
+            "remote" => SkillSource::Remote,
+            _ => SkillSource::Tenant,
+        }
+    }
+}
+
 /// 信任级（低信任来源需显式确认，加载时审计留痕）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillTrustLevel {
     /// 内置技能（平台官方维护）
@@ -31,11 +42,22 @@ pub enum SkillTrustLevel {
     Low,
 }
 
+impl SkillTrustLevel {
+    /// 从 DB 存储字符串解析（未知值归为 Medium）
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "high" => SkillTrustLevel::High,
+            "low" => SkillTrustLevel::Low,
+            _ => SkillTrustLevel::Medium,
+        }
+    }
+}
+
 /// skill 元数据（catalog 构建与激活的基础）
 ///
 /// 由 loader（目录扫描）或 skill_store（DB 记录）组装，
 /// agent 层据此构建 catalog、生成 system prompt 段落与激活入口。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SkillMeta {
     /// 技能名（1-64 字符，小写字母数字+连字符，与目录名一致）
     pub name: String,
@@ -55,6 +77,10 @@ pub struct SkillMeta {
     pub version: String,
     /// 作者（frontmatter metadata.author，缺省 "unknown"）
     pub author: String,
+    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留，内置/扫描技能归属）
+    pub owner_user_id: i64,
+    /// 可见性（ADR-031）：private | tenant | global
+    pub visibility: crate::shared::schema::agent::Visibility,
 }
 
 /// Skill API 响应 DTO（不含 base_dir / location 等内部路径）

@@ -115,6 +115,8 @@ pub fn parse_skill_md(
         enabled: true,
         version,
         author,
+        owner_user_id: 0,
+        visibility: crate::shared::schema::agent::Visibility::Tenant,
     };
     Ok(Some(ParsedSkill {
         meta,

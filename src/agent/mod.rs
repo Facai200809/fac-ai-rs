@@ -158,17 +158,32 @@ async fn build_persistent_engine(
     let db = crate::shared::db::connector::connect(&cfg.database).await?;
     let ctx = crate::agent::store::ConversationContext::new(db.clone(), conversation_id).await?;
     let mut registry = build_registry(cfg, Some(db.clone()));
-    // 技能装配（持久化模式合并租户技能；失败不阻断）
-    let skills = build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?;
-    if mark_running {
-        ctx.update_status("running", 0, 0.0).await?;
-    }
+
+    // 解析 conversation 绑定的 agent 定义（ADR-031 §12.3；无绑定/解析失败 → None 走现状装配）
+    let agent_def = resolve_agent_for_conversation(&ctx).await?;
+
+    // 装配期基线：agent 绑定优先覆盖 system_prompt / budget，否则会话现状
+    let base_prompt = match &agent_def {
+        Some(def) if !def.meta.system_prompt.trim().is_empty() => format!(
+            "{MASTER_SYSTEM_PROMPT}\n\n# 用户自定义指令\n{}",
+            def.meta.system_prompt
+        ),
+        _ => MASTER_SYSTEM_PROMPT.to_string(),
+    };
+    let max_turns = agent_def
+        .as_ref()
+        .and_then(|d| (d.meta.max_turns > 0).then_some(d.meta.max_turns as usize))
+        .unwrap_or(max_turns);
+    let max_cost_usd = agent_def
+        .as_ref()
+        .and_then(|d| (d.meta.max_cost_usd > 0.0).then_some(d.meta.max_cost_usd))
+        .unwrap_or(cfg.agent.max_cost_usd);
 
     let session_config = session::SessionConfig {
-        system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+        system_prompt: base_prompt.clone(),
         workspace_root: PathBuf::from(&cfg.agent.workspace),
         max_turns,
-        max_cost_usd: cfg.agent.max_cost_usd,
+        max_cost_usd,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         compaction_threshold: cfg.agent.compaction_threshold,
         ..Default::default()
@@ -180,6 +195,20 @@ async fn build_persistent_engine(
         ctx.user_id(),
     );
     session.ensure_workspace().await?;
+
+    if mark_running {
+        ctx.update_status("running", 0, 0.0).await?;
+    }
+
+    // 技能装配：agent 绑定 → 先把绑定 skill 物化进沙箱再构建 SkillManager；否则按租户全量
+    let skills = match &agent_def {
+        Some(def) if !def.skills.is_empty() => {
+            let materialized =
+                external::agentdef::materialize_skills(&session.workspace, &def.skills).await?;
+            build_skills_for_bound(cfg, &mut registry, materialized).await?
+        }
+        _ => build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?,
+    };
 
     // 构造 RedisStreamSink——流式事件发布到 redis pub/sub
     let redis_pool = redis_connector::create_pool(&cfg.redis)?;
@@ -195,7 +224,7 @@ async fn build_persistent_engine(
 
     // 上下文配置（AgentConfig → ContextConfig，plan 03 步骤 5 映射约定）
     let ctx_cfg = context::ContextConfig {
-        base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+        base_prompt,
         compaction_threshold: cfg.agent.compaction_threshold,
         max_warm_records: cfg.agent.max_warm_records,
         tool_output_max_bytes: cfg.agent.tool_output_max_bytes,
@@ -203,9 +232,33 @@ async fn build_persistent_engine(
     };
     let mut engine = loop_engine::LoopEngine::new(provider, registry, hooks, Some(ctx), sink, ctx_cfg);
     if cfg.agent.mcp_enable {
-        engine.enable_mcp(cfg);
+        // None = 无 agent 绑定 → 保留 tenant 全量装配（后向兼容存量会话）
+        let bound = agent_def.as_ref().map(|def| def.mcps.clone());
+        engine.enable_mcp(cfg, bound);
     }
     Ok((engine, session))
+}
+
+// ── 装配期整合（ADR-031）：conversation → agent 定义解析 ─────────────────────
+
+/// 解析 conversation 绑定的 agent 定义（ADR-031 §12.3）
+///
+/// - `conversation.agent_id` 为空 → `Ok(None)`（走现状装配，后向兼容存量会话）；
+/// - agent 定义被禁用/软删 → `Ok(None)`（降级现状）；
+/// - `resolve_def` 出错 → warn 并 `Ok(None)`（装配失败降级不阻断 agent-loop 启动）。
+async fn resolve_agent_for_conversation(
+    ctx: &store::ConversationContext,
+) -> anyhow::Result<Option<crate::shared::schema::agent::AgentDef>> {
+    let Some(agent_id) = ctx.agent_id() else {
+        return Ok(None);
+    };
+    match external::agentdef::resolve_def(ctx.db(), agent_id).await {
+        Ok(def) => Ok(def),
+        Err(e) => {
+            tracing::warn!(agent_id, error = %e, "agent 定义解析失败，装配降级为无绑定");
+            Ok(None)
+        }
+    }
 }
 
 /// 恢复挂起的 run（演进重构步骤 5）
@@ -281,6 +334,26 @@ pub(crate) async fn build_skills(
             Ok(None)
         }
     }
+}
+
+/// 装配绑定形态的技能组件（ADR-031 §12.3）：直接以已物化进沙箱的 skill 元数据构建 SkillManager。
+///
+/// 不扫 tenant 全量——装配来源是调用方传入的 `materialized` 集合（沙箱 base_dir）。
+/// 语义与 `build_skills` 对齐：skill_enable 关闭 → None；失败仅 warn 不阻断。
+pub(crate) async fn build_skills_for_bound(
+    cfg: &AppConfig,
+    registry: &mut tool::ToolRegistry,
+    materialized: Vec<crate::shared::schema::skill::SkillMeta>,
+) -> anyhow::Result<Option<Arc<external::skill::SkillManager>>> {
+    if !cfg.agent.skill_enable {
+        return Ok(None);
+    }
+    let manager = Arc::new(external::skill::SkillManager::new(
+        materialized,
+        cfg.agent.skill_max_catalog,
+    ));
+    manager.register_activator(registry);
+    Ok(Some(manager))
 }
 
 /// 构造 Hook 引擎（审计 + 死循环检测）
