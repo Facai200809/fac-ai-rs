@@ -278,6 +278,35 @@ HTTP Request
 >
 > **enable / disable / inspect 为非标准端点**：PUT 无请求体与 inspect 需独立 axum handler，在 `router.rs` 中手动注册路由。
 
+### Agent 定义管理（`/agent` 、`/skill` / `/mcp` 可见性）
+
+资源可见性（ADR-031 §12）：`skill` 支持 `private | tenant | global`（global 上市场）；`mcp` 仅 `private | tenant`，**强拒 global**（不上市场）。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/agent/list` | 需要 | 分页查询 agent 定义（合并 tenant_id=0 平台级） |
+| GET | `/agent/{id}` | 需要 | 查询单条 agent 定义详情 |
+| POST | `/agent/create` | 需要 | 创建 agent 定义（owner=当前用户） |
+| PUT | `/agent/{id}` | 需要 | 更新 agent 定义（非空字段） |
+| DELETE | `/agent/{id}` | 需要 | 删除 agent 定义（软删 + 级联软删绑定） |
+| PUT | `/agent/{id}/skill/{skill_id}` | 需要 | 绑定 skill 到 agent（可见性门槛判定） |
+| DELETE | `/agent/{id}/skill/{skill_id}` | 需要 | 从 agent 解绑 skill（软删绑定行） |
+| PUT | `/agent/{id}/mcp/{server_id}` | 需要 | 绑定 mcp server（仅本租户，强拒 global） |
+| DELETE | `/agent/{id}/mcp/{server_id}` | 需要 | 从 agent 解绑 mcp server |
+| GET | `/agent/{id}/def` | 需要 | 装配只读视图（agent 定义 + 绑定 skill/mcp 元数据） |
+| PATCH | `/skill/{id}/visibility` | 需要 | 设置 skill 可见性（body：`{"visible":"private|tenant|global"}`） |
+| PATCH | `/mcp/{id}/visibility` | 需要 | 设置 mcp 可见性（body：`{"visible":"private|tenant"}`，拒绝 global） |
+
+> **绑定入口 = 可见性门槛**（ADR-031 §12.2）：`bind skill` 允许「自有 Private / Tenant / Global（跨租户市场可绑）」——Private 且非本人/平台所有 → **403**；`bind mcp` 强拒 `global`（**422**）并限定 `tenant_id == auth.tenant_id`（**403**）。
+>
+> **owner / 租户隔离**：所有 agent 操作 `tenant_id = auth.tenant_id`、owner 维度 `owner_user_id = auth.user_id || 0(平台)`；越权 → **403**。
+>
+> **create 唯一性**：同租户 + 同 owner 下 agent `name` 唯一，重复 → **422（Validation）**。
+>
+> **get_def 为独立 handler**：`GET /agent/{id}/def` 复用 `AgentDef` DTO（meta + skills + mcps），仅供只读查看能力面，不触碰 LoopEngine 运行时。
+>
+> **可见性不改变加载**：`visibility` 只决定「用户是否有入口可关联该资源」，不影响运行时装配（装配只看绑定集与 `enabled`）。
+
 ### 智能体对话（`/chat`）
 
 Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`POST /chat` 返回 JSON 受理响应（纯触发，ADR-026），`GET /chat/stream` 返回 SSE 事件流。
