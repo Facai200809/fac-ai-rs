@@ -73,10 +73,26 @@ pub fn build_router(state: AppState) -> Router {
         );
 
     // agent 独立路由（get_def 装配只读视图，聚合绑定集，不经过 Endpoint 框架）
-    router = router.route(
-        "/agent/{id}/def",
-        axum::routing::get(agent::get_agent_def),
-    );
+    // bind/unbind 为 PUT/DELETE + 无请求体：`NoBody + NoQuery` register 仅支持 GET/DELETE，
+    // PUT 会 panic，故与 mcp enable/disable 先例一致，作为独立 axum handler 挂载。
+    router = router
+        .route("/agent/{id}/def", axum::routing::get(agent::get_agent_def))
+        .route(
+            "/agent/{id}/skill/{skill_id}",
+            axum::routing::put(agent::bind_skill),
+        )
+        .route(
+            "/agent/{id}/skill/{skill_id}",
+            axum::routing::delete(agent::unbind_skill),
+        )
+        .route(
+            "/agent/{id}/mcp/{server_id}",
+            axum::routing::put(agent::bind_mcp),
+        )
+        .route(
+            "/agent/{id}/mcp/{server_id}",
+            axum::routing::delete(agent::unbind_mcp),
+        );
 
     // media 独立路由（产物文件下载，不经过 Endpoint 框架；`{*path}` 为 axum 0.8 通配段）
     // ADR-028 Q1：GET /media/{conversation_id}/{*path} 直读 conversation workspace 文件
