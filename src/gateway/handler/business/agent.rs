@@ -33,11 +33,16 @@ use crate::shared::models::agent::agent_mcp_server::{self, Entity as AgentMcpSer
 use crate::shared::models::agent::agent_skill::{self, Entity as AgentSkillEntity};
 use crate::shared::models::agent::agent_skill_binding::{self, Entity as AgentSkillBindingEntity};
 use crate::shared::schema::agent::{
-    AgentDef, AgentMeta, CreateAgentRequest, UpdateAgentRequest, Visibility,
+    AgentDef, AgentDetail, AgentListItem, AgentMcpBrief, AgentMeta, AgentSkillBrief,
+    CreateAgentRequest, UpdateAgentRequest, Visibility,
 };
 use crate::shared::schema::common::{PaginatedResult, Pagination};
-use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
-use crate::shared::schema::skill::{SkillMeta, SkillSource, SkillTrustLevel};
+use crate::shared::schema::mcp::{McpApiDTO, McpAuthType, McpServerMeta, McpServerStatus};
+use crate::shared::schema::skill::{SkillApiDTO, SkillMeta, SkillSource, SkillTrustLevel};
+
+// 复用 skill.rs / mcp.rs 的 Model→DTO 转换（同一段代码不复制粘贴，coding-rule §8）
+use super::mcp::model_to_dto as model_to_mcp_dto;
+use super::skill::model_to_dto as model_to_skill_dto;
 
 // ── 路由组 ──
 
@@ -102,11 +107,11 @@ struct IdPath {
 
 // ── Endpoint handler：CRUD ──
 
-/// 分页查询 agent 定义列表（合并平台级 tenant_id=0）
+/// 分页查询 agent 定义列表（合并平台级 tenant_id=0），item 携带绑定 skill/mcp 轻量摘要。
 async fn list_agents(
     state: AppState,
     req: Req<NoBody, AgentListQuery>,
-) -> Result<PaginatedResult<Vec<AgentMeta>>, ApiError> {
+) -> Result<PaginatedResult<Vec<AgentListItem>>, ApiError> {
     let auth = req.auth()?;
     let query = req.query();
 
@@ -124,7 +129,20 @@ async fn list_agents(
         .all(&state.db)
         .await?;
 
-    let metas: Vec<AgentMeta> = items.iter().map(model_to_meta).collect();
+    // 批量聚合所有分页项 agent 的绑定集（一次取关联行，避免 N+1）
+    let agent_ids: Vec<i64> = items.iter().map(|m| m.id).collect();
+    let (skills_by_agent, mcps_by_agent) = load_bound_briefs(&state, &agent_ids).await?;
+
+    let resp_items: Vec<AgentListItem> = items
+        .iter()
+        .map(|m| {
+            let meta = model_to_meta(m);
+            let skills = skills_by_agent.get(&m.id).cloned().unwrap_or_default();
+            let mcps = mcps_by_agent.get(&m.id).cloned().unwrap_or_default();
+            AgentListItem { meta, skills, mcps }
+        })
+        .collect();
+
     let total_pages = if total == 0 {
         0
     } else {
@@ -132,7 +150,7 @@ async fn list_agents(
     };
 
     Ok(PaginatedResult {
-        items: metas,
+        items: resp_items,
         total,
         page: pagination.page,
         per_page: pagination.per_page,
@@ -140,12 +158,21 @@ async fn list_agents(
     })
 }
 
-/// 查询单个 agent 定义详情（owner/租户隔离）
-async fn get_agent(state: AppState, req: Req<NoBody, NoQuery>) -> Result<AgentMeta, ApiError> {
+/// 查询单个 agent 定义详情（owner/租户隔离），携带完整绑定集（含 tools）。
+async fn get_agent(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentDetail, ApiError> {
     let auth = req.auth()?;
     let path: IdPath = req.path()?;
     let model = ensure_agent_belongs(&state, auth, path.id).await?;
-    Ok(model_to_meta(&model))
+
+    let (skills, mcps) = load_bound_full(&state, path.id).await?;
+    Ok(AgentDetail {
+        meta: model_to_meta(&model),
+        skills,
+        mcps,
+    })
 }
 
 /// 创建 agent 定义（owner = 当前用户）
@@ -395,6 +422,127 @@ pub async fn unbind_mcp(
     Ok(Json(model_to_meta(&model)))
 }
 
+// ── 辅助：agent 绑定集聚合（list 轻量摘要批量版 / detail 完整版 / def 元数据版）──
+
+/// 批量加载多个 agent 的绑定 skill/mcp 轻量摘要，返回 `{agent_id: Vec<brief>}` 映射。
+///
+/// 一次查询全部关联行后再按 agent 分组，避免列表分页下的 N+1 查询。
+/// 绑定集不限定租户（跨租户市场订阅的 skill 原本可属其他 owner/tenant）。
+async fn load_bound_briefs(
+    state: &AppState,
+    agent_ids: &[i64],
+) -> Result<(HashMap<i64, Vec<AgentSkillBrief>>, HashMap<i64, Vec<AgentMcpBrief>>), ApiError> {
+    let mut skills_by_agent: HashMap<i64, Vec<AgentSkillBrief>> = HashMap::new();
+    let mut mcps_by_agent: HashMap<i64, Vec<AgentMcpBrief>> = HashMap::new();
+    if agent_ids.is_empty() {
+        return Ok((skills_by_agent, mcps_by_agent));
+    }
+
+    // skill 绑定行 → 去重 resource ids → 取行 → 按 agent 归组
+    let skill_bindings = AgentSkillBindingEntity::find()
+        .filter(agent_skill_binding::Column::AgentId.is_in(agent_ids.to_vec()))
+        .filter(agent_skill_binding::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    let skill_ids: Vec<i64> = skill_bindings.iter().map(|b| b.skill_id).collect();
+    let skill_rows = if skill_ids.is_empty() {
+        Vec::new()
+    } else {
+        AgentSkillEntity::find()
+            .filter(agent_skill::Column::Id.is_in(skill_ids))
+            .filter(agent_skill::Column::DeletedAt.is_null())
+            .all(&state.db)
+            .await?
+    };
+    let skill_by_id: HashMap<i64, &agent_skill::Model> =
+        skill_rows.iter().map(|r| (r.id, r)).collect();
+    for b in &skill_bindings {
+        if let Some(row) = skill_by_id.get(&b.skill_id) {
+            skills_by_agent
+                .entry(b.agent_id)
+                .or_default()
+                .push(model_to_skill_brief(row));
+        }
+    }
+
+    // mcp 绑定行 → 去重 resource ids → 取行 → 按 agent 归组
+    let mcp_bindings = AgentMcpBindingEntity::find()
+        .filter(agent_mcp_binding::Column::AgentId.is_in(agent_ids.to_vec()))
+        .filter(agent_mcp_binding::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    let mcp_ids: Vec<i64> = mcp_bindings.iter().map(|b| b.mcp_server_id).collect();
+    let mcp_rows = if mcp_ids.is_empty() {
+        Vec::new()
+    } else {
+        AgentMcpServerEntity::find()
+            .filter(agent_mcp_server::Column::Id.is_in(mcp_ids))
+            .filter(agent_mcp_server::Column::DeletedAt.is_null())
+            .all(&state.db)
+            .await?
+    };
+    let mcp_by_id: HashMap<i64, &agent_mcp_server::Model> =
+        mcp_rows.iter().map(|r| (r.id, r)).collect();
+    for b in &mcp_bindings {
+        if let Some(row) = mcp_by_id.get(&b.mcp_server_id) {
+            mcps_by_agent
+                .entry(b.agent_id)
+                .or_default()
+                .push(model_to_mcp_brief(row));
+        }
+    }
+
+    Ok((skills_by_agent, mcps_by_agent))
+}
+
+/// 加载单个 agent 绑定的 skill 完整 DTO 列表（`SkillApiDTO`）。
+async fn load_bound_skill_dtos(state: &AppState, agent_id: i64) -> Result<Vec<SkillApiDTO>, ApiError> {
+    let bindings = AgentSkillBindingEntity::find()
+        .filter(agent_skill_binding::Column::AgentId.eq(agent_id))
+        .filter(agent_skill_binding::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    let ids: Vec<i64> = bindings.iter().map(|b| b.skill_id).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = AgentSkillEntity::find()
+        .filter(agent_skill::Column::Id.is_in(ids))
+        .filter(agent_skill::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    Ok(rows.iter().map(model_to_skill_dto).collect())
+}
+
+/// 加载单个 agent 绑定的 MCP server 完整 DTO 列表（`McpApiDTO`）。
+async fn load_bound_mcp_dtos(state: &AppState, agent_id: i64) -> Result<Vec<McpApiDTO>, ApiError> {
+    let bindings = AgentMcpBindingEntity::find()
+        .filter(agent_mcp_binding::Column::AgentId.eq(agent_id))
+        .filter(agent_mcp_binding::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    let ids: Vec<i64> = bindings.iter().map(|b| b.mcp_server_id).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = AgentMcpServerEntity::find()
+        .filter(agent_mcp_server::Column::Id.is_in(ids))
+        .filter(agent_mcp_server::Column::DeletedAt.is_null())
+        .all(&state.db)
+        .await?;
+    Ok(rows.iter().map(model_to_mcp_dto).collect())
+}
+
+/// 加载单个 agent 的完整绑定集（`SkillApiDTO` / `McpApiDTO`，含 tools 缓存）。
+async fn load_bound_full(
+    state: &AppState,
+    agent_id: i64,
+) -> Result<(Vec<SkillApiDTO>, Vec<McpApiDTO>), ApiError> {
+    let skills = load_bound_skill_dtos(state, agent_id).await?;
+    let mcps = load_bound_mcp_dtos(state, agent_id).await?;
+    Ok((skills, mcps))
+}
+
 // ── 独立 axum handler：get_def（装配只读视图）──
 
 /// GET /agent/{id}/def —— 装配只读视图（复用 AgentDef DTO，不触碰运行时）。
@@ -448,6 +596,46 @@ pub async fn get_agent_def(
     }
 
     Ok(Json(AgentDef { meta, skills, mcps }))
+}
+
+/// GET /agent/{id}/skills —— 查询 agent 绑定的 skill 列表（含 id，供前端展示/解绑）。
+///
+/// 返回 `SkillApiDTO`（含 snowflake→string 序列化的 `id`），绑定集不限定租户——
+/// 跨租户市场订阅的 skill 原本可能属于其他 owner/tenant（ADR-031 §12.2）。
+pub async fn list_agent_skills(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<Vec<SkillApiDTO>>, ApiError> {
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+
+    ensure_agent_belongs(&state, &auth, id).await?;
+
+    let skills = load_bound_skill_dtos(&state, id).await?;
+    Ok(Json(skills))
+}
+
+/// GET /agent/{id}/mcps —— 查询 agent 绑定的 MCP server 列表（含 id，供前端展示/解绑）。
+///
+/// 返回 `McpApiDTO`（含 snowflake→string 序列化的 `id`）。绑定仅限本租户语义已在
+/// bind 校验保证，此处按 mcp_server_id 取行（对齐 get_agent_def）。
+pub async fn list_agent_mcps(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<Vec<McpApiDTO>>, ApiError> {
+    let id: i64 = params
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+
+    ensure_agent_belongs(&state, &auth, id).await?;
+
+    let mcps = load_bound_mcp_dtos(&state, id).await?;
+    Ok(Json(mcps))
 }
 
 // ── 辅助函数 ──
@@ -625,5 +813,26 @@ fn model_to_mcp_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         last_synced_at: m.last_synced_at,
         owner_user_id: m.owner_user_id,
         visibility: Visibility::from_db_str(&m.visibility).unwrap_or_default(),
+    }
+}
+
+/// agent_skill Model → AgentSkillBrief（轻量摘要，供 agent 列表入口）
+fn model_to_skill_brief(m: &agent_skill::Model) -> AgentSkillBrief {
+    AgentSkillBrief {
+        id: m.id,
+        name: m.name.clone(),
+        description: m.description.clone(),
+        enabled: m.enabled,
+    }
+}
+
+/// agent_mcp_server Model → AgentMcpBrief（轻量摘要，供 agent 列表入口）
+fn model_to_mcp_brief(m: &agent_mcp_server::Model) -> AgentMcpBrief {
+    AgentMcpBrief {
+        id: m.id,
+        name: m.name.clone(),
+        description: m.description.clone(),
+        endpoint: m.endpoint.clone(),
+        enabled: m.enabled,
     }
 }

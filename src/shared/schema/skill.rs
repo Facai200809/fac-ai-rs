@@ -86,6 +86,8 @@ pub struct SkillMeta {
 /// Skill API 响应 DTO（不含 base_dir / location 等内部路径）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SkillApiDTO {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
     pub name: String,
     pub description: String,
