@@ -173,6 +173,8 @@ pub mod agent_mcp_server {
         status: String,
         last_error: Option<String>,
         last_synced_at: Option<i64>,
+        /// 握手拉取的工具清单缓存（JSONB 数组：McpToolInfo；未同步为 NULL）
+        tools: Option<Json>,
         /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
         owner_user_id: i64,
         /// 可见性（ADR-031，枚举 snake_case）：private | tenant（mcp 不上市场，无 global）

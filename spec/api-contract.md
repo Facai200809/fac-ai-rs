@@ -276,6 +276,8 @@ HTTP Request
 >
 > **create 连接测试**：`POST /mcp/create` 先做一次性 MCP 握手（initialize + tools/list）验证可达性，失败返回 422；成功后加密 auth_secret 落库。密钥明文 **MUST NOT** 入库或入日志。
 >
+> **tools 工具清单缓存**：`POST /mcp/create` 与 `GET /mcp/{id}/inspect` 握手时拉取 `tools/list` 并回写 `agent_mcp_servers.tools`（JSONB 缓存，元素为 `McpToolInfo`）；`/mcp/list`、`/mcp/{id}` 及 agent 绑定的 `McpApiDTO` 中的 `tools` 字段即此缓存，**可能过期**于实时握手，`inspect` 为实时校验并刷新。`McpToolInfo` 含 `name` / `description` / `input_schema`（工具参数 JSON Schema，`tools/list` 直通；无则为 null）。`McpApiDTO` 的 `id` 为雪花 ID，序列化为 string（ADR-015，见 §6）。
+>
 > **enable / disable / inspect 为非标准端点**：PUT 无请求体与 inspect 需独立 axum handler，在 `router.rs` 中手动注册路由。
 
 ### Agent 定义管理（`/agent` 、`/skill` / `/mcp` 可见性）
@@ -284,8 +286,8 @@ HTTP Request
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/agent/list` | 需要 | 分页查询 agent 定义（合并 tenant_id=0 平台级） |
-| GET | `/agent/{id}` | 需要 | 查询单条 agent 定义详情 |
+| GET | `/agent/list` | 需要 | 分页查询 agent 定义（合并 tenant_id=0 平台级），item 含绑定 skill/mcp 轻量摘要 |
+| GET | `/agent/{id}` | 需要 | 查询单条 agent 定义详情（含完整绑定集，`SkillApiDTO[]`/`McpApiDTO[]` 含 tools） |
 | POST | `/agent/create` | 需要 | 创建 agent 定义（owner=当前用户） |
 | PUT | `/agent/{id}` | 需要 | 更新 agent 定义（非空字段） |
 | DELETE | `/agent/{id}` | 需要 | 删除 agent 定义（软删 + 级联软删绑定） |
@@ -294,6 +296,8 @@ HTTP Request
 | PUT | `/agent/{id}/mcp/{server_id}` | 需要 | 绑定 mcp server（仅本租户，强拒 global） |
 | DELETE | `/agent/{id}/mcp/{server_id}` | 需要 | 从 agent 解绑 mcp server |
 | GET | `/agent/{id}/def` | 需要 | 装配只读视图（agent 定义 + 绑定 skill/mcp 元数据） |
+| GET | `/agent/{id}/skills` | 需要 | 绑定的 skill 列表（`SkillApiDTO[]` 含雪花 ID，供展示/解绑） |
+| GET | `/agent/{id}/mcps` | 需要 | 绑定的 mcp server 列表（`McpApiDTO[]` 含雪花 ID，供展示/解绑） |
 | PATCH | `/skill/{id}/visibility` | 需要 | 设置 skill 可见性（body：`{"visible":"private|tenant|global"}`） |
 | PATCH | `/mcp/{id}/visibility` | 需要 | 设置 mcp 可见性（body：`{"visible":"private|tenant"}`，拒绝 global） |
 
@@ -304,6 +308,8 @@ HTTP Request
 > **create 唯一性**：同租户 + 同 owner 下 agent `name` 唯一，重复 → **422（Validation）**。
 >
 > **get_def 为独立 handler**：`GET /agent/{id}/def` 复用 `AgentDef` DTO（meta + skills + mcps），仅供只读查看能力面，不触碰 LoopEngine 运行时。
+>
+> **list/detail 响应绑定集**：`GET /agent/list` 的 item 与 `GET /agent/{id}` 均含 `skills` / `mcps` 字段——list 为轻量摘要（`AgentSkillBrief[]` / `AgentMcpBrief[]`，仅 id + 展示字段），detail 为完整 DTO（含 tools 缓存）；绑定集中的雪花 ID 均序列化为 string（ADR-015），供前端解绑/详情定位。绑定缺失（原资源被删）时该资源跳过，单点不阻断。
 >
 > **可见性不改变加载**：`visibility` 只决定「用户是否有入口可关联该资源」，不影响运行时装配（装配只看绑定集与 `enabled`）。
 

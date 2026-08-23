@@ -73,6 +73,8 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 
 | m20260822_000001 | `m20260822_000001_agent_definitions.rs` | 增量：agent 定义模型落库（ADR-031 / plan 22 步骤 1）——建 `agent_defs` / `agent_skill_bindings` / `agent_mcp_bindings` 三表（各含 owner_user_id 与可见性/绑定字段 + 2 条索引；agent_defs 含部分唯一索引 uk_agent_defs_name）；`agent_skills` / `agent_mcp_servers` 各新增 `owner_user_id`（默认 0）+ `visibility`（默认 'tenant'）列；`chat_conversations` 新增可空 `agent_id` 列 + 1 条索引 |
 
+| m20260822_000002 | `m20260822_000002_mcp_tools_jsonb.rs` | 增量：`agent_mcp_servers` 新增 `tools` JSONB 列（create / inspect 握手拉取的工具清单缓存，可空）+ 无新索引 |
+
 ### 初始迁移（m000001）覆盖范围
 
 - 全部 11 张表的 `CREATE TABLE`

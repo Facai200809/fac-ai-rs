@@ -107,6 +107,8 @@ pub struct McpServerMeta {
 /// MCP server API 响应 DTO（不含 auth_secret 密文）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct McpApiDTO {
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
     pub id: i64,
     pub name: String,
     pub description: String,
@@ -117,6 +119,8 @@ pub struct McpApiDTO {
     pub status: String,
     pub last_error: Option<String>,
     pub last_synced_at: Option<i64>,
+    /// 握手拉取的工具清单缓存（None = 尚未同步）
+    pub tools: Option<Vec<McpToolInfo>>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -131,11 +135,13 @@ pub struct CreateMcpRequest {
     pub auth_secret: Option<String>,
 }
 
-/// MCP 工具清单项（inspect 返回）
+/// MCP 工具清单项（inspect 返回，也是 tools 缓存列的元素结构）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct McpToolInfo {
     pub name: String,
     pub description: String,
+    /// 参数 JSON Schema（tools/list 直通 inputSchema；无则为 NULL）
+    pub input_schema: Option<serde_json::Value>,
 }
 
 /// MCP inspect 响应

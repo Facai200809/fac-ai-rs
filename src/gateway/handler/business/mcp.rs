@@ -172,9 +172,9 @@ async fn create_server(
         ));
     }
 
-    // 连接测试
+    // 连接测试（握手 + tools/list，拉到工具清单供落库）
     let timeout = Duration::from_secs(state.tool_timeout_secs);
-    test_mcp_connection(&body.endpoint, plain_secret, timeout)
+    let tools = test_mcp_connection(&body.endpoint, plain_secret, timeout)
         .await
         .map_err(|e| ApiError::Validation(format!("连接测试失败: {e}")))?;
 
@@ -220,6 +220,7 @@ async fn create_server(
         visibility: Set("private".into()),
         last_error: Set(None),
         last_synced_at: Set(Some(now)),
+        tools: Set(Some(serde_json::to_value(&tools)?)),
         created_at: Set(now),
         updated_at: Set(now),
         deleted_at: Set(None),
@@ -310,12 +311,13 @@ pub async fn inspect_server(
 
     match test_mcp_connection(&endpoint, secret.as_deref(), timeout).await {
         Ok(tools) => {
-            // 回写成功状态
+            // 回写成功状态 + 工具清单缓存
             let now = base::now_millis();
             let mut active: agent_mcp_server::ActiveModel = model.into();
             active.status = Set("connected".into());
             active.last_error = Set(None);
             active.last_synced_at = Set(Some(now));
+            active.tools = Set(Some(serde_json::to_value(&tools)?));
             active.updated_at = Set(now);
             operator::update(&state.db, active).await.ok();
 
@@ -349,7 +351,7 @@ pub async fn inspect_server(
 // ── 辅助函数 ──
 
 /// Model → DTO 转换（不含 auth_secret）
-fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
+pub(crate) fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
     McpApiDTO {
         id: m.id,
         name: m.name.clone(),
@@ -361,6 +363,10 @@ fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
         status: m.status.clone(),
         last_error: m.last_error.clone(),
         last_synced_at: m.last_synced_at,
+        tools: m
+            .tools
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
@@ -494,6 +500,7 @@ async fn test_mcp_connection(
                 .as_ref()
                 .map(|d| d.to_string())
                 .unwrap_or_default(),
+            input_schema: Some(t.schema_as_json_value()),
         })
         .collect();
 

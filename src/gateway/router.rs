@@ -78,6 +78,14 @@ pub fn build_router(state: AppState) -> Router {
     router = router
         .route("/agent/{id}/def", axum::routing::get(agent::get_agent_def))
         .route(
+            "/agent/{id}/skills",
+            axum::routing::get(agent::list_agent_skills),
+        )
+        .route(
+            "/agent/{id}/mcps",
+            axum::routing::get(agent::list_agent_mcps),
+        )
+        .route(
             "/agent/{id}/skill/{skill_id}",
             axum::routing::put(agent::bind_skill),
         )

@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::agent::external::agentdef;
-use crate::shared::schema::agent::{AgentMeta, Visibility};
-use crate::shared::schema::skill::{SkillMeta, SkillSource, SkillTrustLevel};
+use crate::shared::schema::agent::{
+    AgentDetail, AgentListItem, AgentMcpBrief, AgentMeta, AgentSkillBrief, Visibility,
+};
+use crate::shared::schema::mcp::McpApiDTO;
+use crate::shared::schema::skill::{SkillApiDTO, SkillMeta, SkillSource, SkillTrustLevel};
 
 // ════════════════════════════════════════════════════════════════
 // Visibility —— 纯逻辑往返
@@ -43,11 +46,11 @@ fn visibility_默认值为租户可见() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// AgentMeta —— 序列化往返
+// AgentMeta —— 序列化（非对称：序列化输出 string，反序列化收 i64 数字）
 // ════════════════════════════════════════════════════════════════
 
 #[test]
-fn agent_meta_serde往返保持字段() {
+fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
     let meta = AgentMeta {
         id: 123,
         tenant_id: 7,
@@ -60,12 +63,124 @@ fn agent_meta_serde往返保持字段() {
         max_cost_usd: 2.5,
         enabled: true,
     };
-    let json = serde_json::to_string(&meta).expect("序列化失败");
-    let back: AgentMeta = serde_json::from_str(&json).expect("反序列化失败");
+    let json = serde_json::to_value(&meta).expect("序列化失败");
+    // ADR-015：响应 DTO 雪花 ID 序列化为 string，避免前端 JS 精度截断
+    assert!(json["id"].is_string(), "id 应为 string");
+    assert!(json["tenant_id"].is_string(), "tenant_id 应为 string");
+    assert!(json["owner_user_id"].is_string(), "owner_user_id 应为 string");
+    // 时间戳 / 小整数字段保持数字
+    assert_eq!(json["max_turns"], 50);
+    assert_eq!(json["max_cost_usd"], 2.5);
+
+    // 反序列化方向不配 deserialize_with，仍按 i64 数字解析（请求/装配侧不受影响）
+    let back: AgentMeta = serde_json::from_value(serde_json::json!({
+        "id": 123,
+        "tenant_id": 7,
+        "owner_user_id": 9,
+        "name": "材料撰写",
+        "description": "报告输出助手",
+        "system_prompt": "两阶段工作流",
+        "model": "gpt-4o",
+        "max_turns": 50,
+        "max_cost_usd": 2.5,
+        "enabled": true,
+    }))
+    .expect("反序列化失败");
     assert_eq!(back.id, meta.id);
     assert_eq!(back.owner_user_id, 9);
     assert_eq!(back.model, "gpt-4o");
     assert!(back.enabled);
+}
+
+// ════════════════════════════════════════════════════════════════
+// AgentListItem / AgentDetail —— detail/list 绑定集响应
+// ════════════════════════════════════════════════════════════════
+
+/// 构造 AgentMeta 测试实例
+fn sample_meta() -> AgentMeta {
+    AgentMeta {
+        id: 7_492_153_597_132_673_056,
+        tenant_id: 7,
+        owner_user_id: 9,
+        name: "材料撰写".into(),
+        description: "报告输出助手".into(),
+        system_prompt: "两阶段工作流".into(),
+        model: "gpt-4o".into(),
+        max_turns: 50,
+        max_cost_usd: 2.5,
+        enabled: true,
+    }
+}
+
+#[test]
+fn agent_list_item_meta平铺且绑定集轻量id为string() {
+    let item = AgentListItem {
+        meta: sample_meta(),
+        skills: vec![AgentSkillBrief {
+            id: 7_492_153_597_132_673_057,
+            name: "doc-agent".into(),
+            description: "文档助手".into(),
+            enabled: true,
+        }],
+        mcps: vec![AgentMcpBrief {
+            id: 7_492_153_597_132_673_058,
+            name: "mcp-server".into(),
+            description: "外部工具".into(),
+            endpoint: "https://mcp.example.com".into(),
+            enabled: true,
+        }],
+    };
+    let json = serde_json::to_value(&item).expect("序列化失败");
+    // #[serde(flatten)]：AgentMeta 字段平铺在顶层，不嵌套 meta 对象
+    assert!(
+        json.get("meta").is_none(),
+        "AgentMeta 应被 flatten，不应出现嵌套 meta 对象"
+    );
+    assert_eq!(json["id"], "7492153597132673056".to_string());
+    assert_eq!(json["name"], "材料撰写");
+    // 绑定集为数组，其 id 亦为 string
+    assert_eq!(json["skills"][0]["id"], "7492153597132673057".to_string());
+    assert_eq!(json["mcps"][0]["name"], "mcp-server");
+}
+
+#[test]
+fn agent_detail_完整绑定集含schema字段与id字符串() {
+    let detail = AgentDetail {
+        meta: sample_meta(),
+        skills: vec![SkillApiDTO {
+            id: 7_492_153_597_132_673_057,
+            name: "doc-agent".into(),
+            description: "文档助手".into(),
+            source: "tenant".into(),
+            trust: "medium".into(),
+            enabled: true,
+            version: "0.0.0".into(),
+            author: "unknown".into(),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+        }],
+        mcps: vec![McpApiDTO {
+            id: 7_492_153_597_132_673_058,
+            name: "mcp-server".into(),
+            description: "外部工具".into(),
+            endpoint: "https://mcp.example.com".into(),
+            transport: "streamable_http".into(),
+            auth_type: "none".into(),
+            enabled: true,
+            status: "connected".into(),
+            last_error: None,
+            last_synced_at: None,
+            tools: None,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+        }],
+    };
+    let json = serde_json::to_value(&detail).expect("序列化失败");
+    assert!(json.get("meta").is_none(), "meta 应被 flatten");
+    assert_eq!(json["id"], "7492153597132673056".to_string());
+    assert_eq!(json["skills"][0]["source"], "tenant");
+    assert_eq!(json["mcps"][0]["id"], "7492153597132673058".to_string());
+    assert!(json["mcps"][0]["tools"].is_null(), "tools None 应为 null");
 }
 
 // ════════════════════════════════════════════════════════════════

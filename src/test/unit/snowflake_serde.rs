@@ -8,7 +8,9 @@
 use crate::shared::schema::agent::ToolExecutionRecord;
 use crate::shared::schema::chat::{ContentBlock, Conversation, MessageRecord};
 use crate::shared::schema::memory::{MemoryRecord, MemoryZone};
+use crate::shared::schema::mcp::McpApiDTO;
 use crate::shared::schema::serde_helpers::{serialize_opt_snowflake_id, serialize_snowflake_id};
+use crate::shared::schema::skill::SkillApiDTO;
 use crate::shared::schema::system::{
     AccessLog, AgentLog, Group, LoginResponse, Tenant, User, UserRole,
 };
@@ -315,4 +317,74 @@ fn tool_execution_record_雪花id序列化为string() {
     assert!(json["id"].is_string());
     assert!(json["conversation_id"].is_string());
     assert!(json["turn"].is_number(), "turn 小整数保持数字");
+}
+
+// ── 资源类 DTO（plan 18/22 新增：MCP / Skill / Agent）──
+
+#[test]
+fn mcp_api_dto_id序列化为string() {
+    let dto = McpApiDTO {
+        id: SNOWFLAKE,
+        name: "codebase".into(),
+        description: "代码索引".into(),
+        endpoint: "https://mcp.example.com/sse".into(),
+        transport: "streamable_http".into(),
+        auth_type: "none".into(),
+        enabled: true,
+        status: "connected".into(),
+        last_error: None,
+        last_synced_at: Some(1_700_000_000_000),
+        tools: None,
+        created_at: 1_700_000_000_000,
+        updated_at: 1_700_000_000_001,
+    };
+    let json = serde_json::to_value(&dto).unwrap();
+    assert!(json["id"].is_string(), "/mcp/list 的 id 应为 string，否则前端精度截断回传后 inspect 查不到");
+    assert_eq!(json["id"], SNOWFLAKE.to_string());
+    // 时间戳保持数字
+    assert!(json["created_at"].is_number());
+    assert!(json["last_synced_at"].is_number(), "时间戳应保持数字");
+}
+
+#[test]
+fn skill_api_dto_id序列化为string() {
+    let dto = SkillApiDTO {
+        id: SNOWFLAKE,
+        name: "pdf".into(),
+        description: "PDF 处理".into(),
+        source: "tenant".into(),
+        trust: "medium".into(),
+        enabled: true,
+        version: "0.1.0".into(),
+        author: "alice".into(),
+        created_at: 1_700_000_000_000,
+        updated_at: 1_700_000_000_000,
+    };
+    let json = serde_json::to_value(&dto).unwrap();
+    assert!(json["id"].is_string(), "/skill/list 的 id 应为 string");
+    assert_eq!(json["id"], SNOWFLAKE.to_string());
+    assert!(json["created_at"].is_number(), "时间戳应保持数字");
+}
+
+#[test]
+fn agent_meta_id雪花id序列化为string() {
+    let meta = crate::shared::schema::agent::AgentMeta {
+        id: SNOWFLAKE,
+        tenant_id: SNOWFLAKE,
+        owner_user_id: SNOWFLAKE,
+        name: "材料撰写".into(),
+        description: "报告输出助手".into(),
+        system_prompt: "工作流".into(),
+        model: "gpt-4o".into(),
+        max_turns: 50,
+        max_cost_usd: 2.5,
+        enabled: true,
+    };
+    let json = serde_json::to_value(&meta).unwrap();
+    assert!(json["id"].is_string(), "/agent/list 的 id 应为 string");
+    assert!(json["tenant_id"].is_string(), "tenant_id 应为 string");
+    assert!(json["owner_user_id"].is_string(), "owner_user_id 应为 string");
+    // 小整数 / 浮点保持数字
+    assert!(json["max_turns"].is_number());
+    assert!(json["max_cost_usd"].is_number());
 }
