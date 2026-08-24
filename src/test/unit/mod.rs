@@ -34,6 +34,7 @@
 //! - [`cancel`]：RunCancel 协作式停止协调器（ADR-025，令牌语义 / watcher 生命周期）。
 //! - [`migration_agent_def`]：agent 定义迁移登记完整性（ADR-031，plan 22 步骤 1）。
 //! - [`agentdef`]：agentdef 装配（Visibility 往返 / materialize_skills 沙箱拷贝 / resolve_def 活体查询）。
+//! - [`agent_runtime_cfg`]：resolve_runtime_cfg 装配决策（模型优先级 / 归属降级 / 空 model 强约束，plan 23 步骤 3）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -76,6 +77,7 @@ pub mod skill;
 pub mod mcp;
 pub mod mcp_store;
 pub mod agentdef;
+pub mod agent_runtime_cfg;
 pub mod migration_agent_def;
 pub mod chat_handler;
 pub mod sse_bridge;

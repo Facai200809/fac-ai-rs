@@ -19,3 +19,6 @@ pub mod chat_stop_smoke;
 
 #[cfg(test)]
 pub mod mcp_doc_smoke;
+
+#[cfg(test)]
+pub mod conversation_create_agent_binding;

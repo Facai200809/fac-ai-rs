@@ -93,26 +93,61 @@ impl AgentSession {
 
     /// 创建持久化会话（关联 DB conversation，演进重构步骤 5 挂起恢复前提）
     ///
-    /// 连接 DB 解析 conversation 身份，消息/审计/快照经 checkpoint 落盘，
+    /// 连接 DB 解析 conversation 身份与绑定 agent（ADR-032），装配按会话绑定的
+    /// ability 面：provider 的 model（agent/conversation 覆盖）、技能、MCP 绑定集、
+    /// base_prompt 与预算；未绑定则维持现状装配。消息/审计/快照经 checkpoint 落盘，
     /// 流式事件发布到 Redis。conversation 需已存在（由调用方创建）。
     pub async fn new_persistent(cfg: &AppConfig, conversation_id: i64) -> anyhow::Result<Self> {
-        let provider = crate::agent::provider::build_provider(&cfg.agent.llm)?;
         let hooks = build_hooks();
 
         let db = crate::shared::db::connector::connect(&cfg.database).await?;
+        // ① 会话上下文：解析 tenant/user/agent_id/model（含绑定 agent，ADR-032）
         let ctx = crate::agent::store::ConversationContext::new(db.clone(), conversation_id).await?;
-        // 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
+        // ② 装配决策：绑定 agent / 模型覆盖 / base_prompt / 预算
+        let rt = crate::agent::resolve_runtime_cfg(
+            &ctx,
+            cfg.agent.max_turns,
+            cfg.agent.max_cost_usd,
+        )
+        .await?;
+        // ③ provider 按模型覆盖构造（绑定 → agent.model；未绑定 → conversation.model / cfg 默认）
+        let provider = crate::agent::provider::build_provider_with_model(
+            &cfg.agent.llm,
+            rt.model_override.as_deref(),
+        )?;
+        // ④ 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
         let mut registry = build_registry(cfg, Some(db.clone()));
-        // 技能装配（持久化模式合并租户技能；失败不阻断）
-        let skills = crate::agent::build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?;
 
+        // ⑥ session 用 rt.base_prompt / rt 预算（而非固定 MASTER + cfg 默认）
         let mut session = Session::new(
-            session_config(cfg),
+            SessionConfig {
+                system_prompt: rt.base_prompt.clone(),
+                workspace_root: PathBuf::from(&cfg.agent.workspace),
+                max_turns: rt.max_turns,
+                max_cost_usd: rt.max_cost_usd,
+                tool_timeout_secs: cfg.agent.tool_timeout_secs,
+                compaction_threshold: cfg.agent.compaction_threshold,
+            },
             conversation_id,
             ctx.tenant_id(),
             ctx.user_id(),
         );
         session.ensure_workspace().await?;
+
+        // ⑤ 技能装配：绑定 → materialize_skills + build_skills_for_bound；未绑定 → 租户全量现状
+        let skills = match &rt.agent_def {
+            Some(def) => {
+                let materialized = crate::agent::external::agentdef::materialize_skills(
+                    &session.workspace,
+                    &def.skills,
+                )
+                .await?;
+                crate::agent::build_skills_for_bound(cfg, &mut registry, materialized).await?
+            }
+            None => {
+                crate::agent::build_skills(cfg, &mut registry, Some(&db), ctx.tenant_id()).await?
+            }
+        };
 
         // 持久化模式用 RedisStreamSink——流式事件发布到 redis pub/sub
         // 旧 ArtifactSink 三段式产物事件机制已废弃（ADR-028 取代 ADR-013，决策 4）：
@@ -124,6 +159,7 @@ impl AgentSession {
         );
 
         let mut ctx_cfg = ctx_config(cfg);
+        ctx_cfg.base_prompt = rt.base_prompt;
         ctx_cfg.skills = skills;
         let mut engine = LoopEngine::new(
             provider,
@@ -133,9 +169,10 @@ impl AgentSession {
             sink,
             ctx_cfg,
         );
-        // MCP 装配（对齐 build_persistent_engine；纯内存模式不装配——无 DB 连接）
+        // MCP 装配（ADR-032）：绑定 → 仅 agent 绑定集；未绑定 → tenant 全量（现状）
         if cfg.agent.mcp_enable {
-            engine.enable_mcp(cfg, None);
+            let bound = rt.agent_def.as_ref().map(|def| def.mcps.clone());
+            engine.enable_mcp(cfg, bound);
         }
         // 协作式停止装配（ADR-025）：RunCancel 复用 RedisStreamSink 同池；
         // engine 与 AgentSession 共享同一 Arc（engine 安全点检查 / chat 挂 watcher）

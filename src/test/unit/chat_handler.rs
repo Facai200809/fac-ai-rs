@@ -5,6 +5,7 @@
 //! - build_extra：AG-UI 扩展字段打包逻辑（有/无 extra 场景）
 //! - job_type 判定：resume 存在 → "resume"，否则 → "run"
 //! - ChatAcceptResponse：POST /chat 受理响应序列化（雪花 ID string，ADR-015/026）
+//! - agent_id 绑定 DTO（ADR-032）：CreateConversationRequest 反序列化 / Conversation 序列化为 string
 
 use crate::gateway::handler::business::chat::{build_extra, extract_input_text};
 use crate::shared::schema::agui::{AguiMessage, ResumeEntry, RunAgentInput};
@@ -257,6 +258,71 @@ fn 停止响应_round_trip字段名snake_case() {
 }
 
 // ── ChatAcceptResponse 受理响应序列化（ADR-026 纯触发）──
+
+#[test]
+fn 创建对话请求_agent_id可选反序列化() {
+    use crate::shared::schema::chat::CreateConversationRequest;
+    // 带 agent_id 反序列化成功
+    let with: CreateConversationRequest = serde_json::from_str(
+        r#"{"title": "t", "model": "m", "agent_id": 742953}"#,
+    )
+    .expect("带 agent_id 应反序列化成功");
+    assert_eq!(with.agent_id, Some(742953));
+    // 不带 agent_id → None（维持现状，不强制绑定）
+    let without: CreateConversationRequest =
+        serde_json::from_str(r#"{"title": "t", "model": "m"}"#).expect("缺 agent_id 应成功");
+    assert!(without.agent_id.is_none());
+}
+
+#[test]
+fn 对话DTO_agent_id序列化为string() {
+    use crate::shared::schema::chat::Conversation;
+    let conv = Conversation {
+        id: 1,
+        tenant_id: 0,
+        user_id: 1,
+        title: "t".into(),
+        model: "m".into(),
+        system_prompt: None,
+        status: "active".into(),
+        max_turns: 0,
+        max_cost_usd: 0.0,
+        total_turns: 0,
+        total_cost_usd: 0.0,
+        artifact_paths: vec![],
+        agent_id: Some(742953),
+        created_at: 0,
+        updated_at: 0,
+    };
+    // ADR-015：雪花 ID 序列化为 string，避免前端 JS 精度截断（snake_case 对齐其他字段）
+    let json = serde_json::to_value(&conv).expect("序列化失败");
+    assert_eq!(json["agent_id"], "742953", "agent_id 应序列化为 string");
+    assert_eq!(json["id"], "1");
+}
+
+#[test]
+fn 对话DTO_agent_id为none序列化为null() {
+    use crate::shared::schema::chat::Conversation;
+    let conv = Conversation {
+        id: 1,
+        tenant_id: 0,
+        user_id: 1,
+        title: "t".into(),
+        model: "m".into(),
+        system_prompt: None,
+        status: "active".into(),
+        max_turns: 0,
+        max_cost_usd: 0.0,
+        total_turns: 0,
+        total_cost_usd: 0.0,
+        artifact_paths: vec![],
+        agent_id: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let json = serde_json::to_value(&conv).expect("序列化失败");
+    assert!(json.get("agent_id").unwrap().is_null(), "未绑定 agent 应为 null");
+}
 
 #[test]
 fn 受理响应_雪花id序列化为string() {

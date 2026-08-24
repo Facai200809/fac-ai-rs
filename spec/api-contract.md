@@ -174,12 +174,16 @@ HTTP Request
 | PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
-> **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model` / `system_prompt`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
+> **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model` / `system_prompt` / `agent_id?`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
+>
+> **可选 `agent_id`**（ADR-032 决策 1）：请求体 `agent_id?: i64`（十进制）——`None` = 不绑定，保持现状装配；`Some(id)` = 该会话按绑定的 agent 装配 skill / mcp / model / custom_system_prompt。绑定 agent **MUST** 存在、`enabled = true` 且归属匹配（`tenant_id == 当前租户` 且 `owner_user_id ∈ {AuthUser.user_id, 0}`），否则创建返回校验错误；Disable 或越权 agent 创建失败。
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
 > `artifact_paths: string[]`（会话级产物路径索引，`text[]` 列映射，write_file 成功追加，ADR-028 决策 2）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
+>
+> **`agent_id` 响应字段**：Conversation 响应体含 `agent_id?: string`（雪花 ID 序列化为 string，ADR-015；`null` = 未绑定 agent）。绑定后该会话后续每轮 `/chat` 均按该 agent 装配（ADR-032 决策 1），不随输入变化。
 >
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >

@@ -319,11 +319,15 @@ pub struct Conversation {
     pub total_cost_usd: f64,
     /// 会话级产物路径索引（text[]，write_file 成功追加；默认空数组，ADR-028 决策 2）
     pub artifact_paths: Vec<String>,
+    /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
+    #[schema(value_type = String)]
+    pub agent_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
-    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, created_at, updated_at
+    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, agent_id, created_at, updated_at
 });
 
 /// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）
@@ -398,6 +402,8 @@ pub struct CreateConversationRequest {
     pub title: String,
     pub model: String,
     pub system_prompt: Option<String>,
+    /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
+    pub agent_id: Option<i64>,
 }
 
 /// 更新对话请求（所有字段可选，未提供的不更新）

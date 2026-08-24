@@ -261,6 +261,114 @@ async fn resolve_agent_for_conversation(
     }
 }
 
+/// 会话级运行时装配决策（ADR-032）。`agent_def = None` 表示未绑定/降级为现状。
+pub(crate) struct AgentRuntimeCfg {
+    /// 解析到的 agent 定义（None = 未绑定或降级，走现状装配）
+    pub agent_def: Option<crate::shared::schema::agent::AgentDef>,
+    /// 最终 base 系统提示词
+    pub base_prompt: String,
+    /// 轮次上限（0 = 无限制
+    pub max_turns: usize,
+    /// 成本上限（美元，0 = 无限制）
+    pub max_cost_usd: f64,
+    /// 模型覆盖（Some = 用此模型构建 provider；None = 用 cfg 默认）
+    pub model_override: Option<String>,
+}
+
+/// 解析会话运行时装配决策（worker 在线链路主链路装配源）。
+///
+/// 模型优先级（ADR-032 决策 3）：
+///   绑定且 agent.model 非空 → `Some(agent.model)`
+///   绑定但 agent.model 为空 → `Err`（强约束，不静默回退）
+///   未绑定 → conversation.model 非空 → `Some`；否则 `None`（调用方用 cfg 默认）。
+///
+/// 归属门禁（深路径权威校验，与 create 的 API 校验构成双层保险）：
+/// 绑定 agent 必须 `meta.tenant_id == ctx.tenant_id()` 且 `owner_user_id ∈ {ctx.user_id(), 0}`；
+/// 不符 → 警告并降级为未绑定（保证会话可跑，仅空 model 属产品过错升为 Err）。
+pub(crate) async fn resolve_runtime_cfg(
+    ctx: &store::ConversationContext,
+    default_max_turns: usize,
+    default_max_cost_usd: f64,
+) -> anyhow::Result<AgentRuntimeCfg> {
+    let unbound = |model_override: Option<String>| AgentRuntimeCfg {
+        agent_def: None,
+        base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
+        max_turns: default_max_turns,
+        max_cost_usd: default_max_cost_usd,
+        model_override,
+    };
+
+    let Some(agent_id) = ctx.agent_id() else {
+        // 未绑定：现状装配。model 取 conversation.model（非空才覆盖）
+        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
+        return Ok(unbound(override_model));
+    };
+
+    // 解析 agent 定义（resolve_def 内置禁用/软删降级为 None）
+    let def = match external::agentdef::resolve_def(ctx.db(), agent_id).await {
+        Ok(def) => def,
+        Err(e) => {
+            tracing::warn!(agent_id, error = %e, "agent 定义解析失败，装配降级为无绑定");
+            None
+        }
+    };
+
+    let Some(def) = def else {
+        // 禁用/软删/解析失败 → 视同未绑定，但 model 仍按 conversation.model
+        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
+        return Ok(unbound(override_model));
+    };
+
+    // 归属加固（worker 权威门禁）：越权 → 警告并降级未绑定
+    let owned = def.meta.tenant_id == ctx.tenant_id()
+        && (def.meta.owner_user_id == ctx.user_id() || def.meta.owner_user_id == 0);
+    if !owned {
+        tracing::warn!(
+            agent_id,
+            tenant_id = def.meta.tenant_id,
+            owner_user_id = def.meta.owner_user_id,
+            "agent 归属不符，装配降级为无绑定"
+        );
+        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
+        return Ok(unbound(override_model));
+    }
+
+    // 空 model 强约束（ADR-032 决策 3）：绑定但 model 为空 → 装配期报错
+    if def.meta.model.trim().is_empty() {
+        anyhow::bail!("agent {agent_id} model 为空，无法装配");
+    }
+
+    // base_prompt 合成：MASTER + 追加 agent custom_system_prompt（对齐既有 build_persistent_engine）
+    let base_prompt = if def.meta.system_prompt.trim().is_empty() {
+        MASTER_SYSTEM_PROMPT.to_string()
+    } else {
+        format!(
+            "{MASTER_SYSTEM_PROMPT}\n\n# 用户自定义指令\n{}",
+            def.meta.system_prompt
+        )
+    };
+    // 在移动 def 前克隆 model 与派生预算值（绑定 agent 的 model 必填非空，ADR-032 决策 3）
+    let model_override = def.meta.model.clone();
+    let max_turns = if def.meta.max_turns > 0 {
+        def.meta.max_turns as usize
+    } else {
+        default_max_turns
+    };
+    let max_cost_usd = if def.meta.max_cost_usd > 0.0 {
+        def.meta.max_cost_usd
+    } else {
+        default_max_cost_usd
+    };
+
+    Ok(AgentRuntimeCfg {
+        agent_def: Some(def),
+        base_prompt,
+        max_turns,
+        max_cost_usd,
+        model_override: Some(model_override),
+    })
+}
+
 /// 恢复挂起的 run（演进重构步骤 5）
 ///
 /// 决策经 `agent_resume_decisions` 表提交后，按持久化模式重跑 run 主流程
