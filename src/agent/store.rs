@@ -40,6 +40,8 @@ pub struct ConversationContext {
     user_id: i64,
     /// 缓存的绑定 agent 定义 ID（从 conversation 记录一次性解析；None = 无 agent 绑定）
     agent_id: Option<i64>,
+    /// 缓存的会话级 model（从 conversation 记录一次性解析；未绑定 agent 时生效）
+    model: String,
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -139,6 +141,7 @@ impl ConversationContext {
             tenant_id: conv.tenant_id,
             user_id: conv.user_id,
             agent_id: conv.agent_id,
+            model: conv.model,
         })
     }
 
@@ -155,6 +158,11 @@ impl ConversationContext {
     /// 获取绑定的 agent 定义 ID（None = 无 agent 绑定，走现状装配）
     pub fn agent_id(&self) -> Option<i64> {
         self.agent_id
+    }
+
+    /// 获取会话级 model（未绑定 agent 时生效；可能为空，由 resolver 决定兜底）
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// 获取数据库连接（只读引用）

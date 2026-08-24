@@ -47,6 +47,21 @@ pub fn build_provider(cfg: &LlmConfig) -> anyhow::Result<Box<dyn LlmProvider>> {
     Ok(Box::new(core::GenaiProvider::from_config(cfg)?))
 }
 
+/// 构造 Provider，可选择用 `model_override` 覆盖配置里的默认 model（ADR-032）。
+///
+/// - `Some(model)` 且非空 → 以该 model 构建；`None` 或空串 → 用 `cfg.model`。
+/// - 不修改调用方传入的 `cfg`（内部 clone + 局部替换保证并发隔离）。
+pub fn build_provider_with_model(
+    cfg: &LlmConfig,
+    model_override: Option<&str>,
+) -> anyhow::Result<Box<dyn LlmProvider>> {
+    let mut cfg = cfg.clone();
+    if let Some(m) = model_override.filter(|s| !s.is_empty()) {
+        cfg.model = m.to_owned();
+    }
+    build_provider(&cfg)
+}
+
 /// Demo 调度入口——验证 genai 连通性
 ///
 /// `demo` 参数选择验证场景：`chat`（默认）/ `tool` / `structured`。

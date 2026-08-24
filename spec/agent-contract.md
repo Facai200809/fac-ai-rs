@@ -153,6 +153,20 @@ StepEnd checkpoint()（唯一写入口，单事务：
 - 同一套 LoopEngine 代码 **MUST** 能同时跑两种模式，不允许用条件编译或分支裁剪核心逻辑。
 - 持久化模式下，agent 层 **MUST NOT** 直接操作 `tenant_id` / `user_id`，身份信息由 `ConversationContext` 一次性解析并缓存。
 
+### 会话绑定 Agent 装配（ADR-032）
+
+持久化模式（`AgentSession::new_persistent`）启动时按 `conversation.agent_id` 决定装配：
+
+- **绑定 agent**（`conversation.agent_id = Some`）时，运行时 **MUST** 按绑定 agent 定义装配：
+  - provider **MUST** 以 `agent.model` 构建（**必填非空**）；技能按 `agent.skill` 绑定集、MCP 按 `agent.mcp` 绑定集装配（§12.3）；
+  - base_prompt **MUST** 在 MASTER 基础上追加 `agent.custom_system_prompt`；
+  - 预算 **MUST** 在 `agent.max_turns` / `agent.max_cost_usd` 非 0 时以其为准，否则回退会话/全局默认。
+  - **强约束**（ADR-032 决策 3）：绑定 agent 但 `model` 为空 → 装配期报错，**MUST NOT** 静默回退。
+- **未绑定 agent**（`None`）时，维持现状：租户全量 mcp/skill + MASTER base_prompt + `conversation.model`→全局默认兜底。
+- **模型优先级**（ADR-032 决策 3）：`agent.model`（绑定且非空）> `conversation.model`（未绑定时）> `cfg.agent.llm.model`（全局默认）。
+- **归属门禁**（ADR-032 决策 1 安全约束）：绑定 agent 必须 `tenant_id == conversation.tenant_id` 且 `owner_user_id ∈ {user_id, 0}`——API 层建会话时校验（越权创建失败）；运行时 resolver 复校验，不符则 **warn + 降级为未绑定**（保证会话可跑，仅空 model 属产品过错升为 Err）。
+- 绑定粒度：**创建对话时一次绑定**，该会话后续每轮 `/chat` 均使用该 agent（ADR-032 决策 1），不随输入变化。
+
 ---
 
 ## 3. Tool 系统

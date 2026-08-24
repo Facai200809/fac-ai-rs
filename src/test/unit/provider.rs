@@ -12,11 +12,67 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures::StreamExt;
 
 use crate::agent::provider::core::calculate_cost;
-use crate::agent::provider::{LlmProvider, NoopSink, ProviderResponse, StopReason, StreamEventSink};
+use crate::agent::provider::{
+    build_provider_with_model, LlmProvider, NoopSink, ProviderResponse, StopReason,
+    StreamEventSink,
+};
+use crate::shared::config::loader::LlmConfig;
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall};
 use crate::shared::schema::stream::AgentStreamEvent;
 use genai::chat::Usage;
 use serde_json::json;
+
+// ── build_provider_with_model（模型覆盖，ADR-032） ───────────
+
+/// 构造合法的 LLM 配置（build_client 只构造 client，不联网）
+fn llm_cfg(provider: &str, model: &str) -> LlmConfig {
+    LlmConfig {
+        base_url: "http://127.0.0.1:1/v1".into(),
+        provider: provider.into(),
+        api_key: "test-key".into(),
+        model: model.into(),
+    }
+}
+
+#[test]
+fn build_provider_with_model_覆盖非空模型成功() {
+    let cfg = llm_cfg("openai", "gpt-4o");
+    let provider = build_provider_with_model(&cfg, Some("gpt-4o-mini")).expect("构造失败");
+    // 返回的可构建 provider 非空（不联网，仅构造 client）
+    let _ = provider;
+}
+
+#[test]
+fn build_provider_with_model_none用cfg默认() {
+    let cfg = llm_cfg("deepseek", "deepseek-chat");
+    let provider = build_provider_with_model(&cfg, None).expect("None 覆盖应退回 cfg.model");
+    let _ = provider;
+}
+
+#[test]
+fn build_provider_with_model_空串用cfg默认() {
+    let cfg = llm_cfg("openai", "gpt-4o");
+    let provider =
+        build_provider_with_model(&cfg, Some("")).expect("空串覆盖应退回 cfg.model");
+    let _ = provider;
+}
+
+#[test]
+fn build_provider_with_model_不改调用方cfg() {
+    let cfg = llm_cfg("openai", "gpt-4o");
+    let _ = build_provider_with_model(&cfg, Some("gpt-5")).expect("构造失败");
+    // 覆盖是 clone + 局部替换，调用方 cfg.model 保持不变
+    assert_eq!(cfg.model, "gpt-4o");
+}
+
+#[test]
+fn build_provider_with_model_未知provider仍返回错误() {
+    let cfg = llm_cfg("unknown-provider", "gpt-4o");
+    assert!(
+        build_provider_with_model(&cfg, Some("gpt-5")).is_err(),
+        "未知 provider 构造应失败"
+    );
+}
 
 // ── StopReason ────────────────────────────────────────────
 

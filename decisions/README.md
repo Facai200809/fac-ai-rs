@@ -47,6 +47,7 @@
 | 029 | [MCP Doc Resource Server](./029-mcp-doc-resource-server.md) | Accepted | 2026-08-16 | gateway 接口文档 MCP，openapi 驱动，重启即更新 |
 | 030 | [reasoning 内嵌持久化进 assistant 消息](./030-reasoning-embedded-persistence.md) | Accepted | 2026-08-19 | reasoning 内嵌 assistant content 落库，历史可还原 |
 | 031 | [用户自定义 Agent 与资源资产模型](./031-agent-resource-asset-model.md) | Accepted | 2026-08-22 | agent定义：owner归属/可见性/绑定表/运行时拷贝；取代008 |
+| 032 | [对话启动按会话绑定 Agent](./032-agent-bound-conversation-launch.md) | Accepted | 2026-08-24 | 每对话绑定一次，未绑定维持现状，模型优先级 agent>conversation>全局 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
