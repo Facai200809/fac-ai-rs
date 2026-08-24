@@ -110,6 +110,7 @@ HTTP Request
 - `make_active` 闭包接收 `(&AppState, &AuthUser, &RequestBody)`，返回 `ActiveModel`。
 - **MUST** 调用 `req.auth()` 获取认证用户（无有效 token → 401）。
 - 多租户表 **MUST** 从 `AuthUser.tenant_id` 填充 `tenant_id`，**MUST NOT** 从请求体读取。
+  - **唯一例外**：`POST /tenant/rebind-user`（变更绑定，仅超级管理员）。其为跨租户平台操作，租户归属由操作方显式指定，不适用上述「从 AuthUser 取」规则。
 - 绑定用户归属的资源（如 conversation）**MUST** 从 `AuthUser.user_id` 填充 `user_id`，**MUST NOT** 从请求体读取（ADR-016）。
 - 成功返回 `200` + DTO（含自动生成的 `id` / 时间戳）。
 
@@ -187,6 +188,8 @@ HTTP Request
 
 ### 租户管理（`/tenant`）
 
+> **权限**：`/tenant` 前缀整体属于 `SUPER_ADMIN_PATHS`，仅超级管理员可访问（跨租户平台级操作）。
+
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
 | GET | `/tenant/list` | 需要 | 分页查询租户，支持 `status` 过滤 |
@@ -194,6 +197,7 @@ HTTP Request
 | POST | `/tenant/create` | 需要 | 创建租户（根实体，无 tenant_id） |
 | PUT | `/tenant/{id}` | 需要 | 更新租户（name / status） |
 | DELETE | `/tenant/{id}` | 需要 | 删除租户（软删） |
+| POST | `/tenant/rebind-user` | 需要 | 变更用户租户绑定（仅超级管理员）。请求体 `{ user_id, tenant_id }`，仅改 `tenant_id`，不改角色等其它字段；目标用户/租户均需存在，否则 404 |
 
 ### 用户管理（`/user`）
 

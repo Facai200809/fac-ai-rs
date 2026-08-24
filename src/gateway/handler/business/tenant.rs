@@ -4,15 +4,59 @@
 
 // selfcheck:ignore-coverage
 
-use sea_orm::Set;
+use futures::future::BoxFuture;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 
+use crate::gateway::error::ApiError;
 use crate::gateway::handler::view::{active_from_body, Create, Delete, Detail, List, Update};
-use crate::gateway::handler::Namespace;
+use crate::gateway::handler::{Endpoint, Namespace, NoQuery, Req};
 use crate::gateway::AppState;
-use crate::shared::models::system::tenant;
-use crate::shared::schema::system::{CreateTenantRequest, Tenant, UpdateTenantRequest};
+use crate::shared::db::{operator, reader};
+use crate::shared::models::system::{tenant, user};
+use crate::shared::schema::system::{
+    CreateTenantRequest, RebindUserRequest, Tenant, UpdateTenantRequest, User,
+};
 
-/// 租户资源路由组，包含完整 CRUD（声明式 View）。
+/// 变更用户租户绑定 handler（自定义，仅超级管理员）。
+///
+/// 校验目标用户与目标租户均存在后，仅更新 `tenant_id`，不改角色等其它字段。
+/// 该接口挂在 `/tenant` 命名空间下，天然落入 `SUPER_ADMIN_PATHS` 权限范围。
+fn rebind_user_handler(
+    state: AppState,
+    req: Req<RebindUserRequest, NoQuery>,
+) -> BoxFuture<'static, Result<User, ApiError>> {
+    Box::pin(async move {
+        let body = req.body();
+
+        // 校验目标用户存在（含软删过滤）
+        let user_model = reader::one(
+            &state.db,
+            user::Entity::find()
+                .filter(user::Column::Id.eq(body.user_id))
+                .filter(user::Column::DeletedAt.is_null()),
+        )
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("用户 {} 不存在", body.user_id)))?;
+
+        // 校验目标租户存在，避免产生悬空的 tenant_id
+        reader::one(
+            &state.db,
+            tenant::Entity::find_by_id(body.tenant_id)
+                .filter(tenant::Column::DeletedAt.is_null()),
+        )
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("租户 {} 不存在", body.tenant_id)))?;
+
+        // 仅变更租户绑定
+        let mut active: user::ActiveModel = user_model.into();
+        active.tenant_id = Set(body.tenant_id);
+
+        let model = operator::update(&state.db, active).await?;
+        Ok(User::from(model))
+    })
+}
+
+/// 租户资源路由组，包含完整 CRUD（声明式 View）+ 跨租户平台操作。
 pub fn group() -> Namespace<AppState> {
     let list = List::<tenant::Entity, Tenant>::new()
         .filters(vec!["status"])
@@ -40,10 +84,14 @@ pub fn group() -> Namespace<AppState> {
 
     let delete = Delete::<tenant::Entity, Tenant>::new().description("删除租户");
 
+    let rebind_user =
+        Endpoint::new("/rebind-user", "POST", "变更用户租户绑定（仅超级管理员）", rebind_user_handler);
+
     Namespace::new("tenant", "租户管理接口", "/tenant")
         .endpoint(list)
         .endpoint(detail)
         .endpoint(create)
         .endpoint(update)
         .endpoint(delete)
+        .endpoint(rebind_user)
 }
