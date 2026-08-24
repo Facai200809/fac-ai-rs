@@ -48,8 +48,7 @@ use super::skill::model_to_dto as model_to_skill_dto;
 
 /// Agent 定义资源路由组。
 ///
-/// list / detail / create / update / delete / bind / unbind 通过 Endpoint 注册；
-/// get_def（装配只读视图，需聚合绑定技能/mcp）为独立 axum handler，在 router.rs 中手动挂载。
+/// list / detail / create / update / delete / def / bind / unbind 均通过 Endpoint 注册。
 pub fn group() -> Namespace<AppState> {
     Namespace::new("agent", "Agent 定义管理接口", "/agent")
         .endpoint(Endpoint::new(
@@ -82,11 +81,37 @@ pub fn group() -> Namespace<AppState> {
             "删除 agent 定义（软删）",
             |s, r| Box::pin(delete_agent(s, r)),
         ))
+        .endpoint(Endpoint::new(
+            "/{id}/def",
+            "GET",
+            "装配只读视图（定义 + 绑定 skill/mcp 元数据）",
+            |s, r| Box::pin(get_agent_def(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/skill/{skill_id}",
+            "PUT",
+            "绑定 skill 到 agent（可见性门槛判定）",
+            |s, r| Box::pin(bind_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/skill/{skill_id}",
+            "DELETE",
+            "从 agent 解绑 skill（软删绑定行）",
+            |s, r| Box::pin(unbind_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/mcp/{server_id}",
+            "PUT",
+            "绑定 mcp server（仅本租户，强拒 global）",
+            |s, r| Box::pin(bind_mcp(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/mcp/{server_id}",
+            "DELETE",
+            "从 agent 解绑 mcp server",
+            |s, r| Box::pin(unbind_mcp(s, r)),
+        ))
 }
-
-// bind / unbind（PUT/DELETE + 无请求体）不再经 Endpoint 框架：
-// `NoBody + NoQuery` 的 register 仅支持 GET/DELETE，PUT 会 panic（endpoint.rs 红线）。
-// 与 mcp enable/disable 先例一致，改为独立 axum handler，在 router.rs 中手动挂载。
 
 // ── 查询 / 路径参数 ──
 
@@ -99,10 +124,24 @@ struct AgentListQuery {
     per_page: Option<u64>,
 }
 
-/// 路径参数 {id}（detail / update / delete）
+/// 路径参数 {id}（detail / update / delete / def）
 #[derive(Deserialize)]
 struct IdPath {
     id: i64,
+}
+
+/// 绑定/解绑路径参数（{id} + {skill_id}）
+#[derive(Deserialize)]
+struct SkillBindPath {
+    id: i64,
+    skill_id: i64,
+}
+
+/// 绑定/解绑路径参数（{id} + {server_id}）
+#[derive(Deserialize)]
+struct McpBindPath {
+    id: i64,
+    server_id: i64,
 }
 
 // ── Endpoint handler：CRUD ──
@@ -286,23 +325,18 @@ async fn delete_agent(state: AppState, req: Req<NoBody, NoQuery>) -> Result<Agen
     Ok(meta)
 }
 
-// ── 独立 axum handler：绑定管理（PUT / DELETE + 无请求体）──
+// ── Endpoint handler：绑定管理（PUT / DELETE + 无请求体）──
 
 /// 绑定 skill 到 agent（可见性门槛：Private 仅本人/平台可绑；Tenant/Global 可绑）
 /// PUT /agent/{id}/skill/{skill_id}
-pub async fn bind_skill(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-) -> Result<Json<AgentMeta>, ApiError> {
-    let skill_id: i64 = params
-        .get("skill_id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 skill_id 参数".into()))?;
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn bind_skill(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentMeta, ApiError> {
+    let auth = req.auth()?;
+    let path: SkillBindPath = req.path()?;
+    let id = path.id;
+    let skill_id = path.skill_id;
 
     ensure_agent_belongs(&state, &auth, id).await?;
 
@@ -326,47 +360,37 @@ pub async fn bind_skill(
 
     insert_skill_binding(&state, &auth, id, skill_id).await?;
     let model = ensure_agent_belongs(&state, &auth, id).await?;
-    Ok(Json(model_to_meta(&model)))
+    Ok(model_to_meta(&model))
 }
 
 /// 从 agent 解绑 skill（软删绑定行）
 /// DELETE /agent/{id}/skill/{skill_id}
-pub async fn unbind_skill(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-) -> Result<Json<AgentMeta>, ApiError> {
-    let skill_id: i64 = params
-        .get("skill_id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 skill_id 参数".into()))?;
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn unbind_skill(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentMeta, ApiError> {
+    let auth = req.auth()?;
+    let path: SkillBindPath = req.path()?;
+    let id = path.id;
+    let skill_id = path.skill_id;
 
     ensure_agent_belongs(&state, &auth, id).await?;
     soft_delete_skill_binding(&state, id, skill_id).await?;
 
     let model = ensure_agent_belongs(&state, &auth, id).await?;
-    Ok(Json(model_to_meta(&model)))
+    Ok(model_to_meta(&model))
 }
 
 /// 绑定 mcp server 到 agent（仅本租户可绑；mcp 强拒 global → 422）
 /// PUT /agent/{id}/mcp/{server_id}
-pub async fn bind_mcp(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-) -> Result<Json<AgentMeta>, ApiError> {
-    let server_id: i64 = params
-        .get("server_id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 server_id 参数".into()))?;
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn bind_mcp(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentMeta, ApiError> {
+    let auth = req.auth()?;
+    let path: McpBindPath = req.path()?;
+    let id = path.id;
+    let server_id = path.server_id;
 
     ensure_agent_belongs(&state, &auth, id).await?;
 
@@ -396,30 +420,25 @@ pub async fn bind_mcp(
 
     insert_mcp_binding(&state, &auth, id, server_id).await?;
     let model = ensure_agent_belongs(&state, &auth, id).await?;
-    Ok(Json(model_to_meta(&model)))
+    Ok(model_to_meta(&model))
 }
 
 /// 从 agent 解绑 mcp server（软删绑定行）
 /// DELETE /agent/{id}/mcp/{server_id}
-pub async fn unbind_mcp(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-) -> Result<Json<AgentMeta>, ApiError> {
-    let server_id: i64 = params
-        .get("server_id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 server_id 参数".into()))?;
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn unbind_mcp(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentMeta, ApiError> {
+    let auth = req.auth()?;
+    let path: McpBindPath = req.path()?;
+    let id = path.id;
+    let server_id = path.server_id;
 
     ensure_agent_belongs(&state, &auth, id).await?;
     soft_delete_mcp_binding(&state, id, server_id).await?;
 
     let model = ensure_agent_belongs(&state, &auth, id).await?;
-    Ok(Json(model_to_meta(&model)))
+    Ok(model_to_meta(&model))
 }
 
 // ── 辅助：agent 绑定集聚合（list 轻量摘要批量版 / detail 完整版 / def 元数据版）──
@@ -543,20 +562,18 @@ async fn load_bound_full(
     Ok((skills, mcps))
 }
 
-// ── 独立 axum handler：get_def（装配只读视图）──
+// ── Endpoint handler：get_def（装配只读视图）──
 
 /// GET /agent/{id}/def —— 装配只读视图（复用 AgentDef DTO，不触碰运行时）。
 ///
 /// 返回 agent 定义 + 绑定集（skill / mcp 元数据），供前端只读查看当前能力面。
-pub async fn get_agent_def(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-) -> Result<Json<AgentDef>, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn get_agent_def(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<AgentDef, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let id = path.id;
 
     let agent = ensure_agent_belongs(&state, &auth, id).await?;
     let meta = model_to_meta(&agent);
@@ -595,7 +612,7 @@ pub async fn get_agent_def(
         mcps = mcp_rows.iter().map(model_to_mcp_meta).collect();
     }
 
-    Ok(Json(AgentDef { meta, skills, mcps }))
+    Ok(AgentDef { meta, skills, mcps })
 }
 
 /// GET /agent/{id}/skills —— 查询 agent 绑定的 skill 列表（含 id，供前端展示/解绑）。
