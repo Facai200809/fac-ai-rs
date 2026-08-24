@@ -254,6 +254,15 @@ pub struct UpdateUserRequest {
     pub status: Option<String>,
 }
 
+/// 变更用户租户绑定请求（仅超级管理员，跨租户平台操作）。
+///
+/// 仅修改 `tenant_id`，不涉及角色等其它字段（角色仍走 `PUT /user/{id}` 单独设置）。
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RebindUserRequest {
+    pub user_id: i64,
+    pub tenant_id: i64,
+}
+
 /// 创建用户组请求
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateGroupRequest {
