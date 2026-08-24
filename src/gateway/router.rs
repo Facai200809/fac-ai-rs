@@ -24,6 +24,8 @@ use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
     ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
 };
+use crate::shared::schema::mcp::McpApiDTO;
+use crate::shared::schema::skill::{SkillApiDTO, UploadSkillResponse};
 
 /// 构建 gateway 主 Router。
 ///
@@ -52,31 +54,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat/stream", axum::routing::get(chat::chat_stream))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
-    // skill 独立路由（multipart / PUT 无请求体 / PATCH 可见性，不经过 Endpoint 框架）
-    router = router
-        .route("/skill/upload", axum::routing::post(skill::upload_skill))
-        .route("/skill/{id}/enable", axum::routing::put(skill::enable_skill))
-        .route("/skill/{id}/disable", axum::routing::put(skill::disable_skill))
-        .route(
-            "/skill/{id}/visibility",
-            axum::routing::patch(skill::set_skill_visibility),
-        );
+    // skill 独立路由：仅 upload（multipart/form-data）不走 Endpoint 框架。
+    // enable / disable / visibility 已回归框架，由 /skill Namespace 自动注册。
+    router = router.route("/skill/upload", axum::routing::post(skill::upload_skill));
 
-    // mcp 独立路由（PUT 无请求体 / inspect 需 Extension / PATCH 可见性）
+    // agent 独立路由：仅 /agent/{id}/skills 与 /agent/{id}/mcps（返回 Vec 顶层列表，
+    // 框架 Res 泛型不直接支持 Vec 顶层返回）。get_def / bind / unbind 均已回归框架。
     router = router
-        .route("/mcp/{id}/enable", axum::routing::put(mcp::enable_server))
-        .route("/mcp/{id}/disable", axum::routing::put(mcp::disable_server))
-        .route("/mcp/{id}/inspect", axum::routing::get(mcp::inspect_server))
-        .route(
-            "/mcp/{id}/visibility",
-            axum::routing::patch(mcp::set_mcp_visibility),
-        );
-
-    // agent 独立路由（get_def 装配只读视图，聚合绑定集，不经过 Endpoint 框架）
-    // bind/unbind 为 PUT/DELETE + 无请求体：`NoBody + NoQuery` register 仅支持 GET/DELETE，
-    // PUT 会 panic，故与 mcp enable/disable 先例一致，作为独立 axum handler 挂载。
-    router = router
-        .route("/agent/{id}/def", axum::routing::get(agent::get_agent_def))
         .route(
             "/agent/{id}/skills",
             axum::routing::get(agent::list_agent_skills),
@@ -84,22 +68,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/agent/{id}/mcps",
             axum::routing::get(agent::list_agent_mcps),
-        )
-        .route(
-            "/agent/{id}/skill/{skill_id}",
-            axum::routing::put(agent::bind_skill),
-        )
-        .route(
-            "/agent/{id}/skill/{skill_id}",
-            axum::routing::delete(agent::unbind_skill),
-        )
-        .route(
-            "/agent/{id}/mcp/{server_id}",
-            axum::routing::put(agent::bind_mcp),
-        )
-        .route(
-            "/agent/{id}/mcp/{server_id}",
-            axum::routing::delete(agent::unbind_mcp),
         );
 
     // media 独立路由（产物文件下载，不经过 Endpoint 框架；`{*path}` 为 axum 0.8 通配段）
@@ -164,6 +132,9 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     openapi.merge(chat_openapi());
     // /media 同样绕过 Namespace 框架（文件下载），合并其 OpenAPI 条目。
     openapi.merge(media_openapi());
+    // /skill/upload（multipart）、/agent/{id}/skills、/agent/{id}/mcps（Vec 顶层列表）
+    // 均绕过 Namespace 框架，合并其 OpenAPI 条目。
+    openapi.merge(fallback_openapi());
 
     // 附加鉴权元数据（ADR-029 方案 A，纯追加：x-auth / security / securitySchemes；
     // Swagger UI 与既有消费者零影响；MCP 侧纯读 spec 即可返回鉴权要求）
@@ -308,4 +279,85 @@ struct MediaOpenApi;
 /// 构造 /media 端点的 OpenAPI spec（供 [`build_openapi`] 合并）。
 fn media_openapi() -> utoipa::openapi::OpenApi {
     MediaOpenApi::openapi()
+}
+
+// ── 框架承载不了的接口 OpenAPI 文档 ──
+//
+// 以下 3 个接口无法接入 Namespace/Endpoint 框架，保留独立 axum handler，这里用
+// #[utoipa::path] 存根补文档，保证在线 Swagger UI 与离线 gen-doc 输出一致：
+//   * POST /skill/upload：multipart/form-data，超出 Endpoint 的 `Body: DeserializeOwned` 约束
+//   * GET  /agent/{id}/skills：返回 Vec 顶层列表，框架 Res 泛型不直接支持
+//   * GET  /agent/{id}/mcps：同上
+
+// skill::upload_skill 的 OpenAPI 文档存根（multipart：无 JSON 请求体 schema）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    post,
+    path = "/skill/upload",
+    tag = "skill",
+    operation_id = "skill_upload",
+    description = "上传技能（multipart/form-data）。字段：files（可多个；SKILL.md 必须存在，其余按相对路径保持目录结构）+ 可选 description。校验扩展名白名单 → frontmatter 解析 → 同名检查 → 写入文件 → 落库。",
+    responses(
+        (status = 200, description = "上传成功", body = UploadSkillResponse, content_type = "application/json"),
+        (status = 422, description = "参数错误：缺 SKILL.md / frontmatter 非法 / name 非法 / 文件类型不符 / 同名已存在"),
+        (status = 401, description = "未登录"),
+        (status = 500, description = "文件写入或落库失败"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn skill_upload_doc() {}
+
+// agent::list_agent_skills 的 OpenAPI 文档存根（Vec 顶层列表响应）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    get,
+    path = "/agent/{id}/skills",
+    tag = "agent",
+    operation_id = "agent_list_skills",
+    description = "查询 agent 绑定的 skill 列表（含 id，供前端展示/解绑）。绑定集不限定租户——跨租户市场订阅的 skill 原本可属其他 owner/tenant（ADR-031 §12.2）。",
+    params(
+        ("id" = i64, Path, description = "Agent 定义 ID（雪花 ID 十进制）"),
+    ),
+    responses(
+        (status = 200, description = "绑定的 skill 列表", body = Vec<SkillApiDTO>, content_type = "application/json"),
+        (status = 401, description = "未登录或无权操作此 agent"),
+        (status = 404, description = "agent 不存在"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn agent_skills_get_doc() {}
+
+// agent::list_agent_mcps 的 OpenAPI 文档存根（Vec 顶层列表响应）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    get,
+    path = "/agent/{id}/mcps",
+    tag = "agent",
+    operation_id = "agent_list_mcps",
+    description = "查询 agent 绑定的 MCP server 列表（含 id，供前端展示/解绑）。绑定仅限本租户语义已在 bind 校验保证。",
+    params(
+        ("id" = i64, Path, description = "Agent 定义 ID（雪花 ID 十进制）"),
+    ),
+    responses(
+        (status = 200, description = "绑定的 MCP server 列表", body = Vec<McpApiDTO>, content_type = "application/json"),
+        (status = 401, description = "未登录或无权操作此 agent"),
+        (status = 404, description = "agent 不存在"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn agent_mcps_get_doc() {}
+
+/// 框架承载不了的接口独立 OpenAPI spec——聚合上述文档存根。
+///
+/// `skill` / `agent` tag 已由对应 Namespace 发出，这里不再重复声明，避免合并后 tags 列表出现同名重复项。
+#[derive(OpenApiDerive)]
+#[openapi(
+    paths(skill_upload_doc, agent_skills_get_doc, agent_mcps_get_doc),
+    components(schemas(UploadSkillResponse, SkillApiDTO, McpApiDTO))
+)]
+struct FallbackOpenApi;
+
+/// 构造框架承载不了接口的 OpenAPI spec（供 [`build_openapi`] 合并）。
+fn fallback_openapi() -> utoipa::openapi::OpenApi {
+    FallbackOpenApi::openapi()
 }

@@ -121,6 +121,7 @@ where
             "GET" => HttpMethod::Get,
             "POST" => HttpMethod::Post,
             "PUT" => HttpMethod::Put,
+            "PATCH" => HttpMethod::Patch,
             "DELETE" => HttpMethod::Delete,
             m => panic!("不支持的 HTTP 方法: {m}"),
         };

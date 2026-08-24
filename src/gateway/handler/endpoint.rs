@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
@@ -281,8 +281,9 @@ where
         };
         let mr = match self.method {
             "GET" => get(axum_handler),
+            "PUT" => put(axum_handler),
             "DELETE" => delete(axum_handler),
-            m => panic!("无请求体 Endpoint 仅支持 GET/DELETE，得到: {m}"),
+            m => panic!("无请求体 Endpoint 仅支持 GET/PUT/DELETE，得到: {m}"),
         };
         router.route(self.path, mr)
     }
@@ -365,7 +366,8 @@ where
         let mr = match self.method {
             "POST" => post(axum_handler),
             "PUT" => put(axum_handler),
-            m => panic!("带请求体 Endpoint 仅支持 POST/PUT，得到: {m}"),
+            "PATCH" => patch(axum_handler),
+            m => panic!("带请求体 Endpoint 仅支持 POST/PUT/PATCH，得到: {m}"),
         };
         router.route(self.path, mr)
     }

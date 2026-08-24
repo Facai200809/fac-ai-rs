@@ -2,16 +2,12 @@
 //!
 //! list 需合并平台级记录（`tenant_id IN (auth.tenant_id, 0)`）。
 //! create / inspect 含网络连接测试（一次性 rmcp 握手，不保持连接）。
-//! enable / disable 为 PUT + 无请求体，作为独立 axum handler 在 router.rs 中注册。
+//! enable / disable / inspect / visibility 均已回归 Endpoint 框架。
 
 // selfcheck:ignore-coverage
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::response::Json;
-use axum::Extension;
 use sea_orm::{
     ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
@@ -21,7 +17,6 @@ use utoipa::IntoParams;
 use crate::gateway::error::ApiError;
 use crate::gateway::handler::endpoint::{Endpoint, NoBody, NoQuery, Req};
 use crate::gateway::handler::Namespace;
-use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::auth;
 use crate::shared::db::{operator, reader};
@@ -37,8 +32,7 @@ use crate::shared::schema::mcp::{
 
 /// MCP 资源路由组。
 ///
-/// list / detail / create / delete 通过 Endpoint 注册；
-/// enable / disable / inspect 为独立 axum handler，在 router.rs 中手动挂载路由。
+/// list / detail / create / delete / enable / disable / inspect / visibility 均通过 Endpoint 注册。
 pub fn group() -> Namespace<AppState> {
     Namespace::new("mcp", "MCP server 管理接口", "/mcp")
         .endpoint(Endpoint::new(
@@ -64,6 +58,30 @@ pub fn group() -> Namespace<AppState> {
             "DELETE",
             "删除 MCP server",
             |s, r| Box::pin(delete_server(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/enable",
+            "PUT",
+            "启用 MCP server",
+            |s, r| Box::pin(enable_server(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/disable",
+            "PUT",
+            "停用 MCP server",
+            |s, r| Box::pin(disable_server(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/inspect",
+            "GET",
+            "重新握手并返回工具清单",
+            |s, r| Box::pin(inspect_server(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/visibility",
+            "PATCH",
+            "设置 MCP server 可见性（private | tenant，拒绝 global）",
+            |s, r| Box::pin(set_mcp_visibility(s, r)),
         ))
 }
 
@@ -254,34 +272,33 @@ async fn delete_server(
     Ok(dto)
 }
 
-// ── 独立 axum handler（enable / disable / inspect）──
+// ── 框架回归：enable / disable / inspect ──
 
 /// 启用 MCP server（PUT /mcp/{id}/enable）
-pub async fn enable_server(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-) -> Result<Json<McpApiDTO>, ApiError> {
-    set_server_enabled(&state, &params, true).await.map(Json)
+async fn enable_server(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<McpApiDTO, ApiError> {
+    let path: IdPath = req.path()?;
+    set_server_enabled(&state, path.id, true).await
 }
 
 /// 停用 MCP server（PUT /mcp/{id}/disable）
-pub async fn disable_server(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-) -> Result<Json<McpApiDTO>, ApiError> {
-    set_server_enabled(&state, &params, false).await.map(Json)
+async fn disable_server(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<McpApiDTO, ApiError> {
+    let path: IdPath = req.path()?;
+    set_server_enabled(&state, path.id, false).await
 }
 
 /// 重新握手并返回工具清单（GET /mcp/{id}/inspect）
-pub async fn inspect_server(
-    State(state): State<AppState>,
-    Extension(_auth): Extension<AuthUser>,
-    Path(params): Path<HashMap<String, String>>,
-) -> Result<Json<McpToolListResponse>, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn inspect_server(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<McpToolListResponse, ApiError> {
+    let path: IdPath = req.path()?;
+    let id = path.id;
 
     let model = reader::one(
         &state.db,
@@ -321,12 +338,12 @@ pub async fn inspect_server(
             active.updated_at = Set(now);
             operator::update(&state.db, active).await.ok();
 
-            Ok(Json(McpToolListResponse {
+            Ok(McpToolListResponse {
                 server_name,
                 status: "connected".into(),
                 tools,
                 error: None,
-            }))
+            })
         }
         Err(e) => {
             // 回写失败状态
@@ -338,12 +355,12 @@ pub async fn inspect_server(
             active.updated_at = Set(now);
             operator::update(&state.db, active).await.ok();
 
-            Ok(Json(McpToolListResponse {
+            Ok(McpToolListResponse {
                 server_name,
                 status: "failed".into(),
                 tools: Vec::new(),
                 error: Some(err_msg),
-            }))
+            })
         }
     }
 }
@@ -376,16 +393,14 @@ pub(crate) fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
 ///
 /// 可见性管理（ADR-031 §12.2）：mcp 不上市场，仅允许 private | tenant，
 /// 非本人（非平台）/ 非本租户不可改；请求 `global` 被拒绝（422）。
-pub async fn set_mcp_visibility(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-    Json(body): Json<VisibilityRequest>,
-) -> Result<Json<McpApiDTO>, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn set_mcp_visibility(
+    state: AppState,
+    req: Req<VisibilityRequest, NoQuery>,
+) -> Result<McpApiDTO, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let body = req.body();
+    let id = path.id;
 
     let visibility = Visibility::from_db_str(&body.visible)
         .ok_or_else(|| ApiError::Validation(format!("无效的可见性: {}", body.visible)))?;
@@ -421,20 +436,15 @@ pub async fn set_mcp_visibility(
     let mut active: agent_mcp_server::ActiveModel = model.into();
     active.visibility = Set(visibility.to_db_str().to_string());
     let updated = operator::update(&state.db, active).await?;
-    Ok(Json(model_to_dto(&updated)))
+    Ok(model_to_dto(&updated))
 }
 
 /// 启用/停用 MCP server 的公共逻辑
 async fn set_server_enabled(
     state: &AppState,
-    params: &HashMap<String, String>,
+    id: i64,
     enabled: bool,
 ) -> Result<McpApiDTO, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
-
     let model = reader::one(
         &state.db,
         AgentMcpServerEntity::find_by_id(id)

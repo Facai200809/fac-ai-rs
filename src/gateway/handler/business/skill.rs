@@ -1,16 +1,16 @@
-//! Skill 管理 handler：技能的列表 / 详情 / 上传 / 删除 / 启停。
+//! Skill 管理 handler：技能的列表 / 详情 / 上传 / 删除 / 启停 / 可见性。
 //!
 //! list 需合并平台级记录（`tenant_id IN (auth.tenant_id, 0)`），声明式 List View
 //! 仅做单值过滤，无法满足；upload 为 multipart，超出 Endpoint 的 `Body: DeserializeOwned` 约束。
-//! enable / disable 为 PUT + 无请求体，Endpoint 框架不支持（PUT 仅匹配 Body impl）。
-//! 故 upload / enable / disable 作为独立 axum handler，在 router.rs 中手动注册路由。
+//! enable / disable / visibility 均已回归 Endpoint 框架（独立 axum handler 不再需要）。
+//! 仅 upload 保留为独立 axum handler，在 router.rs 中手动注册路由。
 
 // selfcheck:ignore-coverage
 
 use std::collections::HashMap;
 use std::path::{Component, PathBuf};
 
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, State};
 use axum::response::Json;
 use axum::Extension;
 use axum::body::Bytes;
@@ -40,8 +40,8 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
 
 /// Skill 资源路由组。
 ///
-/// list / detail / delete 通过 Endpoint 注册；upload / enable / disable 为独立 axum handler，
-/// 在 router.rs 中手动挂载路由。
+/// list / detail / delete / enable / disable / visibility 通过 Endpoint 注册；
+/// 仅 upload（multipart）为独立 axum handler，在 router.rs 中手动挂载路由。
 pub fn group() -> Namespace<AppState> {
     Namespace::new("skill", "技能管理接口", "/skill")
         .endpoint(Endpoint::new(
@@ -61,6 +61,24 @@ pub fn group() -> Namespace<AppState> {
             "DELETE",
             "删除技能（软删 + 删文件目录）",
             |s, r| Box::pin(delete_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/enable",
+            "PUT",
+            "启用技能",
+            |s, r| Box::pin(enable_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/disable",
+            "PUT",
+            "停用技能",
+            |s, r| Box::pin(disable_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/visibility",
+            "PATCH",
+            "设置技能可见性（private | tenant | global）",
+            |s, r| Box::pin(set_skill_visibility(s, r)),
         ))
 }
 
@@ -175,27 +193,28 @@ async fn delete_skill(
     Ok(dto)
 }
 
-// ── 独立 axum handler（enable / disable / upload）──
+// ── 独立 axum handler（上传）──
 //
-// 这三个 handler 无法通过 Endpoint 注册：
-// - enable / disable：PUT + 无请求体，Endpoint 仅支持 PUT + Body
-// - upload：multipart/form-data，超出 Body: DeserializeOwned 约束
-// 在 router.rs 中手动注册路由（类似 /chat 端点）。
+// upload 为 multipart/form-data，超出 Endpoint 的 `Body: DeserializeOwned` 约束，
+// 故保留独立 axum handler，在 router.rs 中手动注册路由。
+// enable / disable / visibility 均已回归 Endpoint 框架。
 
 /// 启用技能（PUT /skill/{id}/enable）
-pub async fn enable_skill(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-) -> Result<Json<SkillApiDTO>, ApiError> {
-    set_skill_enabled(&state, &params, true).await.map(Json)
+async fn enable_skill(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<SkillApiDTO, ApiError> {
+    let path: IdPath = req.path()?;
+    set_skill_enabled(&state, path.id, true).await
 }
 
 /// 停用技能（PUT /skill/{id}/disable）
-pub async fn disable_skill(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-) -> Result<Json<SkillApiDTO>, ApiError> {
-    set_skill_enabled(&state, &params, false).await.map(Json)
+async fn disable_skill(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<SkillApiDTO, ApiError> {
+    let path: IdPath = req.path()?;
+    set_skill_enabled(&state, path.id, false).await
 }
 
 /// 上传技能（POST /skill/upload, multipart/form-data）
@@ -356,14 +375,9 @@ pub(crate) fn model_to_dto(m: &agent_skill::Model) -> SkillApiDTO {
 /// 启用/停用技能的公共逻辑
 async fn set_skill_enabled(
     state: &AppState,
-    params: &HashMap<String, String>,
+    id: i64,
     enabled: bool,
 ) -> Result<SkillApiDTO, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
-
     let model = reader::one(
         &state.db,
         AgentSkillEntity::find_by_id(id).filter(agent_skill::Column::DeletedAt.is_null()),
@@ -380,16 +394,14 @@ async fn set_skill_enabled(
 /// 设置技能可见性（PATCH /skill/{id}/visibility）
 ///
 /// 可见性管理（ADR-031 §12.2）：仅租户内资源（tenant_id 匹配）+ owner 本人/平台可改。
-pub async fn set_skill_visibility(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    Extension(auth): Extension<AuthUser>,
-    Json(body): Json<VisibilityRequest>,
-) -> Result<Json<SkillApiDTO>, ApiError> {
-    let id: i64 = params
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::Validation("无效的 id 参数".into()))?;
+async fn set_skill_visibility(
+    state: AppState,
+    req: Req<VisibilityRequest, NoQuery>,
+) -> Result<SkillApiDTO, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let body = req.body();
+    let id = path.id;
 
     let visibility = Visibility::from_db_str(&body.visible)
         .ok_or_else(|| ApiError::Validation(format!("无效的可见性: {}", body.visible)))?;
@@ -415,7 +427,7 @@ pub async fn set_skill_visibility(
     let mut active: agent_skill::ActiveModel = model.into();
     active.visibility = Set(visibility.to_db_str().to_string());
     let updated = operator::update(&state.db, active).await?;
-    Ok(Json(model_to_dto(&updated)))
+    Ok(model_to_dto(&updated))
 }
 
 // ── frontmatter 解析（gateway 本地，不复用 agent 层）──
