@@ -257,10 +257,12 @@ pub struct UpdateUserRequest {
 /// 变更用户租户绑定请求（仅超级管理员，跨租户平台操作）。
 ///
 /// 仅修改 `tenant_id`，不涉及角色等其它字段（角色仍走 `PUT /user/{id}` 单独设置）。
+/// `user_id` / `tenant_id` 收雪花 ID 字符串（前端 JS 无法精确表示 19 位 i64，见 ADR-015），
+/// 由 handler 内部解析为 i64 再落库查询。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RebindUserRequest {
-    pub user_id: i64,
-    pub tenant_id: i64,
+    pub user_id: String,
+    pub tenant_id: String,
 }
 
 /// 创建用户组请求

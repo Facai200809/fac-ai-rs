@@ -50,10 +50,17 @@ pub enum ContentBlock {
     ///
     /// 仅用于前端展示与历史回放；构建推理上下文时**必须过滤**（ADR-028 决策 6），
     /// 不注入 LLM（provider 序列化未知块类型可能报错）。
-    /// 序列化 tag = `artifact`：`{ "type": "artifact", "path": "data.json" }`
+    /// 序列化 tag = `artifact`：`{ "type": "artifact", "path": "data.json", "suffix": "json", "size": "1B" }`
+    /// `suffix` / `size` 为可选字段（`#[serde(default)]`）——旧数据（仅 path）反序列化兼容。
     Artifact {
         /// workspace 相对路径（前端拼 media URL 用，ADR-028 Q3）
         path: String,
+        /// 文件扩展名（去点小写，如 "json"；无扩展名为空串）
+        #[serde(default)]
+        suffix: String,
+        /// 文件大小智能单位字符串（如 "50B" / "32K" / "64M"）
+        #[serde(default)]
+        size: String,
     },
 }
 
@@ -193,14 +200,22 @@ impl Message {
         }
     }
 
-    /// 助手产物消息——role = assistant，content = [Artifact { path }]
+    /// 助手产物消息——role = assistant，content = [Artifact { path, suffix, size }]
     ///
     /// write_file 完整成功后由 LoopEngine 构造（ADR-028 决策 5），
     /// 仅用于前端展示与历史回放；构建推理上下文时被过滤（ADR-028 决策 6）。
-    pub fn assistant_artifact(path: impl Into<String>) -> Self {
+    pub fn assistant_artifact(
+        path: impl Into<String>,
+        suffix: impl Into<String>,
+        size: impl Into<String>,
+    ) -> Self {
         Self {
             role: MessageRole::Assistant,
-            content: vec![ContentBlock::Artifact { path: path.into() }],
+            content: vec![ContentBlock::Artifact {
+                path: path.into(),
+                suffix: suffix.into(),
+                size: size.into(),
+            }],
             batch: None,
             turn: None,
         }

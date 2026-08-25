@@ -793,11 +793,11 @@ impl LoopEngine {
     /// write_file 完整成功后的产物三动作（ADR-028 决策 5）
     ///
     /// ① 立即发单发产物事件：Custom { source: "artifact", event_type: "artifact-file-written",
-    ///    payload: { path } }——经既有 Custom→RAW 翻译为
-    ///    RAW { event: { type: "artifact-file-written", path }, source: "artifact" }
+    ///    payload: { path, suffix, size } }——经既有 Custom→RAW 翻译为
+    ///    RAW { event: { type: "artifact-file-written", path, suffix, size }, source: "artifact" }
     ///    （事件即时发送，不依赖 DB 事务，Q4）
     /// ② delta_messages 追加 assistant artifact 消息（与轮次同坐标 batch/turn，
-    ///    按 push 顺序排列：tool_result → artifact）
+    ///    按 push 顺序排列：tool_result → artifact；suffix/size 与事件同源）
     /// ③ delta_artifacts 收集路径（随本步 StepEnd checkpoint 追加 conversations.artifact_paths）
     async fn register_written_artifact(
         &self,
@@ -808,16 +808,32 @@ impl LoopEngine {
         delta_messages: &mut Vec<(Message, Option<i32>, Option<i32>)>,
         delta_artifacts: &mut Vec<String>,
     ) {
+        // 元数据：文件类型后缀 + 文件大小（磁盘实际字节数 → 智能单位字符串）
+        let suffix = crate::shared::schema::artifact::file_suffix(rel_path);
+        let size = match tokio::fs::metadata(session.workspace.join(rel_path)).await {
+            Ok(md) => crate::shared::schema::artifact::format_file_size(md.len()),
+            Err(e) => {
+                // 正常不应发生（write_file 刚完整写入）；仅 warn 并回退 0B，不阻断三动作
+                tracing::warn!(path = rel_path, error = %e, "产物文件 stat 失败，size 回退 0B");
+                "0B".into()
+            }
+        };
+
         // ① 事件（即时）：复用既有 Custom→RAW 通道，零新 wire 类型（coding-rule.md §13）
         self.emit_event(AgentStreamEvent::Custom {
             source: crate::shared::schema::artifact::ARTIFACT_EVENT_SOURCE.into(),
             event_type: crate::shared::schema::artifact::ARTIFACT_EVENT_TYPE.into(),
-            payload: serde_json::json!({ "path": rel_path }),
+            payload: serde_json::json!({
+                "path": rel_path,
+                "suffix": suffix,
+                "size": size,
+            }),
         })
         .await;
 
         // ② 消息：assistant artifact 消息（与轮次同坐标，与 tool_result 同批落库）
-        let msg = Message::assistant_artifact(rel_path).with_coord(batch as i32, turn as i32);
+        let msg =
+            Message::assistant_artifact(rel_path, &suffix, &size).with_coord(batch as i32, turn as i32);
         delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
         session.append(msg);
 

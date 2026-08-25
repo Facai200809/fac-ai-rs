@@ -304,23 +304,44 @@ async fn 工具call返回成功结果() {
 fn 产物内容块_序列化tag为artifact() {
     let block = ContentBlock::Artifact {
         path: "data.json".into(),
+        suffix: "json".into(),
+        size: "1B".into(),
     };
     let v: serde_json::Value = serde_json::to_value(&block).unwrap();
     assert_eq!(v["type"], "artifact");
     assert_eq!(v["path"], "data.json");
+    assert_eq!(v["suffix"], "json");
+    assert_eq!(v["size"], "1B");
 
     // round-trip：反序列化回 Artifact
     let de: ContentBlock = serde_json::from_value(v).unwrap();
-    assert!(matches!(de, ContentBlock::Artifact { path } if path == "data.json"));
+    assert!(matches!(
+        de,
+        ContentBlock::Artifact { path, suffix, size }
+            if path == "data.json" && suffix == "json" && size == "1B"
+    ));
+}
+
+#[test]
+fn 产物内容块_旧数据仅path可反序列化() {
+    // 兼容性：ADR-028 初版 artifact 块只有 path，新增 suffix/size 后旧数据反序列化不应失败
+    let old = serde_json::json!({ "type": "artifact", "path": "data.json" });
+    let de: ContentBlock = serde_json::from_value(old).unwrap();
+    assert!(matches!(
+        de,
+        ContentBlock::Artifact { path, suffix, size }
+            if path == "data.json" && suffix.is_empty() && size.is_empty()
+    ));
 }
 
 #[test]
 fn 助手产物消息构造器_角色与内容正确() {
-    let msg = Message::assistant_artifact("data.json");
+    let msg = Message::assistant_artifact("data.json", "json", "1B");
     assert!(matches!(msg.role, MessageRole::Assistant));
     assert!(matches!(
         &msg.content[..],
-        [ContentBlock::Artifact { path }] if path == "data.json"
+        [ContentBlock::Artifact { path, suffix, size }]
+            if path == "data.json" && suffix == "json" && size == "1B"
     ));
     assert!(msg.batch.is_none() && msg.turn.is_none(), "构造器初始无坐标");
 }
@@ -329,7 +350,11 @@ fn 助手产物消息构造器_角色与内容正确() {
 fn 推理上下文_convert_blocks_to_parts跳过Artifact块() {
     let blocks = vec![
         ContentBlock::Text { text: "你好".into() },
-        ContentBlock::Artifact { path: "data.json".into() },
+        ContentBlock::Artifact {
+            path: "data.json".into(),
+            suffix: "json".into(),
+            size: "1B".into(),
+        },
         ContentBlock::ToolUse {
             id: "call_1".into(),
             name: "echo".into(),
@@ -350,7 +375,7 @@ fn 纯artifact消息_convert_history_to_genai整条跳过() {
         messages: vec![
             Message::system("你是助手"),
             Message::user("请写文件"),
-            Message::assistant_artifact("data.json"),
+            Message::assistant_artifact("data.json", "json", "1B"),
         ],
     };
     let req = crate::agent::provider::core::convert_history_to_genai(&history, &[]);

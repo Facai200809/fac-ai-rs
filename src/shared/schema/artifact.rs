@@ -132,3 +132,37 @@ pub fn workspace_relative_path(workspace: &Path, path: &str) -> Option<String> {
         None
     }
 }
+
+/// 文件扩展名（去点、小写；无扩展名返回空串）——如 `data.json` → `"json"`、`sub/Report.HTML` → `"html"`
+///
+/// 产物事件 / artifact 消息的 `suffix` 字段来源（与 `is_allowed_artifact_extension`
+/// 同一份扩展名解析逻辑，仅做归一化不参与白名单判定）。
+pub fn file_suffix(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// 字节数 → 智能单位字符串（用户偏好，如 `50B` / `32K` / `64M`）
+///
+/// 进制 1024；K / M / G / T 依次进位。整数值不带小数（`32K` / `64M`），
+/// 非整数值保留一位小数（如 `1.5K`），避免大数字尾巴过长。
+pub fn format_file_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        return format!("{bytes}B");
+    }
+    if value.fract() == 0.0 {
+        format!("{:.0}{}", value, UNITS[unit])
+    } else {
+        format!("{:.1}{}", value, UNITS[unit])
+    }
+}

@@ -75,7 +75,7 @@ fn estimate_content_block_tokens(block: &ContentBlock) -> usize {
         // 推理内容也计入 token 估算（压缩决策需要准确计量）
         ContentBlock::Reasoning { reasoning } => estimate_tokens(reasoning),
         // 产物路径极短，按文本估算即可（ADR-028 决策 6：不进 LLM 上下文，仅 token 预估）
-        ContentBlock::Artifact { path } => estimate_tokens(path),
+        ContentBlock::Artifact { path, .. } => estimate_tokens(path),
     }
 }
 

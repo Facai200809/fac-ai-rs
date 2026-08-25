@@ -113,6 +113,9 @@ impl Tool for EchoTool {
 }
 
 /// 有状态工具——read_only = false（模拟 write_file：产物工具标记 + path 参数）
+///
+/// 真实写入 workspace 落盘（对齐 WriteFileTool 行为），让 register_written_artifact
+/// 能 stat 到文件大小（suffix/size 断言才有意义）。
 struct StatefulTool;
 
 #[async_trait::async_trait]
@@ -130,9 +133,20 @@ impl Tool for StatefulTool {
     fn produces_artifact(&self) -> bool {
         true
     }
-    async fn call(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         match args["path"].as_str() {
-            Some(path) => ToolResult::ok("test_call", format!("写入成功：{path}")),
+            Some(path) => {
+                let content = args["content"].as_str().unwrap_or("");
+                if let Some(full) =
+                    crate::shared::schema::artifact::resolve_workspace_path(&ctx.workspace, path)
+                {
+                    if let Some(parent) = full.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    let _ = tokio::fs::write(&full, content).await;
+                }
+                ToolResult::ok("test_call", format!("写入成功：{path}"))
+            }
             None => ToolResult::ok("test_call", "写入成功"),
         }
     }
@@ -1833,16 +1847,56 @@ fn artifact_events(events: &[AgentStreamEvent]) -> Vec<String> {
         .collect()
 }
 
+/// 从事件流中筛选单发产物事件，返回 (path, suffix, size) 元组
+fn artifact_event_meta(events: &[AgentStreamEvent]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentStreamEvent::Custom {
+                source,
+                event_type,
+                payload,
+            } if source == "artifact" && event_type == "artifact-file-written" => {
+                let path = payload.get("path").and_then(|v| v.as_str())?.to_string();
+                let suffix = payload.get("suffix").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let size = payload.get("size").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                Some((path, suffix, size))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// 从 session.history 中筛选 assistant artifact 消息，返回 path 列表
 fn artifact_messages(history: &ConversationHistory) -> Vec<(String, Option<i32>, Option<i32>)> {
     history
         .messages
         .iter()
         .filter_map(|m| match &m.content[..] {
-            [crate::shared::schema::chat::ContentBlock::Artifact { path }]
+            [crate::shared::schema::chat::ContentBlock::Artifact { path, .. }]
                 if matches!(m.role, MessageRole::Assistant) =>
             {
                 Some((path.clone(), m.batch, m.turn))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 从 session.history 中筛选 assistant artifact 消息，返回 (path, suffix, size) 元组
+fn artifact_message_meta(
+    history: &ConversationHistory,
+) -> Vec<(String, String, String)> {
+    history
+        .messages
+        .iter()
+        .filter_map(|m| match &m.content[..] {
+            [crate::shared::schema::chat::ContentBlock::Artifact {
+                path,
+                suffix,
+                size,
+            }] if matches!(m.role, MessageRole::Assistant) => {
+                Some((path.clone(), suffix.clone(), size.clone()))
             }
             _ => None,
         })
@@ -1871,9 +1925,15 @@ async fn write_file成功触发产物三动作() {
     let outcome = engine.run(&mut session, "写文件").await.unwrap();
     assert!(matches!(outcome, LoopOutcome::Completed { .. }));
 
-    // ① 单发事件恰好一条，payload 只含 path（非三段式）
+    // ① 单发事件恰好一条，payload 含 path + suffix + size（非三段式）
     let paths = artifact_events(&sink.snapshot());
     assert_eq!(paths, vec!["data.json".to_string()], "应恰好发一条单发产物事件");
+    // 事件携带文件类型后缀与智能单位大小（write_call content = "x" → 1 字节）
+    assert_eq!(
+        artifact_event_meta(&sink.snapshot()),
+        vec![("data.json".to_string(), "json".to_string(), "1B".to_string())],
+        "事件应携带 suffix/size 元数据"
+    );
 
     // ② session.history 含 assistant artifact 消息，坐标 = (batch=1, turn=0)
     let arts = artifact_messages(&session.history);
@@ -1881,6 +1941,12 @@ async fn write_file成功触发产物三动作() {
     assert_eq!(arts[0].0, "data.json");
     assert_eq!(arts[0].1, Some(1), "artifact 消息 batch 坐标应为 1");
     assert_eq!(arts[0].2, Some(0), "artifact 消息 turn 坐标应为 0");
+    // 消息块与事件同源：suffix/size 一致
+    assert_eq!(
+        artifact_message_meta(&session.history),
+        vec![("data.json".to_string(), "json".to_string(), "1B".to_string())],
+        "artifact 消息应携带 suffix/size 元数据"
+    );
 }
 
 #[tokio::test]
@@ -1986,6 +2052,7 @@ async fn 一轮多次write_file各自登记() {
         ContextConfig::default(),
     );
     let mut session = make_session(50);
+    session.ensure_workspace().await.unwrap();
 
     let outcome = engine.run(&mut session, "写两个文件").await.unwrap();
     assert!(matches!(outcome, LoopOutcome::Completed { .. }));
@@ -1997,11 +2064,28 @@ async fn 一轮多次write_file各自登记() {
         vec!["a.json".to_string(), "sub/b.html".to_string()],
         "多次 write_file 应各自登记且顺序一致"
     );
+    // 事件元数据：各自后缀 + 大小（content = "x" → 1 字节）
+    assert_eq!(
+        artifact_event_meta(&sink.snapshot()),
+        vec![
+            ("a.json".to_string(), "json".to_string(), "1B".to_string()),
+            ("sub/b.html".to_string(), "html".to_string(), "1B".to_string()),
+        ],
+        "多次 write_file 事件应携带各自 suffix/size"
+    );
     // 两条 artifact 消息
     let arts = artifact_messages(&session.history);
     assert_eq!(arts.len(), 2);
     assert_eq!(arts[0].0, "a.json");
     assert_eq!(arts[1].0, "sub/b.html");
+    // 消息元数据与事件同源
+    assert_eq!(
+        artifact_message_meta(&session.history),
+        vec![
+            ("a.json".to_string(), "json".to_string(), "1B".to_string()),
+            ("sub/b.html".to_string(), "html".to_string(), "1B".to_string()),
+        ]
+    );
 }
 
 // ADR-025：协作式停止（Stopped 收口路径）

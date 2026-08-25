@@ -390,9 +390,11 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 #### 产物事件约定（ADR-028）
 
 - **新机制（生效中）**：`write_file` 完整成功后 LoopEngine 发**单发** `Custom` 事件（非三段式）：
-  `source = "artifact"`、`event_type = "artifact-file-written"`、`payload = { path: "<workspace 相对路径>" }`
-  （路径与 artifact 消息 / `conversations.artifact_paths` 同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3）。
-  经 Custom → RAW 通道翻译为 `RAW { event: { type: "artifact-file-written", path }, source: "artifact" }`，
+  `source = "artifact"`、`event_type = "artifact-file-written"`、
+  `payload = { path: "<workspace 相对路径>", suffix: "<文件扩展名小写，无则空串>", size: "<智能单位大小字符串，如 50B / 32K / 64M>" }`
+  （`path` 与 artifact 消息 / `conversations.artifact_paths` 同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3；
+  `suffix` 取自路径扩展名小写，`size` 取自磁盘实际字节数经智能单位换算）。
+  经 Custom → RAW 通道翻译为 `RAW { event: { type: "artifact-file-written", path, suffix, size }, source: "artifact" }`，
   与旧 ArtifactSink DSL 三段式事件在 `event_type` 与载荷上天然区分（前端按 `source + event_type` 路由）。
 - **旧机制（已废弃，ADR-028 取代 ADR-013）**：ArtifactSink DSL 三段式产物事件（start/content/end）
   不再发出——agent 启动不再装配 ArtifactSink 装饰器（直连 RedisStreamSink）；代码与
@@ -428,7 +430,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `StreamEnd { stop_reason }`（非 tool_use，run_id 非空） | `RUN_FINISHED { threadId, runId, outcome: { type: "success" }, stopReason? }` | 发送后清空 run_id；stopReason 为扩展字段。取值：`end_turn`（正常完成）/ `max_tokens` 等 / **`"stopped"`（ADR-025 协作式停止——outcome 恒为 success，停止表达走 stopReason）** |
 | `StreamEnd { stop_reason }`（run_id 已空） | 抑制（不产事件） | RUN_FINISHED 已发送（防重复）或 run 从未启动 |
 | `StreamError { error }` | `RUN_ERROR { message, code? }` | 官方 schema 无 threadId/runId；发布后 run 状态清空 |
-| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（产物事件 = `"artifact"`（ADR-028 决策 3），标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段。产物单发事件示例：`RAW { event: { type: "artifact-file-written", path: "data.json" }, source: "artifact" }`（ADR-028 决策 3） |
+| `Custom { source, event_type, payload }` | `RAW { event: { type: event_type, ...payload }, source }` | 通用自定义通道（ADR-023 修订）：`source` 由产出方指定（产物事件 = `"artifact"`（ADR-028 决策 3），标题更新 = `"title"`，gateway 订阅就绪 = `"gateway"`（ADR-026，见 api-contract.md §5））；event 合并 type + payload 字段。产物单发事件示例：`RAW { event: { type: "artifact-file-written", path: "data.json", suffix: "json", size: "1B" }, source: "artifact" }`（ADR-028 决策 3） |
 | **（Phase 2 已实现）** `Suspended { suspended_calls }` | `RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }` | 挂起时发 `Suspended` 事件（而非 `StreamEnd`）；`SuspendedCall` 转换为 `SuspendedCallData`（shared 层 DTO）；sink 清空 run_id（总纲 P2-01）。Interrupt 按 AG-UI 官方 Reason taxonomy 分类：ask_user→`input_required`（不设 toolCallId，按 type 生成 responseSchema）；其他工具→`tool_call`（toolCallId must be set） |
 | **（Phase 2 已实现）** `ToolResult { tool_call_id, content, is_error }` | `TOOL_CALL_RESULT { messageId, toolCallId, content, role? }` | dispatch_tools FEEDBACK 阶段经 sink 发布截断后结果（总纲 P2-02） |
 | **（Phase 2 协议位保留，ADR-018 已停发）** `MessagesSnapshot { messages }` | `MESSAGES_SNAPSHOT { messages }` | 协议位保留但不再发送：旧实现只提取 Text 块，丢失 ToolUse/Reasoning/ToolResult，与实际对话不符（ADR-018）。未来如需重新启用须覆盖全部 ContentBlock 类型 |
@@ -623,8 +625,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 ### write_file 产物三动作（ADR-028 决策 5）
 
 - `write_file` **完整调用成功**（工具声明 `produces_artifact()` 且 `!is_error` 且 `!suspended`）后 **MUST** 执行三动作：
-  1. **单发事件（即时）**：发一条 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL）。
-  2. **artifact 消息（随 StepEnd 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path}]`，坐标与 write_file 所在轮次 `(batch, turn)` 一致。
+  1. **单发事件（即时）**：发一条 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path, suffix, size } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL；`suffix` 为文件扩展名小写、`size` 为磁盘字节数智能单位字符串）。
+  2. **artifact 消息（随 StepEnd 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path, suffix, size}]`（`suffix` / `size` 与事件同源），坐标与 write_file 所在轮次 `(batch, turn)` 一致；旧数据（仅 `path`）反序列化兼容（缺省空串）。
   3. **artifact_paths 追加（随 StepEnd 同事务）**：`conversations.artifact_paths` 追加一条（顺序不去重）。
 - **SSE 事件即时发送，不依赖 DB 事务**；DB 侧消息 + artifact_paths 随 StepEnd checkpoint 原子落库（Q4）。
 - **挂起批次边界（用户决策 Q2）**：write_file 成功 + 同批其他工具挂起时，挂起 return 前对已成功完成的非挂起产物结果**先行补登记三动作**（事件即时发；artifact 消息 / artifact_paths 随 waiting checkpoint 落库）。
