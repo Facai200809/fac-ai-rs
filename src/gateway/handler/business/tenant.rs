@@ -28,28 +28,38 @@ fn rebind_user_handler(
     Box::pin(async move {
         let body = req.body();
 
+        // 雪花 ID 字符串 → i64（前端 JS 精度限制，字段收 string，见 ADR-015）
+        let user_id = body
+            .user_id
+            .parse::<i64>()
+            .map_err(|_| ApiError::Validation(format!("user_id 非法：{}", body.user_id)))?;
+        let tenant_id = body
+            .tenant_id
+            .parse::<i64>()
+            .map_err(|_| ApiError::Validation(format!("tenant_id 非法：{}", body.tenant_id)))?;
+
         // 校验目标用户存在（含软删过滤）
         let user_model = reader::one(
             &state.db,
             user::Entity::find()
-                .filter(user::Column::Id.eq(body.user_id))
+                .filter(user::Column::Id.eq(user_id))
                 .filter(user::Column::DeletedAt.is_null()),
         )
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("用户 {} 不存在", body.user_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("用户 {} 不存在", user_id)))?;
 
         // 校验目标租户存在，避免产生悬空的 tenant_id
         reader::one(
             &state.db,
-            tenant::Entity::find_by_id(body.tenant_id)
+            tenant::Entity::find_by_id(tenant_id)
                 .filter(tenant::Column::DeletedAt.is_null()),
         )
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("租户 {} 不存在", body.tenant_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("租户 {} 不存在", tenant_id)))?;
 
         // 仅变更租户绑定
         let mut active: user::ActiveModel = user_model.into();
-        active.tenant_id = Set(body.tenant_id);
+        active.tenant_id = Set(tenant_id);
 
         let model = operator::update(&state.db, active).await?;
         Ok(User::from(model))

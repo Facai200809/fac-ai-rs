@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 
 use crate::shared::schema::artifact::{
-    is_allowed_artifact_extension, is_safe_relative_path, resolve_workspace_path,
-    workspace_relative_path,
+    file_suffix, format_file_size, is_allowed_artifact_extension, is_safe_relative_path,
+    resolve_workspace_path, workspace_relative_path,
 };
 
 fn ws() -> PathBuf {
@@ -111,4 +111,29 @@ fn 产物类型白名单校验() {
             "{bad} 不应在白名单内"
         );
     }
+}
+
+// ── file_suffix 文件类型后缀 ──
+
+#[test]
+fn 文件类型后缀_去点小写() {
+    assert_eq!(file_suffix("data.json"), "json");
+    assert_eq!(file_suffix("sub/report.html"), "html");
+    assert_eq!(file_suffix("DATA.JSON"), "json", "大写扩展名应归一为小写");
+    assert_eq!(file_suffix("noext"), "", "无扩展名返回空串");
+    assert_eq!(file_suffix("dir.with.dots/plan.tsx"), "tsx", "取最后一个扩展名");
+}
+
+// ── format_file_size 智能单位 ──
+
+#[test]
+fn 文件大小智能单位() {
+    assert_eq!(format_file_size(0), "0B");
+    assert_eq!(format_file_size(50), "50B");
+    assert_eq!(format_file_size(1023), "1023B", "小于 1K 直接用 B");
+    assert_eq!(format_file_size(1024), "1K");
+    assert_eq!(format_file_size(32768), "32K");
+    assert_eq!(format_file_size(64 * 1024 * 1024), "64M");
+    assert_eq!(format_file_size(50 * 1024 * 1024 * 1024), "50G");
+    assert_eq!(format_file_size(1536), "1.5K", "小于 10 的单位保留一位小数");
 }

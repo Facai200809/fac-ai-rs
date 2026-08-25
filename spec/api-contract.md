@@ -152,8 +152,10 @@ HTTP Request
 | DELETE | `/message/{id}` | 需要 | 删除消息（软删） |
 
 > **消息 content 格式**：`content` 字段是结构化的 `Vec<ContentBlock>` 数组（JSONB 存储），
-> 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result` / `reasoning`），
+> 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result` / `reasoning` / `artifact`），
 > 支持一条消息同时含文本和工具调用。`reasoning` 块存储 DeepSeek thinking mode 的推理内容（多轮对话需回传 API）。
+> `artifact` 块为产物文件展示块（write_file 成功后登记，ADR-028 决策 5），载荷含
+> `path`（workspace 相对路径）+ `suffix`（文件扩展名小写）+ `size`（智能单位大小字符串，如 `50B` / `32K` / `64M`）。
 > 详见 `shared/schema/chat::ContentBlock`。
 >
 > **消息坐标字段**：`MessageRecord` 含可选字段 `batch: Option<i32>`（批次号，从 1 起；
@@ -201,7 +203,7 @@ HTTP Request
 | POST | `/tenant/create` | 需要 | 创建租户（根实体，无 tenant_id） |
 | PUT | `/tenant/{id}` | 需要 | 更新租户（name / status） |
 | DELETE | `/tenant/{id}` | 需要 | 删除租户（软删） |
-| POST | `/tenant/rebind-user` | 需要 | 变更用户租户绑定（仅超级管理员）。请求体 `{ user_id, tenant_id }`，仅改 `tenant_id`，不改角色等其它字段；目标用户/租户均需存在，否则 404 |
+| POST | `/tenant/rebind-user` | 需要 | 变更用户租户绑定（仅超级管理员）。请求体 `{ user_id, tenant_id }` 均为雪花 ID 字符串（前端 JS 精度限制，见 ADR-015），handler 内部解析为 i64；仅改 `tenant_id`，不改角色等其它字段；目标用户/租户均需存在，否则 404；ID 非数字返回 422 |
 
 ### 用户管理（`/user`）
 
@@ -408,7 +410,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 |------|------|------|------|
 | GET | `/media/{conversation_id}/{path}` | 需要 | 产物文件内容（Content-Type 按扩展名静态 MIME 表） |
 
-- `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `artifact_paths` 存储一致；前端由 SSE 单发产物事件或 `Conversation.artifact_paths` 拿到路径后拼 `GET /media/{threadId}/{path}`。
+- `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `artifact_paths` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifact_paths` 拿到路径后拼 `GET /media/{threadId}/{path}`。
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
 - **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
