@@ -153,19 +153,22 @@ StepEnd checkpoint()（唯一写入口，单事务：
 - 同一套 LoopEngine 代码 **MUST** 能同时跑两种模式，不允许用条件编译或分支裁剪核心逻辑。
 - 持久化模式下，agent 层 **MUST NOT** 直接操作 `tenant_id` / `user_id`，身份信息由 `ConversationContext` 一次性解析并缓存。
 
-### 会话绑定 Agent 装配（ADR-032）
+### 会话绑定 Agent 装配（ADR-032 / ADR-033）
 
-持久化模式（`AgentSession::new_persistent`）启动时按 `conversation.agent_id` 决定装配：
+持久化模式（`AgentSession::new_persistent`）启动时按 `conversation.agent_id` 决定装配，模型一律走数据库解析（ADR-033 决策 5，`model` 字符串 → `model_id` bigint）：
 
 - **绑定 agent**（`conversation.agent_id = Some`）时，运行时 **MUST** 按绑定 agent 定义装配：
-  - provider **MUST** 以 `agent.model` 构建（**必填非空**）；技能按 `agent.skill` 绑定集、MCP 按 `agent.mcp` 绑定集装配（§12.3）；
+  - provider 由 `resolve_runtime_cfg` 选出 `model_id` → `agent::llm::resolve_llm_endpoint(db, model_id, private_key_pem)` 联表 `llm_models` ⋈ `llm_providers` 解密 api-key 得到端点，再经 `build_provider_from_endpoint` 构造（ADR-033）；技能按 `agent.skill` 绑定集、MCP 按 `agent.mcp` 绑定集装配（§12.3）；
   - base_prompt **MUST** 在 MASTER 基础上追加 `agent.custom_system_prompt`；
   - 预算 **MUST** 在 `agent.max_turns` / `agent.max_cost_usd` 非 0 时以其为准，否则回退会话/全局默认。
-  - **强约束**（ADR-032 决策 3）：绑定 agent 但 `model` 为空 → 装配期报错，**MUST NOT** 静默回退。
-- **未绑定 agent**（`None`）时，维持现状：租户全量 mcp/skill + MASTER base_prompt + `conversation.model`→全局默认兜底。
-- **模型优先级**（ADR-032 决策 3）：`agent.model`（绑定且非空）> `conversation.model`（未绑定时）> `cfg.agent.llm.model`（全局默认）。
-- **归属门禁**（ADR-032 决策 1 安全约束）：绑定 agent 必须 `tenant_id == conversation.tenant_id` 且 `owner_user_id ∈ {user_id, 0}`——API 层建会话时校验（越权创建失败）；运行时 resolver 复校验，不符则 **warn + 降级为未绑定**（保证会话可跑，仅空 model 属产品过错升为 Err）。
+  - **强约束**（ADR-032 决策 3）：绑定 agent 但 `model_id` 为空（0）→ 装配期报错，**MUST NOT** 静默回退。
+- **未绑定 agent**（`None`）时：租户全量 mcp/skill + MASTER base_prompt + `conversation.model_id`→ 全局默认兜底。
+- **模型优先级**（ADR-032 决策 3 + ADR-033 决策 5/6）：`agent.model_id`（绑定且非空）> `conversation.model_id`（未绑定时显式非 0）> `is_default`（`llm_models.is_default = true` 的兜底模型）。`resolve_llm_endpoint` 对 `model_id = Some(id)` 未命中 / 软删 → **Err**（不静默回退）；`None`（走兜底）时无默认模型 → **Err**（无兜底目标）。
+- **归属门禁**（ADR-032 决策 1 安全约束）：绑定 agent 必须 `tenant_id == conversation.tenant_id` 且 `owner_user_id ∈ {user_id, 0}`——API 层建会话时校验（越权创建失败）；运行时 resolver 复校验，不符则 **warn + 降级为未绑定**（保证会话可跑，仅空 model_id 属产品过错升为 Err）。
 - 绑定粒度：**创建对话时一次绑定**，该会话后续每轮 `/chat` 均使用该 agent（ADR-032 决策 1），不随输入变化。
+- **读侧私钥装配**（ADR-033 决策 2/3）：worker/agent 在线链路把 `cfg.llm.private_key_pem` 注入 `resolve_llm_endpoint`——读侧唯一来源；缺私钥明确报错，不静默走 env（避免「DB 路径却用环境变量」的语义漂移）。
+
+**纯内存 / CLI 模式（env 端点）**：`AgentSession::new_in_memory` / demo 走 `endpoint_from_env()`（读取 `LLM_BASE_URL` / `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`），不依赖 DB 与私钥；任一环境变量缺失 → 直接 `panic!`（用户明确要求「读不到直接 panic」，ADR-033）。
 
 ---
 
@@ -848,13 +851,13 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|
-| `[agent.llm] base-url` | String | LLM API 基础 URL |
-| `[agent.llm] provider` | String | provider 类型（openai / deepseek / anthropic / gemini / ollama） |
-| `[agent.llm] api-key` | String | LLM API Key |
-| `[agent.llm] model` | String | 模型名称 |
+| `[llm] public-key-pem` | Option&lt;String&gt; | RSA 公钥 PEM（ADR-033 决策 2/3）：仅 gateway（写侧）加载，用于加密 api-key 落库；可空（缺公钥时超管创建 provider 报错）。**配置文件已不再声明 LLM provider / model 资源**（ADR-033 废弃 `[agent.llm]` 配置方式） |
+| `[llm] private-key-pem` | Option&lt;String&gt; | RSA 私钥 PEM：仅 agent/worker（读侧）加载，用于解密 api-key 装配；在线链路缺私钥则装配报错 |
 
+- LLM 资源（provider / model / api-key）统一由数据库 `llm_providers` / `llm_models` 承载（ADR-033），经超级管理员 `/llm` 网关端点配置；配置文件 `[agent.llm]`（base-url / provider / api-key / model）写法已废弃。
+- CLI / demo / 纯内存模式不连 DB，走环境变量注入端点：`LLM_BASE_URL` / `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`（`endpoint_from_env`）；任一缺失 → `panic!`。
 - 配置在 `AppConfig::validate()` 中校验，非法值直接 `exit(1)`。
-- API Key **MUST NOT** 在日志中打印完整明文。
+- 密钥 **MUST NOT** 在日志中打印完整明文。
 
 ---
 
@@ -866,7 +869,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 
 ### 12.1 Agent 定义
 
-- 用户自定义 agent **MUST** 由以下能力面构成：**模型（provider/model）+ budget + systemPrompt + [skill 绑定集] + [mcp 绑定集] + [hook 集] + [工具白名单]**。
+- 用户自定义 agent **MUST** 由以下能力面构成：**模型（model_id → `llm_models`/`llm_providers` 解析，ADR-033）+ budget + systemPrompt + [skill 绑定集] + [mcp 绑定集] + [hook 集] + [工具白名单]**。
 - agent-loop（`LoopEngine`）是**共享写死的主体运行时**（ADR-031 决策 1）：**MUST NOT** 作为可定制零件，**MUST** 在任何 agent 运行时发挥主体作用；用户可定义的是上列能力面旋钮，而非循环状态机本身。
 
 ### 12.2 资源资产归属与可见性

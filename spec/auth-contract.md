@@ -214,6 +214,7 @@ pub struct AuthUser {
 | 路径前缀 | 可访问角色 |
 |----------|----------|
 | `/tenant` | 超级管理员 |
+| `/llm` | 超级管理员（ADR-033：LLM provider/model 详读写为平台级操作） |
 | `/user`, `/group`, `/access-log`, `/agent-log` | 超级管理员 + 租户管理员 |
 | 其他（`/conversation`, `/message`, `/memory` 等） | 所有已认证用户 |
 | `/auth/login`, `/health` 等公开路径 | 无需认证 |

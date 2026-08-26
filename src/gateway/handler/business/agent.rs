@@ -243,7 +243,7 @@ async fn create_agent(
         name: Set(body.name.clone()),
         description: Set(body.description.clone()),
         system_prompt: Set(body.system_prompt.clone()),
-        model: Set(body.model.clone()),
+        model_id: Set(body.model_id.unwrap_or(0)),
         max_turns: Set(body.max_turns),
         max_cost_usd: Set(body.max_cost_usd),
         enabled: Set(true),
@@ -275,8 +275,8 @@ async fn update_agent(
     if let Some(v) = &body.system_prompt {
         active.system_prompt = Set(v.clone());
     }
-    if let Some(v) = &body.model {
-        active.model = Set(v.clone());
+    if let Some(v) = body.model_id {
+        active.model_id = Set(v);
     }
     if let Some(v) = body.max_turns {
         active.max_turns = Set(v);
@@ -792,7 +792,7 @@ fn model_to_meta(m: &agent_def::Model) -> AgentMeta {
         name: m.name.clone(),
         description: m.description.clone(),
         system_prompt: m.system_prompt.clone(),
-        model: m.model.clone(),
+        model_id: m.model_id,
         max_turns: m.max_turns,
         max_cost_usd: m.max_cost_usd,
         enabled: m.enabled,

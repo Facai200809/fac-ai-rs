@@ -2,7 +2,7 @@
 //!
 //! 将 genai 多 provider 能力封装为 [`LlmProvider`] trait 的实现 [`GenaiProvider`]。
 //! 包含：
-//! - `build_client`：从 [`LlmConfig`] 构造 genai `Client`
+//! - `build_client`：从 [`ResolvedLlmEndpoint`] 构造 genai `Client`（DB / env 两源归一）
 //! - `GenaiProvider`：`LlmProvider` 实现
 //! - 转换函数：`ConversationHistory` ↔ genai `ChatRequest` / `ChatResponse`
 //! - 成本计算：模型价格表
@@ -12,13 +12,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::agent::tool::ToolSpec;
-use crate::shared::config::loader::LlmConfig;
 use crate::shared::schema::chat::{
     ContentBlock, ConversationHistory, MessageRole, ToolCall,
 };
 use crate::shared::schema::stream::AgentStreamEvent;
 
 use super::provider_trait::{LlmProvider, ProviderResponse, StopReason, StreamEventSink};
+use super::ResolvedLlmEndpoint;
 
 use futures::StreamExt;
 use genai::adapter::AdapterKind;
@@ -50,18 +50,17 @@ fn provider_to_adapter(provider: &str) -> anyhow::Result<AdapterKind> {
     }
 }
 
-/// 从应用配置构造 genai Client
+/// 从运行时端点构造 genai Client（DRAD plan 24 步骤 6，唯一构造路径）
 ///
 /// 通过 ServiceTargetResolver 注入完整的 endpoint + auth + model + adapter，
-/// 绕过 genai 默认的环境变量读取和 model name 推断，全部走项目 config。
+/// 绕过 genai 默认的环境变量读取和 model name 推断，全部走 `ResolvedLlmEndpoint`。
 /// 同时用 `with_adapter_kind` 将 client 绑定为单 provider，避免每次推断。
-pub(crate) fn build_client(cfg: &LlmConfig) -> anyhow::Result<Client> {
-    let adapter_kind = provider_to_adapter(&cfg.provider)?;
-    let endpoint = Endpoint::from_owned(cfg.base_url.clone());
-    let auth = AuthData::from_single(cfg.api_key.clone());
-    let model_iden = ModelIden::new(adapter_kind, cfg.model.clone());
+pub(crate) fn build_client(ep: &ResolvedLlmEndpoint) -> anyhow::Result<Client> {
+    let adapter_kind = provider_to_adapter(&ep.provider)?;
+    let endpoint = Endpoint::from_owned(ep.base_url.clone());
+    let auth = AuthData::from_single(ep.api_key.clone());
+    let model_iden = ModelIden::new(adapter_kind, ep.model.clone());
 
-    // 构造完整 ServiceTarget，resolver 每次返回此目标，绕过 genai 默认推断
     let target = ServiceTarget {
         endpoint,
         auth,
@@ -85,12 +84,12 @@ pub struct GenaiProvider {
 }
 
 impl GenaiProvider {
-    /// 从 [`LlmConfig`] 构造（复用 [`build_client`] 逻辑）
-    pub fn from_config(cfg: &LlmConfig) -> anyhow::Result<Self> {
-        let client = build_client(cfg)?;
+    /// 从运行时端点构造（plan 24 步骤 2，DB/env 两源归一入口）
+    pub fn from_endpoint(ep: &ResolvedLlmEndpoint) -> anyhow::Result<Self> {
+        let client = build_client(ep)?;
         Ok(Self {
             client,
-            model: cfg.model.clone(),
+            model: ep.model.clone(),
         })
     }
 }

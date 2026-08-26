@@ -18,7 +18,7 @@ use crate::agent::repl::{AgentMode, AgentSession};
 use crate::agent::session::RunStatus;
 use crate::agent::tool::ToolSpec;
 use crate::shared::config::loader::{
-    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, LlmConfig, RedisConfig, SystemConfig,
+    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, RedisConfig, SystemConfig,
     WorkerConfig,
 };
 use crate::shared::schema::chat::{ConversationHistory, ToolCall};
@@ -61,12 +61,6 @@ fn test_config() -> AppConfig {
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
             searxng_url: None,
-            llm: LlmConfig {
-                base_url: "http://localhost:11434".into(),
-                provider: "openai".into(),
-                api_key: "sk-xxx".into(),
-                model: "gpt-4".into(),
-            },
         },
         worker: WorkerConfig {
             max_concurrency: 10,
@@ -88,6 +82,7 @@ fn test_config() -> AppConfig {
             db: 0,
         },
         doc_mcp: None,
+        llm: None,
     }
 }
 

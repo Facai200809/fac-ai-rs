@@ -38,37 +38,53 @@ pub use stream_sink::{NoopSink, RedisStreamSink};
 
 pub(crate) use core::emit_event;
 
-use crate::shared::config::loader::LlmConfig;
-
-/// 从 [`LlmConfig`] 构造 Provider（工厂函数）
+/// 运行时 LLM 端点结构（plan 24 步骤 2，全链路唯一端点载体）
 ///
-/// 返回 `Box<dyn LlmProvider>`，LoopEngine 持有 trait 对象，不绑定具体实现。
-pub fn build_provider(cfg: &LlmConfig) -> anyhow::Result<Box<dyn LlmProvider>> {
-    Ok(Box::new(core::GenaiProvider::from_config(cfg)?))
+/// - DB 源：`agent::llm::resolve_llm_endpoint` 依据 model_id 产出的端点
+/// - 环境变量源：CLI / demo / 纯内存模式经 `endpoint_from_env` 产出
+#[derive(Debug, Clone)]
+pub struct ResolvedLlmEndpoint {
+    /// 服务 base_url（如 https://api.openai.com/v1）
+    pub base_url: String,
+    /// provider 适配名（openai/deepseek/anthropic/gemini/ollama，对齐 core::provider_to_adapter）
+    pub provider: String,
+    /// 模型名
+    pub model: String,
+    /// 解密后的 API key（明文仅在本次进程内存中短暂持有，不落日志）
+    pub api_key: String,
 }
 
-/// 构造 Provider，可选择用 `model_override` 覆盖配置里的默认 model（ADR-032）。
-///
-/// - `Some(model)` 且非空 → 以该 model 构建；`None` 或空串 → 用 `cfg.model`。
-/// - 不修改调用方传入的 `cfg`（内部 clone + 局部替换保证并发隔离）。
-pub fn build_provider_with_model(
-    cfg: &LlmConfig,
-    model_override: Option<&str>,
+/// 从已解析的运行时端点构造 Provider（DB 源与 env 源归一入口）
+pub fn build_provider_from_endpoint(
+    ep: &ResolvedLlmEndpoint,
 ) -> anyhow::Result<Box<dyn LlmProvider>> {
-    let mut cfg = cfg.clone();
-    if let Some(m) = model_override.filter(|s| !s.is_empty()) {
-        cfg.model = m.to_owned();
-    }
-    build_provider(&cfg)
+    Ok(Box::new(core::GenaiProvider::from_endpoint(ep)?))
 }
 
-/// Demo 调度入口——验证 genai 连通性
+/// 从环境变量装配端点（CLI / demo / 纯内存模式，不连 DB）
+///
+/// 读取 `LLM_BASE_URL` / `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`；
+/// 任一为空或缺失 → 直接 `panic!`（用户明确要求「读不到直接 panic」）。
+pub fn endpoint_from_env() -> ResolvedLlmEndpoint {
+    let read = |name: &str| match std::env::var(name) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => panic!("缺少环境变量 {name}（LLM 资源已由数据库接管，CLI 需通过环境变量显式注入）"),
+    };
+    ResolvedLlmEndpoint {
+        base_url: read("LLM_BASE_URL"),
+        provider: read("LLM_PROVIDER"),
+        api_key: read("LLM_API_KEY"),
+        model: read("LLM_MODEL"),
+    }
+}
+
+/// Demo 调度入口——验证 genai 连通性（plan 24 步骤 6：改接运行时端点）
 ///
 /// `demo` 参数选择验证场景：`chat`（默认）/ `tool` / `structured`。
 /// 内部调用 demo 函数，不经过 `LlmProvider` trait（demo 直接使用 genai API）。
-pub async fn run_demo(cfg: &LlmConfig, demo: &str) -> anyhow::Result<()> {
-    let client = core::build_client(cfg)?;
-    let model = &cfg.model;
+pub async fn run_demo(ep: &ResolvedLlmEndpoint, demo: &str) -> anyhow::Result<()> {
+    let client = core::build_client(ep)?;
+    let model = &ep.model;
     match demo {
         "tool" => demo::run_tool_demo(&client, model).await,
         "structured" => demo::run_structured_demo(&client, model).await,

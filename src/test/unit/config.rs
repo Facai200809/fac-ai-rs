@@ -7,7 +7,7 @@
 //!    `#`、`@`、`/`、`:` 等特殊字符被正确编码，不会破坏 URL 结构。
 
 use crate::shared::config::loader::{
-    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, LlmConfig, RedisConfig, SystemConfig,
+    AgentConfig, AppConfig, DatabaseConfig, GatewayConfig, RedisConfig, SystemConfig,
     WorkerConfig,
 };
 
@@ -46,12 +46,6 @@ fn valid_config() -> AppConfig {
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
             searxng_url: None,
-            llm: LlmConfig {
-                base_url: "http://localhost:11434".into(),
-                provider: "openai".into(),
-                api_key: "sk-xxx".into(),
-                model: "gpt-4".into(),
-            },
         },
         worker: WorkerConfig {
             max_concurrency: 10,
@@ -73,6 +67,7 @@ fn valid_config() -> AppConfig {
             db: 0,                   // 豁免：允许 0
         },
         doc_mcp: None,
+        llm: None,
     }
 }
 
@@ -125,21 +120,22 @@ fn 豁免字段_database_password为空不报错() {
 
 #[test]
 fn 嵌套路径拼接_含serde_rename的kebab_case() {
-    // base_url 经 #[serde(rename = "base-url")] 序列化，路径应为 agent.llm.base-url，
+    // skills_dir 经 #[serde(rename = "skills-dir")] 序列化，路径应为 agent.skills-dir，
     // 同时验证“嵌套对象下钻”与“rename 后的 kebab-case 拼接”两件事。
+    // （plan 24 移除 agent.llm 段，改用 agent 层现有嵌套 String 字段 skills_dir 演示。）
     let mut cfg = valid_config();
-    cfg.agent.llm.base_url = String::new();
+    cfg.agent.skills_dir = String::new();
     assert_eq!(
         cfg.collect_errors(),
-        vec!["agent.llm.base-url 不能为空"]
+        vec!["agent.skills-dir 不能为空"]
     );
 
-    // api-key 同理，且验证空白字符串经 trim() 后判空
+    // 空白字符串经 trim() 后同样判空
     let mut cfg = valid_config();
-    cfg.agent.llm.api_key = " ".into();
+    cfg.agent.skills_dir = " ".into();
     assert_eq!(
         cfg.collect_errors(),
-        vec!["agent.llm.api-key 不能为空"]
+        vec!["agent.skills-dir 不能为空"]
     );
 }
 
@@ -344,12 +340,6 @@ compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 
-[agent.llm]
-base-url = "http://localhost:11434"
-provider = "openai"
-api-key = "sk"
-model = "gpt-4"
-
 [worker]
 max-concurrency = 10
 
@@ -431,12 +421,6 @@ compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 
-[agent.llm]
-base-url = "http://localhost:11434"
-provider = "openai"
-api-key = "sk"
-model = "gpt-4"
-
 [worker]
 max-concurrency = 10
 
@@ -494,12 +478,6 @@ tool-timeout-secs = 30
 compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
-
-[agent.llm]
-base-url = "http://localhost:11434"
-provider = "openai"
-api-key = "sk"
-model = "gpt-4"
 
 [worker]
 max-concurrency = 10
@@ -573,12 +551,6 @@ compaction-threshold = 400000
 max-warm-records = 10
 tool-output-max-bytes = 51200
 searxng-url = "http://localhost:8080"
-
-[agent.llm]
-base-url = "http://localhost:11434"
-provider = "openai"
-api-key = "sk"
-model = "gpt-4"
 
 [worker]
 max-concurrency = 10

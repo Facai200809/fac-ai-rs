@@ -52,6 +52,8 @@ pub struct AppState {
     pub tool_timeout_secs: u64,
     /// workspace 根目录（来自配置 agent.workspace，media 路由按 conversation_id 派生隔离目录）
     pub workspace_root: String,
+    /// LLM RSA 公钥 PEM（来自配置 [llm] public-key-pem，gateway 写侧加密 api-key 用，ADR-033「能写不能读」）
+    pub llm_pubkey_pem: Option<String>,
 }
 
 /// Gateway 服务启动入口。
@@ -77,6 +79,7 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
             tool_timeout_secs: cfg.agent.tool_timeout_secs,
             workspace_root: cfg.agent.workspace.clone(),
+            llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
         };
         let app = crate::gateway::router::build_router(state);
 

@@ -14,7 +14,8 @@ use utoipa::OpenApi as OpenApiDerive;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::gateway::handler::business::{
-    agent, auth, chat, conversation, group, log, mcp, media, memory, message, skill, tenant, user,
+    agent, auth, chat, conversation, group, llm, log, mcp, media, memory, message, skill, tenant,
+    user,
 };
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
@@ -24,6 +25,7 @@ use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
     ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
 };
+use crate::shared::schema::llm::ModelOption;
 use crate::shared::schema::mcp::McpApiDTO;
 use crate::shared::schema::skill::{SkillApiDTO, UploadSkillResponse};
 
@@ -77,6 +79,10 @@ pub fn build_router(state: AppState) -> Router {
         axum::routing::get(media::get_media),
     );
 
+    // llm 独立路由：GET /models（登录用户可见的三字段精简列表，不走 /llm 超管前缀，
+    // 避免最小暴露被超管白名单误挡；返回 Vec 顶层列表，不在 /llm Namespace 挂载）
+    router = router.route("/models", axum::routing::get(llm::list_model_options));
+
     // Swagger UI 文档界面（/swagger-ui）+ OpenAPI JSON（/api-docs/openapi.json）
     let swagger = SwaggerUi::new("/swagger-ui")
         .url("/api-docs/openapi.json", openapi);
@@ -107,6 +113,7 @@ pub fn namespaces() -> Vec<Namespace<AppState>> {
         skill::group(),
         mcp::group(),
         agent::group(),
+        llm::group(),
     ]
 }
 
@@ -347,13 +354,30 @@ fn agent_skills_get_doc() {}
 )]
 fn agent_mcps_get_doc() {}
 
+// llm::list_model_options 的 OpenAPI 文档存根（Vec 顶层列表响应，独立路由 /models）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    get,
+    path = "/models",
+    tag = "llm",
+    operation_id = "llm_list_model_options",
+    description = "登录用户可见的精简模型列表（三字段：model_id / model_name / provider_name，ADR-033 决策 4）。供前端模型选择控件使用；不走 /llm 超管前缀。",
+    responses(
+        (status = 200, description = "模型选项列表", body = Vec<ModelOption>, content_type = "application/json"),
+        (status = 401, description = "未登录"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn models_list_doc() {}
+
 /// 框架承载不了的接口独立 OpenAPI spec——聚合上述文档存根。
 ///
 /// `skill` / `agent` tag 已由对应 Namespace 发出，这里不再重复声明，避免合并后 tags 列表出现同名重复项。
+/// `llm` tag 由 /llm Namespace 发出，此处复用不重复声明。
 #[derive(OpenApiDerive)]
 #[openapi(
-    paths(skill_upload_doc, agent_skills_get_doc, agent_mcps_get_doc),
-    components(schemas(UploadSkillResponse, SkillApiDTO, McpApiDTO))
+    paths(skill_upload_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc),
+    components(schemas(UploadSkillResponse, SkillApiDTO, McpApiDTO, ModelOption))
 )]
 struct FallbackOpenApi;
 

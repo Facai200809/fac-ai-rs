@@ -56,6 +56,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         workspace_root: cfg.agent.workspace.clone(),
+        llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
     }
 }
 
@@ -92,12 +93,12 @@ async fn post_create(
     (status, json)
 }
 
-/// 插入一个 agent 定义（owner / enabled / model 可配），返回 id。
+/// 插入一个 agent 定义（owner / enabled / model_id 可配），返回 id。
 async fn insert_agent(
     db: &DatabaseConnection,
     owner: i64,
     enabled: bool,
-    model: &str,
+    model_id: i64,
 ) -> i64 {
     let res = agent_def::ActiveModel {
         tenant_id: Set(TENANT),
@@ -105,7 +106,7 @@ async fn insert_agent(
         name: Set("create-校验-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("工作流指令".into()),
-        model: Set(model.into()),
+        model_id: Set(model_id),
         max_turns: Set(10),
         max_cost_usd: Set(1.0),
         enabled: Set(enabled),
@@ -136,14 +137,14 @@ async fn setup(
     cfg: &AppConfig,
     agent_owner: i64,
     agent_enabled: bool,
-    agent_model: &str,
+    agent_model_id: i64,
 ) -> (Router, String, DatabaseConnection, i64) {
     base::init_snowflake(1, 1);
     let db = test_db(cfg).await;
     let state = make_state(cfg).await;
     let token = issue_token(&state, USER, TENANT, "tester", UserRole::User).unwrap();
     let app = build_app(state);
-    let agent_id = insert_agent(&db, agent_owner, agent_enabled, agent_model).await;
+    let agent_id = insert_agent(&db, agent_owner, agent_enabled, agent_model_id).await;
     (app, token, db, agent_id)
 }
 
@@ -151,7 +152,7 @@ async fn setup(
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
 async fn 创建对话_绑定合法agent_落库成功() {
     let cfg = load_config();
-    let (app, token, db, agent_id) = setup(&cfg, USER, true, "agent-model").await;
+    let (app, token, db, agent_id) = setup(&cfg, USER, true, 1001).await;
     let (status, json) = post_create(
         app,
         &token,
@@ -181,7 +182,7 @@ async fn 创建对话_绑定合法agent_落库成功() {
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
 async fn 创建对话_绑定他人agent_422拒绝() {
     let cfg = load_config();
-    let (app, token, db, agent_id) = setup(&cfg, OTHER_USER, true, "agent-model").await;
+    let (app, token, db, agent_id) = setup(&cfg, OTHER_USER, true, 1001).await;
     let (status, json) = post_create(
         app,
         &token,
@@ -196,7 +197,7 @@ async fn 创建对话_绑定他人agent_422拒绝() {
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
 async fn 创建对话_绑定禁用agent_422拒绝() {
     let cfg = load_config();
-    let (app, token, db, agent_id) = setup(&cfg, USER, false, "agent-model").await;
+    let (app, token, db, agent_id) = setup(&cfg, USER, false, 1001).await;
     let (status, json) = post_create(
         app,
         &token,
@@ -211,7 +212,7 @@ async fn 创建对话_绑定禁用agent_422拒绝() {
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
 async fn 创建对话_绑定空model_422拒绝() {
     let cfg = load_config();
-    let (app, token, db, agent_id) = setup(&cfg, USER, true, "").await;
+    let (app, token, db, agent_id) = setup(&cfg, USER, true, 0).await;
     let (status, json) = post_create(
         app,
         &token,

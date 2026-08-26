@@ -13,63 +13,39 @@ use futures::StreamExt;
 
 use crate::agent::provider::core::calculate_cost;
 use crate::agent::provider::{
-    build_provider_with_model, LlmProvider, NoopSink, ProviderResponse, StopReason,
-    StreamEventSink,
+    build_provider_from_endpoint, LlmProvider, NoopSink, ProviderResponse, ResolvedLlmEndpoint,
+    StopReason, StreamEventSink,
 };
-use crate::shared::config::loader::LlmConfig;
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall};
 use crate::shared::schema::stream::AgentStreamEvent;
 use genai::chat::Usage;
 use serde_json::json;
 
-// ── build_provider_with_model（模型覆盖，ADR-032） ───────────
+// ── build_provider_from_endpoint（运行时端点 → Provider，plan 24 步骤 2） ───
 
-/// 构造合法的 LLM 配置（build_client 只构造 client，不联网）
-fn llm_cfg(provider: &str, model: &str) -> LlmConfig {
-    LlmConfig {
-        base_url: "http://127.0.0.1:1/v1".into(),
+/// 构造一个合法的运行时 LLM 端点（build_client 只构造 client，不联网）
+fn llm_endpoint(provider: &str, model: &str) -> ResolvedLlmEndpoint {
+    ResolvedLlmEndpoint {
+        base_url: "http://x".into(),
         provider: provider.into(),
-        api_key: "test-key".into(),
         model: model.into(),
+        api_key: "sk-x".into(),
     }
 }
 
 #[test]
-fn build_provider_with_model_覆盖非空模型成功() {
-    let cfg = llm_cfg("openai", "gpt-4o");
-    let provider = build_provider_with_model(&cfg, Some("gpt-4o-mini")).expect("构造失败");
+fn build_provider_from_endpoint_合法openai端点成功() {
+    let ep = llm_endpoint("openai", "gpt-4o-mini");
+    let provider = build_provider_from_endpoint(&ep).expect("构造失败");
     // 返回的可构建 provider 非空（不联网，仅构造 client）
     let _ = provider;
 }
 
 #[test]
-fn build_provider_with_model_none用cfg默认() {
-    let cfg = llm_cfg("deepseek", "deepseek-chat");
-    let provider = build_provider_with_model(&cfg, None).expect("None 覆盖应退回 cfg.model");
-    let _ = provider;
-}
-
-#[test]
-fn build_provider_with_model_空串用cfg默认() {
-    let cfg = llm_cfg("openai", "gpt-4o");
-    let provider =
-        build_provider_with_model(&cfg, Some("")).expect("空串覆盖应退回 cfg.model");
-    let _ = provider;
-}
-
-#[test]
-fn build_provider_with_model_不改调用方cfg() {
-    let cfg = llm_cfg("openai", "gpt-4o");
-    let _ = build_provider_with_model(&cfg, Some("gpt-5")).expect("构造失败");
-    // 覆盖是 clone + 局部替换，调用方 cfg.model 保持不变
-    assert_eq!(cfg.model, "gpt-4o");
-}
-
-#[test]
-fn build_provider_with_model_未知provider仍返回错误() {
-    let cfg = llm_cfg("unknown-provider", "gpt-4o");
+fn build_provider_from_endpoint_未知provider返回错误() {
+    let ep = llm_endpoint("unknown-provider", "gpt-4o-mini");
     assert!(
-        build_provider_with_model(&cfg, Some("gpt-5")).is_err(),
+        build_provider_from_endpoint(&ep).is_err(),
         "未知 provider 构造应失败"
     );
 }

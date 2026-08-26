@@ -41,12 +41,13 @@ tool-output-max-bytes = 51200
 # 自托管 SearXNG 元搜索引擎实例地址（可选，缺省则不启用 web_search）
 # searxng-url = "http://localhost:8080"
 
-[agent.llm]
-# provider 可选值：openai / deepseek / anthropic / gemini / ollama
-base-url = ""
-provider = "deepseek"
-api-key = ""
-model = ""
+[llm]
+# LLM 资源已数据库化（ADR-033）：provider / model / api-key 由 llm_providers/llm_models 承载，
+# 经网关 /llm 超管端点配置。配置文件仅保留按角色加载的 RSA 公私钥：
+# - gateway（写侧）只配 public-key-pem，用于加密 api-key 落库（能写不能读）
+# - agent/worker（读侧）只配 private-key-pem，用于解密 api-key 装配（能读不能写）
+# public-key-pem = ""
+# private-key-pem = ""
 
 [worker]
 max-concurrency = 100

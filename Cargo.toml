@@ -74,6 +74,9 @@ rpassword = "7"
 aes-gcm = "0.10"
 base64 = "0.22"
 hex = "0.4"
+# RSA-OAEP 非对称加密（ADR-033：gateway 公钥加密 api-key 落库，agent/worker 私钥解密）
+rsa = { version = "0.9", features = ["sha2"] }
+sha2 = "0.10"
 
 # ── 交互式 REPL ──
 rustyline = "15"

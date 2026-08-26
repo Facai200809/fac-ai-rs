@@ -69,10 +69,12 @@ pub struct AgentMeta {
     pub owner_user_id: i64,
     pub name: String,
     pub description: String,
-    /// custom_system_prompt（指导主体段，注入完整 system_prompt 最末段）
+    /// Custom system prompt（指导主体段，注入完整 system_prompt 最末段）
     pub system_prompt: String,
-    /// provider/model
-    pub model: String,
+    /// 绑定的 model_id（ADR-033 决策 5）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
+    pub model_id: i64,
     /// 预算：轮次上限（0 = 无限制）
     pub max_turns: i32,
     /// 预算：成本上限（美元，0 = 无限制）
@@ -86,10 +88,10 @@ pub struct CreateAgentRequest {
     /// agent 名（同租户 + 同 owner 下唯一）
     pub name: String,
     pub description: String,
-    /// custom_system_prompt（指导主体段）
+    /// Custom system prompt（指导主体段）
     pub system_prompt: String,
-    /// provider/model
-    pub model: String,
+    /// 绑定的 model_id（ADR-033 决策 5）
+    pub model_id: Option<i64>,
     /// 预算：轮次上限（默认 0 = 无限制）
     #[serde(default)]
     pub max_turns: i32,
@@ -104,7 +106,7 @@ pub struct UpdateAgentRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
-    pub model: Option<String>,
+    pub model_id: Option<i64>,
     pub max_turns: Option<i32>,
     pub max_cost_usd: Option<f64>,
     pub enabled: Option<bool>,

@@ -324,7 +324,10 @@ pub struct Conversation {
     #[schema(value_type = String)]
     pub user_id: i64,
     pub title: String,
-    pub model: String,
+    /// 绑定的 model_id（ADR-033 决策 5；为 0 / 兜底时走 llm_models.is_default）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    #[schema(value_type = String)]
+    pub model_id: i64,
     pub system_prompt: Option<String>,
     pub status: String,
     pub max_turns: i32,
@@ -342,7 +345,7 @@ pub struct Conversation {
     pub updated_at: i64,
 }
 model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
-    id, tenant_id, user_id, title, model, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, agent_id, created_at, updated_at
+    id, tenant_id, user_id, title, model_id, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, agent_id, created_at, updated_at
 });
 
 /// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）
@@ -415,7 +418,8 @@ pub struct UpdateMessageRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateConversationRequest {
     pub title: String,
-    pub model: String,
+    /// 绑定的 model_id（ADR-033 决策 5；None = 走 is_default 兜底）
+    pub model_id: Option<i64>,
     pub system_prompt: Option<String>,
     /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
     pub agent_id: Option<i64>,
@@ -425,7 +429,7 @@ pub struct CreateConversationRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateConversationRequest {
     pub title: Option<String>,
-    pub model: Option<String>,
+    pub model_id: Option<i64>,
     pub system_prompt: Option<String>,
 }
 

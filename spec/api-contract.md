@@ -173,10 +173,12 @@ HTTP Request
 | GET | `/conversation/list` | 需要 | 分页查询对话，支持 `user_id` 过滤 |
 | GET | `/conversation/{id}` | 需要 | 查询单条对话 |
 | POST | `/conversation/create` | 需要 | 创建对话 |
-| PUT | `/conversation/{id}` | 需要 | 更新对话（title / model / system_prompt） |
+| PUT | `/conversation/{id}` | 需要 | 更新对话（title / model_id / system_prompt） |
 | DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
 
-> **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model` / `system_prompt` / `agent_id?`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
+> **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model_id` / `system_prompt` / `agent_id?`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
+>
+> **`model_id`（ADR-033 决策 5）**：创建对话请求体 `model_id?: i64`（雪花 ID 十进制）——`Some(id)` = 显式绑定该 `llm_models` 行；`None` = 不绑定，运行时走 `llm_models.is_default` 兜底（无默认模型 → 装配报错）。对应旧接口的字符串 `model` 字段，已在 DTO 中移除（存量会话 `model_id = NULL/0` 视同未绑定，走默认兜底）。
 >
 > **可选 `agent_id`**（ADR-032 决策 1）：请求体 `agent_id?: i64`（十进制）——`None` = 不绑定，保持现状装配；`Some(id)` = 该会话按绑定的 agent 装配 skill / mcp / model / custom_system_prompt。绑定 agent **MUST** 存在、`enabled = true` 且归属匹配（`tenant_id == 当前租户` 且 `owner_user_id ∈ {AuthUser.user_id, 0}`），否则创建返回校验错误；Disable 或越权 agent 创建失败。
 >
@@ -298,8 +300,8 @@ HTTP Request
 |------|------|------|------|
 | GET | `/agent/list` | 需要 | 分页查询 agent 定义（合并 tenant_id=0 平台级），item 含绑定 skill/mcp 轻量摘要 |
 | GET | `/agent/{id}` | 需要 | 查询单条 agent 定义详情（含完整绑定集，`SkillApiDTO[]`/`McpApiDTO[]` 含 tools） |
-| POST | `/agent/create` | 需要 | 创建 agent 定义（owner=当前用户） |
-| PUT | `/agent/{id}` | 需要 | 更新 agent 定义（非空字段） |
+| POST | `/agent/create` | 需要 | 创建 agent 定义（owner=当前用户；`model_id?: i64` 显式绑定，`None` = 未绑定 → 装配期报错，ADR-032 决策 3 / ADR-033 决策 5） |
+| PUT | `/agent/{id}` | 需要 | 更新 agent 定义（非空字段，含 `model_id`） |
 | DELETE | `/agent/{id}` | 需要 | 删除 agent 定义（软删 + 级联软删绑定） |
 | PUT | `/agent/{id}/skill/{skill_id}` | 需要 | 绑定 skill 到 agent（可见性门槛判定） |
 | DELETE | `/agent/{id}/skill/{skill_id}` | 需要 | 从 agent 解绑 skill（软删绑定行） |
@@ -322,6 +324,44 @@ HTTP Request
 > **list/detail 响应绑定集**：`GET /agent/list` 的 item 与 `GET /agent/{id}` 均含 `skills` / `mcps` 字段——list 为轻量摘要（`AgentSkillBrief[]` / `AgentMcpBrief[]`，仅 id + 展示字段），detail 为完整 DTO（含 tools 缓存）；绑定集中的雪花 ID 均序列化为 string（ADR-015），供前端解绑/详情定位。绑定缺失（原资源被删）时该资源跳过，单点不阻断。
 >
 > **可见性不改变加载**：`visibility` 只决定「用户是否有入口可关联该资源」，不影响运行时装配（装配只看绑定集与 `enabled`）。
+
+### LLM 资源管理（`/llm`，仅超级管理员）
+
+> **权限**：`/llm` 前缀整体属于 `SUPER_ADMIN_PATHS`，仅超级管理员可访问（ADR-033：LLM provider/model 详读写为平台级操作）。
+> **读写分置**（ADR-033 决策 2/3）：gateway 进程仅加载 RSA 公钥（`AppState.llm_pubkey_pem`，来自配置 `[llm] public-key-pem`），创建 / 更新 provider 时对 `api_key` 明文加密后落库，**密文绝不回显**——「能写不能读」硬隔离；agent/worker 进程仅加载私钥（`[llm] private-key-pem`）解密装配，不持公钥。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| POST | `/llm/providers` | 需要（超管） | 创建 LLM 提供方（公钥加密 api-key 落库） |
+| GET | `/llm/providers` | 需要（超管） | 分页查询提供方列表（平台级，非租户隔离，超管全量可见） |
+| GET | `/llm/providers/{id}` | 需要（超管） | 查询单个提供方详情 |
+| PUT | `/llm/providers/{id}` | 需要（超管） | 更新提供方（提供 `api_key` 时重新加密落库，否则保留原密文） |
+| DELETE | `/llm/providers/{id}` | 需要（超管） | 删除提供方（软删；**允许**其下仍有模型，运行时解析该模型将因 provider 缺失报错） |
+| POST | `/llm/models` | 需要（超管） | 创建 LLM 模型（校验 provider 存在，否则 422） |
+| GET | `/llm/models` | 需要（超管） | 分页查询模型列表 |
+| GET | `/llm/models/{id}` | 需要（超管） | 查询单个模型详情 |
+| PUT | `/llm/models/{id}` | 需要（超管） | 更新模型（可选改 model_name / provider_id，改 provider 时校验存在） |
+| DELETE | `/llm/models/{id}` | 需要（超管） | 删除模型（软删） |
+| POST | `/llm/models/{id}/default` | 需要（超管） | 设为全局默认兜底模型（单事务「先全量清 false 再置单条 true」，保证唯一默认，ADR-033 决策 6） |
+
+**请求 / 响应**：
+- `POST /llm/providers` 请求体 `CreateProviderRequest { name, base_url, provider, api_key }`（`api_key` 为明文入参，落库前加密）；响应 `ProviderMeta { id: string, name, base_url, provider }`（不含 api-key 明文字段）。
+- `PUT /llm/providers/{id}` 请求体 `UpdateProviderRequest { name?, base_url?, provider?, api_key? }`（全字段可选）。
+- `POST /llm/models` 请求体 `CreateModelRequest { model_name, provider_id }`；响应 `ModelMeta { id: string, model_name, provider_id: string, is_default: bool }`。
+- `PUT /llm/models/{id}` 请求体 `UpdateModelRequest { model_name?, provider_id? }`。
+- `POST /llm/models/{id}/default` 无请求体；响应 `ModelMeta`。
+- 雪花 ID（`id` / `provider_id`）**MUST** 序列化为 string（ADR-015）。
+- 删除模型 `{id}` 不存在 → 404；创建 / 更新 model 关联的 provider 不存在或软删 → 422（Validation）。
+
+### 模型选项（`/models`，登录用户可见）
+
+> **最小暴露**（ADR-033 决策 4）：独立路由，不走 `/llm` 超管前缀（避免被超管白名单误挡）。供前端模型选择控件的只读精简列表，联查 `llm_models` ⋈ `llm_providers`，仅软删过滤。llm 资源为**平台级全局**（非租户隔离），各租户登录用户看到的模型选项一致（本平台不提供 BYOK）。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/models` | 需要 | 返回模型选项列表 `Vec<ModelOption>` |
+
+> 响应元素 `ModelOption { model_id: string, model_name, provider_name }`（三字段，雪花 `model_id` 序列化为 string，ADR-015）。provider 缺失（被删）的 model 跳过不返回。
 
 ### 智能体对话（`/chat`）
 
@@ -470,6 +510,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 - 所有对外 DTO **MUST NOT** 包含 `deleted_at`（内部软删字段）。
 - `User` DTO **MUST NOT** 包含 `password_hash`（敏感信息）。
+- **LLM 密钥**（ADR-033）：`ProviderMeta` / `ModelMeta` **MUST NOT** 包含 `api_key` 明文或 `api_key_ciphertext` 密文；api-key 明文仅作为 `CreateProviderRequest` / `UpdateProviderRequest` 入参出现，落库前加密，**MUST NOT** 出现在响应、日志、错误信息。
 - DTO 与 Entity 之间的转换通过 `model_dto!` 宏显式声明字段映射。
 
 ### 雪花 ID 序列化保证（ADR-015）

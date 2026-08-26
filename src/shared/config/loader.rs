@@ -14,6 +14,25 @@ pub struct AppConfig {
     /// doc MCP 服务配置（可选段，ADR-029；缺省 None，doc-mcp-server 子命令按默认值启动）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_mcp: Option<DocMcpConfig>,
+    /// `[llm]` RSA 公私钥配置段（ADR-033 决策 2：密钥按角色加载，写入配置文件；
+    /// gateway 持公钥、agent/worker 持私钥，单进程只加载所需那一把，可空）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmKeyConfig>,
+}
+
+/// `[llm]` RSA 公私钥配置段（ADR-033 决策 2）。
+///
+/// 两个 PEM 均为 `Option`——按角色加载：
+/// - gateway（写侧）只加载 `public-key-pem`（加密 api-key 落库，不持私钥）；
+/// - agent/worker（读侧）只加载 `private-key-pem`（解密 api-key，不持公钥）。
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct LlmKeyConfig {
+    /// RSA 公钥 PEM（gateway 写侧：加密 api-key；可空）
+    #[serde(rename = "public-key-pem", default, skip_serializing_if = "Option::is_none")]
+    pub public_key_pem: Option<String>,
+    /// RSA 私钥 PEM（agent/worker 读侧：解密 api-key；可空）
+    #[serde(rename = "private-key-pem", default, skip_serializing_if = "Option::is_none")]
+    pub private_key_pem: Option<String>,
 }
 
 /// Doc MCP 服务配置（ADR-029：独立应用层服务，默认本机监听）
@@ -83,7 +102,6 @@ pub struct AgentConfig {
     pub skill_max_catalog: usize,
     #[serde(rename = "a2a-enable")]
     pub a2a_enable: bool,
-    pub llm: LlmConfig,
 
     /// 技能目录路径（相对于项目根目录），默认 "skills"
     #[serde(rename = "skills-dir", default = "default_skills_dir")]
@@ -155,17 +173,6 @@ fn default_skills_dir() -> String {
 /// 上下文压缩 token 阈值的默认值（400000）
 fn default_compaction_threshold() -> usize {
     400_000
-}
-
-/// LLM Provider 配置
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct LlmConfig {
-    #[serde(rename = "base-url")]
-    pub base_url: String,
-    pub provider: String,
-    #[serde(rename = "api-key")]
-    pub api_key: String,
-    pub model: String,
 }
 
 /// Worker 配置
@@ -316,6 +323,8 @@ impl AppConfig {
         "agent.skill-max-catalog",  // 0 = 不限制 catalog 上限
         "agent.mcp-max-servers",    // 0 = 不限制 MCP server 装配上限
         "agent.mcp-secret-key",     // 可为空（无加密密钥的 server 用 none 认证）
+        "llm.public-key-pem",       // [llm] 密钥按角色加载：gateway 持公钥，可空
+        "llm.private-key-pem",      // [llm] 密钥按角色加载：agent/worker 持私钥，可空
     ];
 
     /// 递归遍历配置 JSON，按字段类型收集空字符串 / 零值错误。

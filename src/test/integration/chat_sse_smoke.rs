@@ -39,7 +39,7 @@ async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
         tenant_id: Set(1),
         user_id: Set(1),
         title: Set("chat-sse-冒烟-临时会话".into()),
-        model: Set("test".into()),
+        model_id: Set(1001),
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(10),

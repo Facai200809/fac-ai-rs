@@ -13,6 +13,9 @@ use argon2::password_hash::{
 };
 use argon2::Argon2;
 use base64::{engine::general_purpose, Engine as _};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::rand_core::OsRng as RsaOsRng;
+use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
 
 /// 对明文密码进行 argon2 哈希，返回 PHC 格式字符串。
 ///
@@ -99,5 +102,39 @@ pub fn decrypt_secret(encoded: &str, key_hex: &str) -> anyhow::Result<String> {
         .decrypt(&nonce, ciphertext)
         .map_err(|e| anyhow::anyhow!("AES 解密失败：{e}"))?;
 
+    String::from_utf8(plaintext).map_err(|e| anyhow::anyhow!("解密结果非 UTF-8：{e}"))
+}
+
+// ── RSA-OAEP 非对称加密辅助（ADR-033）─────────────────────────
+
+/// RSA-OAEP 公钥加密（gateway 写侧用：加密 api-key 落库）
+///
+/// `public_key_pem` 为 PKCS#8 PEM 格式的 RSA 公钥；返回 base64 密文。
+/// 采用 SHA-256 作为 OAEP 哈希；同一明文两次加密结果不同（OAEP 随机填充）。
+/// 注：本文文件为叶子模块，同时提供加/解密；「gateway 不持私钥」由
+/// 装配期按进程角色加载密钥保证（见 ADR-033 决策 2）。
+pub fn rsa_encrypt_public(plain: &str, public_key_pem: &str) -> anyhow::Result<String> {
+    let public_key = RsaPublicKey::from_public_key_pem(public_key_pem)
+        .map_err(|e| anyhow::anyhow!("RSA 公钥解析失败：{e}"))?;
+    let oaep = Oaep::new::<sha2::Sha256>();
+    let ciphertext = public_key
+        .encrypt(&mut RsaOsRng, oaep, plain.as_bytes())
+        .map_err(|e| anyhow::anyhow!("RSA 加密失败：{e}"))?;
+    Ok(general_purpose::STANDARD.encode(&ciphertext))
+}
+
+/// RSA-OAEP 私钥解密（agent/worker 读侧用：解密 api-key）
+///
+/// `private_key_pem` 为 PKCS#8 PEM 格式的 RSA 私钥；返回解密后的明文。
+pub fn rsa_decrypt_private(encoded: &str, private_key_pem: &str) -> anyhow::Result<String> {
+    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|e| anyhow::anyhow!("RSA 私钥解析失败：{e}"))?;
+    let oaep = Oaep::new::<sha2::Sha256>();
+    let ciphertext = general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| anyhow::anyhow!("base64 解码失败：{e}"))?;
+    let plaintext = private_key
+        .decrypt(oaep, &ciphertext)
+        .map_err(|e| anyhow::anyhow!("RSA 解密失败：{e}"))?;
     String::from_utf8(plaintext).map_err(|e| anyhow::anyhow!("解密结果非 UTF-8：{e}"))
 }
