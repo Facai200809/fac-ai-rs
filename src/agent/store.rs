@@ -22,7 +22,9 @@ use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution
 use crate::shared::models::base;
 use crate::shared::models::chat::{conversation, message};
 use crate::shared::models::memory::{cold, hot, warm};
-use crate::shared::schema::chat::{ContentBlock, Message, MessageRole};
+use crate::shared::schema::chat::{
+    ContentBlock, ConversationArtifact, Message, MessageRole,
+};
 use crate::shared::schema::memory::MemoryRecord;
 
 /// conversation 身份上下文（LoopEngine 初始化时创建一次，后续复用）
@@ -78,8 +80,8 @@ pub struct CheckpointDelta {
     pub messages: Vec<(Message, Option<i32>, Option<i32>)>,
     /// 本轮工具执行审计
     pub tool_executions: Vec<ToolExecRecord>,
-    /// 本轮新增产物路径（workspace 相对路径，追加到 chat_conversations.artifact_paths，ADR-028 决策 2/5）
-    pub artifact_paths: Vec<String>,
+    /// 本轮新增产物（{path, suffix, size}，追加到 chat_conversations.artifacts jsonb，ADR-028 决策 5 修订）
+    pub artifacts: Vec<ConversationArtifact>,
     /// 会话状态：running / waiting / completed / budget_exhausted
     pub status: &'static str,
     /// 当前批次（Budget.batch）
@@ -391,26 +393,25 @@ impl ConversationContext {
             .exec(&tx)
             .await?;
 
-        // 5. artifact_paths 追加（同事务，ADR-028 决策 2/5 + Q4 随 StepEnd 原子落库）
-        //    仅 delta.artifact_paths 非空时执行：事务内 SELECT 当前列 → 合并 → Set 整列。
-        //    选择「先读后写」而非 array_cat 表达式：sea-query 对 PG 数组拼接的参数绑定
-        //    支持不稳；单事务内 SELECT 到的是已提交值，合并后 Set——原子性不变。
+        // 5. artifacts 追加（同事务，ADR-028 决策 5 + Q4 随 StepEnd 原子落库）
+        //    仅 delta.artifacts 非空时执行：事务内 SELECT 当前 jsonb → 反序列化合并 → Set 整列。
         //    并发前提：agent 对同一 conversation 串行运行（status=running 拦截），
         //    checkpoint 是该列唯一写者，SELECT→Set 不存在丢失更新。
-        if !delta.artifact_paths.is_empty() {
-            let current = conversation::Entity::find_by_id(self.conversation_id)
+        if !delta.artifacts.is_empty() {
+            let current: Vec<ConversationArtifact> = conversation::Entity::find_by_id(self.conversation_id)
                 .filter(conversation::Column::DeletedAt.is_null())
                 .one(&tx)
                 .await?
-                .map(|c| c.artifact_paths)
+                .map(|c| serde_json::from_value(c.artifacts).unwrap_or_default())
                 .unwrap_or_default();
             let mut merged = current;
             // 顺序追加不去重（ADR-028 决策 5：写入事件索引，前端按需去重）
-            merged.extend(delta.artifact_paths.iter().cloned());
+            merged.extend(delta.artifacts.iter().cloned());
+            let merged_json = serde_json::to_value(&merged)?;
             conversation::Entity::update_many()
                 .col_expr(
-                    conversation::Column::ArtifactPaths,
-                    sea_orm::sea_query::Expr::value(merged),
+                    conversation::Column::Artifacts,
+                    sea_orm::sea_query::Expr::value(merged_json),
                 )
                 .col_expr(
                     conversation::Column::UpdatedAt,

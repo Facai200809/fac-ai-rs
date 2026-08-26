@@ -90,11 +90,11 @@ fn 关联索引_总数为17() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// ADR-028：artifact_paths 迁移登记完整性
+// ADR-028：artifacts jsonb 迁移登记完整性
 // ════════════════════════════════════════════════════════════════
 
 #[test]
-fn artifact_paths迁移已登记() {
+fn artifacts_jsonb迁移已登记() {
     use sea_orm_migration::MigratorTrait;
 
     let names: Vec<String> = crate::migration::Migrator::migrations()
@@ -103,7 +103,7 @@ fn artifact_paths迁移已登记() {
         .collect();
 
     assert!(
-        names.contains(&"m20260816_000001_artifact_paths".to_string()),
-        "artifact_paths 迁移应登记在 Migrator::migrations，实际：{names:?}"
+        names.contains(&"m20260826_000002_artifacts_jsonb".to_string()),
+        "artifacts jsonb 迁移应登记在 Migrator::migrations，实际：{names:?}"
     );
 }

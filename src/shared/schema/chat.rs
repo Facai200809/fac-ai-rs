@@ -14,8 +14,6 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::shared::schema::model_dto;
-
 // ════════════════════════════════════════════════════════════════
 // 核心消息类型（agent + gateway 共用）
 // ════════════════════════════════════════════════════════════════
@@ -300,6 +298,23 @@ impl ConversationHistory {
 // DB 映射 DTO（gateway 用的平台版本）
 // ════════════════════════════════════════════════════════════════
 
+/// 会话产物条目（`chat_conversations.artifacts` jsonb 数组元素）
+///
+/// 字段与 artifact raw 事件 payload / [`ContentBlock::Artifact`] 对齐（ADR-028 决策 5）：
+/// `path` workspace 相对路径、`suffix` 文件扩展名（去点小写）、`size` 智能单位字符串。
+/// `suffix` / `size` 为可选字段（`#[serde(default)]`）——旧数据 / 兼容反序列化。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct ConversationArtifact {
+    /// workspace 相对路径（前端拼 media URL 用，ADR-028 Q3）
+    pub path: String,
+    /// 文件扩展名（去点小写，如 "json"；无扩展名为空串）
+    #[serde(default)]
+    pub suffix: String,
+    /// 文件大小智能单位字符串（如 "50B" / "32K" / "64M"）
+    #[serde(default)]
+    pub size: String,
+}
+
 /// 会话生命周期状态
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -335,8 +350,8 @@ pub struct Conversation {
     /// 会话级累计轮次（跨 batch 单调递增，语义不随 turn 归零变化，ADR-006）
     pub total_turns: i32,
     pub total_cost_usd: f64,
-    /// 会话级产物路径索引（text[]，write_file 成功追加；默认空数组，ADR-028 决策 2）
-    pub artifact_paths: Vec<String>,
+    /// 会话级产物索引（jsonb 数组，元素 {path, suffix, size}；默认空数组，ADR-028 决策 5 修订）
+    pub artifacts: Vec<ConversationArtifact>,
     /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
     #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
     #[schema(value_type = String)]
@@ -344,9 +359,30 @@ pub struct Conversation {
     pub created_at: i64,
     pub updated_at: i64,
 }
-model_dto!(Conversation, crate::shared::models::chat::conversation::Model, {
-    id, tenant_id, user_id, title, model_id, system_prompt, status, max_turns, max_cost_usd, total_turns, total_cost_usd, artifact_paths, agent_id, created_at, updated_at
-});
+// Conversation 的 From<Model> 不能直接用 model_dto! 宏：
+// model 的 artifacts 是 Json（serde_json::Value），DTO 的 artifacts 是 Vec<ConversationArtifact>，
+// 中间需要 serde 反序列化转换。
+impl From<crate::shared::models::chat::conversation::Model> for Conversation {
+    fn from(m: crate::shared::models::chat::conversation::Model) -> Self {
+        Self {
+            id: m.id,
+            tenant_id: m.tenant_id,
+            user_id: m.user_id,
+            title: m.title,
+            model_id: m.model_id,
+            system_prompt: m.system_prompt,
+            status: m.status,
+            max_turns: m.max_turns,
+            max_cost_usd: m.max_cost_usd,
+            total_turns: m.total_turns,
+            total_cost_usd: m.total_cost_usd,
+            artifacts: serde_json::from_value(m.artifacts).unwrap_or_default(),
+            agent_id: m.agent_id,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
 
 /// 消息记录（平台版本——在 agent 核心版本上叠加 DB 字段）
 ///

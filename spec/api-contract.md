@@ -184,7 +184,7 @@ HTTP Request
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
-> `artifact_paths: string[]`（会话级产物路径索引，`text[]` 列映射，write_file 成功追加，ADR-028 决策 2）。
+> `artifacts: Array<{ path: string; suffix?: string; size?: string }>`（会话级产物索引，`jsonb` 列映射，元素对齐 artifact 事件字段 `path` / `suffix` / `size`；write_file 成功追加，ADR-028 决策 5 修订）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
 >
 > **`agent_id` 响应字段**：Conversation 响应体含 `agent_id?: string`（雪花 ID 序列化为 string，ADR-015；`null` = 未绑定 agent）。绑定后该会话后续每轮 `/chat` 均按该 agent 装配（ADR-032 决策 1），不随输入变化。
@@ -450,7 +450,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 |------|------|------|------|
 | GET | `/media/{conversation_id}/{path}` | 需要 | 产物文件内容（Content-Type 按扩展名静态 MIME 表） |
 
-- `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `artifact_paths` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifact_paths` 拿到路径后拼 `GET /media/{threadId}/{path}`。
+- `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `conversation.artifacts` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifacts`（元素含 `path` / `suffix` / `size`）拿到路径后拼 `GET /media/{threadId}/{path}`。
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
 - **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。

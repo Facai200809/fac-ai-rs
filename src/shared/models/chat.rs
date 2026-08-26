@@ -13,8 +13,9 @@ pub mod conversation {
         max_cost_usd: f64,
         total_turns: i32,
         total_cost_usd: f64,
-        /// 会话级产物路径索引（text[]，默认空数组；write_file 成功追加，ADR-028 决策 2）
-        artifact_paths: Vec<String>,
+        /// 会话级产物索引（jsonb，数组元素 = {path, suffix, size}，对齐 artifact 事件
+        /// 字段；默认空数组；write_file 完整成功追加，ADR-028 决策 5 修订）
+        artifacts: Json,
         /// 绑定到的 agent 定义（ADR-031）：None = 未绑定，保持现状行为
         agent_id: Option<i64>,
     });

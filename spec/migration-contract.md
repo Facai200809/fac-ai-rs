@@ -76,6 +76,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260822_000002 | `m20260822_000002_mcp_tools_jsonb.rs` | 增量：`agent_mcp_servers` 新增 `tools` JSONB 列（create / inspect 握手拉取的工具清单缓存，可空）+ 无新索引 |
 
 | m20260826_000001 | `m20260826_000001_llm_resources.rs` | 增量（ADR-033）：建 `llm_providers`（平台级，含 `api_key_ciphertext` 密文列，绝不落明文）与 `llm_models`（平台级，含 `provider_id → llm_providers.id` 外键 `fk_llm_models_provider` + `is_default` 布尔默认 false）两表；`agent_defs` / `chat_conversations` 各将字符串 `model` 列改型为可空 `model_id`（bigint，存量值直接丢弃不回填）+ 无新索引 |
+| m20260826_000002 | `m20260826_000002_artifacts_jsonb.rs` | 增量：`chat_conversations.artifact_paths text[]` → `artifacts jsonb`（数组元素 `{path, suffix, size}`，对齐 artifact 事件字段，ADR-028 决策 5 修订；历史字符串迁移为 `{path, suffix(由扩展名推导), size:""}`）+ 无新索引 |
 
 ### 初始迁移（m000001）覆盖范围
 

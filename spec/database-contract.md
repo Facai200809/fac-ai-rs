@@ -96,7 +96,7 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model_id`（bigint，可空；`NULL`/`0` = 未绑定 → 走 `llm_models.is_default` 兜底，ADR-033 决策 5/6；对应原字符串 `model`，存量值已丢弃不回填）, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model_id`（bigint，可空；`NULL`/`0` = 未绑定 → 走 `llm_models.is_default` 兜底，ADR-033 决策 5/6；对应原字符串 `model`，存量值已丢弃不回填）, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifacts`（JSONB，默认 `'[]'` 空数组，会话级产物索引——数组元素 `{path, suffix, size}`，对齐 artifact 事件字段；write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 5 修订）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 
 #### `chat_conversations.status` 值域
@@ -211,7 +211,7 @@
 >
 > `agent_mcp_bindings` 另有部分唯一索引 `uk_agent_mcp_bindings`（`(agent_id, mcp_server_id) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 
-> **`chat_conversations.artifact_paths` 无需新增索引**（ADR-028 决策 2）：产物索引仅整列追加读取（随 checkpoint 事务内 SELECT → 合并 → Set），无按路径查询维度。
+> **`chat_conversations.artifacts` 无需新增索引**（ADR-028）：产物索引仅整列追加读取（随 checkpoint 事务内 SELECT → 合并 → Set），无按 path 查询维度。
 
 ---
 

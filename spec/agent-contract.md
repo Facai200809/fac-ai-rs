@@ -395,7 +395,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 - **新机制（生效中）**：`write_file` 完整成功后 LoopEngine 发**单发** `Custom` 事件（非三段式）：
   `source = "artifact"`、`event_type = "artifact-file-written"`、
   `payload = { path: "<workspace 相对路径>", suffix: "<文件扩展名小写，无则空串>", size: "<智能单位大小字符串，如 50B / 32K / 64M>" }`
-  （`path` 与 artifact 消息 / `conversations.artifact_paths` 同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3；
+  （`path` 与 artifact 消息 / `conversations.artifacts` 元素同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3；
   `suffix` 取自路径扩展名小写，`size` 取自磁盘实际字节数经智能单位换算）。
   经 Custom → RAW 通道翻译为 `RAW { event: { type: "artifact-file-written", path, suffix, size }, source: "artifact" }`，
   与旧 ArtifactSink DSL 三段式事件在 `event_type` 与载荷上天然区分（前端按 `source + event_type` 路由）。
@@ -513,10 +513,10 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 ### 写入口
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
-- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、本轮新增产物路径 `artifact_paths`（ADR-028 决策 5）、run 状态投影（status / **batch** / turn（batch 内相对）/ **total_turns**（会话累计）/ cost_usd / state）。
-- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（若 `artifact_paths` 非空）`chat_conversations.artifact_paths` 追加；任一失败 **MUST** 整体回滚。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、本轮新增产物 `artifacts`（`Vec<{path, suffix, size}>`，对齐 artifact 事件字段，ADR-028 决策 5 修订）、run 状态投影（status / **batch** / turn（batch 内相对）/ **total_turns**（会话累计）/ cost_usd / state）。
+- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（若 `artifacts` 非空）`chat_conversations.artifacts`（jsonb 数组）追加；任一失败 **MUST** 整体回滚。
 - `chat_conversations.total_turns` **MUST** 始终写会话级累计值（`Budget.total_turns`），语义不随 turn 归零变化。
-- `chat_conversations.artifact_paths` **MUST** 顺序追加不去重（写入事件索引语义，前端按需去重，ADR-028 决策 2/5）；追加实现为事务内 SELECT → 合并 → Set（agent 对同一 conversation 串行运行，无丢失更新）。
+- `chat_conversations.artifacts` **MUST** 顺序追加不去重（写入事件索引语义，前端按需去重，ADR-028 决策 5）；追加实现为事务内 SELECT → 反序列化合并 → Set（agent 对同一 conversation 串行运行，无丢失更新）。
 
 ### 持久化时机（持久化模式）
 
@@ -597,7 +597,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 |------|------|:-----------:|:-------------:|----------|
 | `run_script` | script | ✗ | | Deno 沙箱 + 依赖白名单 + 静态校验 |
 | `read_file` | data | ✓ | | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型） |
-| `write_file` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**完整成功后触发产物三动作**（单发 `artifact-file-written` 事件 + assistant artifact 消息 + `conversations.artifact_paths` 追加，ADR-028 决策 5） |
+| `write_file` | data | ✗ | | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**完整成功后触发产物三动作**（单发 `artifact-file-written` 事件 + assistant artifact 消息 + `conversations.artifacts` 元素追加，ADR-028 决策 5） |
 | `ls_dir` | data | ✓ | | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内 |
 | `http_request` | http | ✗ | | 域名白名单（支持子域名后缀匹配） |
 | `web_structure` | web | ✓ | | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文 |
@@ -630,9 +630,9 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - `write_file` **完整调用成功**（工具声明 `produces_artifact()` 且 `!is_error` 且 `!suspended`）后 **MUST** 执行三动作：
   1. **单发事件（即时）**：发一条 `Custom { source: "artifact", event_type: "artifact-file-written", payload: { path, suffix, size } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL；`suffix` 为文件扩展名小写、`size` 为磁盘字节数智能单位字符串）。
   2. **artifact 消息（随 StepEnd 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path, suffix, size}]`（`suffix` / `size` 与事件同源），坐标与 write_file 所在轮次 `(batch, turn)` 一致；旧数据（仅 `path`）反序列化兼容（缺省空串）。
-  3. **artifact_paths 追加（随 StepEnd 同事务）**：`conversations.artifact_paths` 追加一条（顺序不去重）。
-- **SSE 事件即时发送，不依赖 DB 事务**；DB 侧消息 + artifact_paths 随 StepEnd checkpoint 原子落库（Q4）。
-- **挂起批次边界（用户决策 Q2）**：write_file 成功 + 同批其他工具挂起时，挂起 return 前对已成功完成的非挂起产物结果**先行补登记三动作**（事件即时发；artifact 消息 / artifact_paths 随 waiting checkpoint 落库）。
+  3. **artifacts 追加（随 StepEnd 同事务）**：`conversations.artifacts`（jsonb 数组）追加一条 `{path, suffix, size}`（顺序不去重）。
+- **SSE 事件即时发送，不依赖 DB 事务**；DB 侧消息 + artifacts 随 StepEnd checkpoint 原子落库（Q4）。
+- **挂起批次边界（用户决策 Q2）**：write_file 成功 + 同批其他工具挂起时，挂起 return 前对已成功完成的非挂起产物结果**先行补登记三动作**（事件即时发；artifact 消息 / artifacts 随 waiting checkpoint 落库）。
 - **replay 路径一致**：挂起恢复 Replay 分支重放 write_file 完整成功时同样执行三动作。
 - 失败 / 被 Hook 拦截 / 挂起的 write_file 结果 **MUST NOT** 触发三动作。
 

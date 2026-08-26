@@ -4,7 +4,7 @@
 //! ConversationContext 的异步方法依赖 DB 连接，属于活体资源测试，不在本文件覆盖。
 
 use crate::agent::store::{role_to_string, truncate_json, truncate_str};
-use crate::shared::schema::chat::MessageRole;
+use crate::shared::schema::chat::{ConversationArtifact, MessageRole};
 
 // ── role_to_string ──
 
@@ -124,7 +124,7 @@ fn batch_delta() -> CheckpointDelta {
             denied_by_hook: None,
             duration_ms: 12,
         }],
-        artifact_paths: Vec::new(),
+        artifacts: Vec::new(),
         status: "running",
         batch: 2,
         turn: 0,
@@ -306,12 +306,18 @@ async fn load_checkpoint_旧快照batch0归一为1() {
 // ADR-028：checkpoint artifact_paths 同事务追加（活体 PostgreSQL，#[ignore]）
 // ════════════════════════════════════════════════════════════════
 
-/// 构造带 artifact_paths 的 checkpoint 载荷
+/// 构造带 artifacts 的 checkpoint 载荷（path → { path, suffix:"", size:"" }）
 fn artifact_delta(paths: Vec<&str>) -> CheckpointDelta {
     CheckpointDelta {
         messages: Vec::new(),
         tool_executions: Vec::new(),
-        artifact_paths: paths.into_iter().map(String::from).collect(),
+        artifacts: paths
+            .into_iter()
+            .map(|p| ConversationArtifact {
+                path: p.into(),
+                ..Default::default()
+            })
+            .collect(),
         status: "running",
         batch: 1,
         turn: 0,
@@ -323,7 +329,7 @@ fn artifact_delta(paths: Vec<&str>) -> CheckpointDelta {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行"]
-async fn checkpoint追加artifact_paths() {
+async fn checkpoint追加artifacts() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database)
         .await
@@ -342,7 +348,14 @@ async fn checkpoint追加artifact_paths() {
         .await
         .expect("查询会话失败")
         .expect("会话应存在");
-    assert_eq!(conv.artifact_paths, vec!["a.json".to_string()]);
+    let arts: Vec<ConversationArtifact> = serde_json::from_value(conv.artifacts).unwrap();
+    assert_eq!(
+        arts,
+        vec![ConversationArtifact {
+            path: "a.json".into(),
+            ..Default::default()
+        }]
+    );
 
     // 第二次 checkpoint：追加 b.html（追加不去重，顺序 = 执行顺序）
     ctx.checkpoint(&artifact_delta(vec!["b.html"]))
@@ -353,10 +366,14 @@ async fn checkpoint追加artifact_paths() {
         .await
         .expect("查询会话失败")
         .expect("会话应存在");
+    let arts: Vec<ConversationArtifact> = serde_json::from_value(conv.artifacts).unwrap();
     assert_eq!(
-        conv.artifact_paths,
-        vec!["a.json".to_string(), "b.html".to_string()],
-        "artifact_paths 应顺序追加不去重"
+        arts,
+        vec![
+            ConversationArtifact { path: "a.json".into(), ..Default::default() },
+            ConversationArtifact { path: "b.html".into(), ..Default::default() },
+        ],
+        "artifacts 应顺序追加不去重"
     );
 
     cleanup(&db, conv_id).await;
@@ -383,7 +400,8 @@ async fn checkpoint空paths不改变列() {
         .await
         .expect("查询会话失败")
         .expect("会话应存在");
-    assert!(conv.artifact_paths.is_empty(), "空 paths 不应改变列");
+    let arts: Vec<ConversationArtifact> = serde_json::from_value(conv.artifacts).unwrap();
+    assert!(arts.is_empty(), "空 artifacts 不应改变列");
 
     cleanup(&db, conv_id).await;
 }
