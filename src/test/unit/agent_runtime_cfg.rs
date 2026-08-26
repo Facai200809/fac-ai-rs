@@ -1,11 +1,11 @@
-//! `resolve_runtime_cfg` 运行时装配决策单元测试（ADR-032 / plan 23 步骤 3）。
+//! `resolve_runtime_cfg` 运行时装配决策单元测试（ADR-032 / ADR-033 / plan 24 步骤 5）。
 //!
-//! 纯逻辑侧已由 `build_provider_with_model` 覆盖模型覆盖机械替换；
+//! model 已改为 model_id（i64，0 = 未绑定，ADR-033 决策 5/6）；
 //! 本文件聚焦装配决策各分支，需活体 PostgreSQL（`#[ignore]`，沿用 agentdef.rs 夹具模式）：
-//! - 未绑定 → agent_def None；model_override 取 conversation.model
-//! - 未绑定且 conversation.model 空 → model_override None（回退全局默认）
-//! - 绑定 agent + 非空 model → 覆盖其 model，共享 conversation.model 被忽略
-//! - 绑定 agent + 空 model → Err（强约束，不静默回退）
+//! - 未绑定 → agent_def None；model_id 取 conversation.model_id
+//! - 未绑定且 conversation.model_id 为 0 → model_id None（回退 is_default 兜底）
+//! - 绑定 agent + 非空 model_id → Some(agent.model_id)，共享 conversation.model_id 被忽略
+//! - 绑定 agent + model_id 为 0 → Err（强约束，不静默回退）
 //! - 绑定越权（他租户/他人 owner）agent → 警告降级为未绑定
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -33,13 +33,13 @@ fn load_config() -> AppConfig {
 async fn insert_conversation(
     db: &sea_orm::DatabaseConnection,
     agent_id: Option<i64>,
-    model: &str,
+    model_id: i64,
 ) -> i64 {
     let res = conversation::ActiveModel {
         tenant_id: Set(TENANT),
         user_id: Set(USER),
         title: Set("测试对话".into()),
-        model: Set(model.into()),
+        model_id: Set(model_id),
         system_prompt: Set(None),
         agent_id: Set(agent_id),
         ..Default::default()
@@ -51,14 +51,14 @@ async fn insert_conversation(
 }
 
 /// 插入一个 agent 定义，返回 agent_id。
-async fn insert_agent(db: &sea_orm::DatabaseConnection, model: &str, enabled: bool) -> i64 {
+async fn insert_agent(db: &sea_orm::DatabaseConnection, model_id: i64, enabled: bool) -> i64 {
     let res = agent_def::ActiveModel {
         tenant_id: Set(TENANT),
         owner_user_id: Set(USER),
         name: Set("运行时装配-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("工作流指令".into()),
-        model: Set(model.into()),
+        model_id: Set(model_id),
         max_turns: Set(10),
         max_cost_usd: Set(1.0),
         enabled: Set(enabled),
@@ -81,12 +81,12 @@ async fn 未绑定_model取conversation_model() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    let conv_id = insert_conversation(&db, None, "conversation-model").await;
+    let conv_id = insert_conversation(&db, None, 1001).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("resolver 不应报错");
     assert!(rt.agent_def.is_none(), "未绑定会话 agent_def 应为 None");
-    assert_eq!(rt.model_override.as_deref(), Some("conversation-model"));
+    assert_eq!(rt.model_id, Some(1001), "未绑定按会话 model_id");
     assert_eq!(rt.max_turns, 30, "未绑定沿用默认轮次上限");
     assert_eq!(rt.max_cost_usd, 5.0);
 
@@ -103,12 +103,12 @@ async fn 未绑定_conversation_model为空_覆盖为none() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    let conv_id = insert_conversation(&db, None, "").await;
+    let conv_id = insert_conversation(&db, None, 0).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("resolver 不应报错");
     assert!(rt.agent_def.is_none());
-    assert!(rt.model_override.is_none(), "空 conversation.model 应回退全局默认");
+    assert!(rt.model_id.is_none(), "conversation.model_id 为 0 应回退 is_default 兜底");
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -127,13 +127,13 @@ async fn 绑定agent_模型优先于会话model() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    let agent_id = insert_agent(&db, "agent-model", true).await;
-    let conv_id = insert_conversation(&db, Some(agent_id), "conversation-model").await;
+    let agent_id = insert_agent(&db, 2002, true).await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 7777).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("resolver 不应报错");
     assert!(rt.agent_def.is_some(), "绑定启用 agent 应解析到定义");
-    assert_eq!(rt.model_override.as_deref(), Some("agent-model"), "绑定 agent 优先");
+    assert_eq!(rt.model_id, Some(2002), "绑定 agent 的 model_id 优先");
     assert_eq!(rt.max_turns, 10, "绑定 agent 的 max_turns 非 0 覆盖默认");
     assert_eq!(rt.max_cost_usd, 1.0);
 
@@ -154,12 +154,12 @@ async fn 绑定agent_空model报错() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    let agent_id = insert_agent(&db, "", true).await;
-    let conv_id = insert_conversation(&db, Some(agent_id), "x").await;
+    let agent_id = insert_agent(&db, 0, true).await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 8888).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let res = resolve_runtime_cfg(&ctx, 30, 5.0).await;
-    assert!(res.is_err(), "绑定 agent 且 model 为空应报错（不静默回退）");
+    assert!(res.is_err(), "绑定 agent 且 model_id 为空应报错（不静默回退）");
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -185,7 +185,7 @@ async fn 绑定越权agent_降级为未绑定() {
         name: Set("他人-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("x".into()),
-        model: Set("gpt-4o".into()),
+        model_id: Set(1001),
         max_turns: Set(0),
         max_cost_usd: Set(0.0),
         enabled: Set(true),
@@ -196,12 +196,12 @@ async fn 绑定越权agent_降级为未绑定() {
     .expect("插入 agent 失败")
     .id;
 
-    let conv_id = insert_conversation(&db, Some(agent_id), "conversation-model").await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 7777).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("越权应降级而非报错");
     assert!(rt.agent_def.is_none(), "越权 agent 应降级为未绑定");
-    assert_eq!(rt.model_override.as_deref(), Some("conversation-model"), "降级后按会话 model");
+    assert_eq!(rt.model_id, Some(7777), "降级后按会话 model_id");
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -220,8 +220,8 @@ async fn 绑定禁用agent_降级为未绑定() {
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    let agent_id = insert_agent(&db, "gpt-4o", false).await;
-    let conv_id = insert_conversation(&db, Some(agent_id), "").await;
+    let agent_id = insert_agent(&db, 0, false).await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 0).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("禁用 agent 应降级");

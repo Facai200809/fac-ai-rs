@@ -43,8 +43,8 @@ pub fn group() -> Namespace<AppState> {
                 if let Some(title) = &body.title {
                     active.title = Set(title.clone());
                 }
-                if let Some(m) = &body.model {
-                    active.model = Set(m.clone());
+                if let Some(model_id) = body.model_id {
+                    active.model_id = Set(model_id);
                 }
                 if let Some(sp) = &body.system_prompt {
                     active.system_prompt = Set(Some(sp.clone()));
@@ -83,7 +83,7 @@ async fn create_conversation(
         tenant_id: Set(auth.tenant_id),
         user_id: Set(auth.user_id),
         title: Set(body.title.clone()),
-        model: Set(body.model.clone()),
+        model_id: Set(body.model_id.unwrap_or(0)),
         system_prompt: Set(body.system_prompt.clone()),
         agent_id: Set(body.agent_id),
         ..Default::default()
@@ -114,9 +114,9 @@ async fn validate_agent_binding(
             agent.name
         )));
     }
-    // model 非空强约束（ADR-032 决策 3）：绑定 agent 的 model 必填，空则创建即拒绝，
+    // model_id 非空强约束（ADR-032 决策 3）：绑定 agent 的 model 必填，空则创建即拒绝，
     // 避免运行期 resolver 才报错（/chat 时失败），improve early-fail 反馈。
-    if agent.model.trim().is_empty() {
+    if agent.model_id == 0 {
         return Err(ApiError::Validation(format!(
             "agent {} 未配置 model，无法绑定",
             agent.name

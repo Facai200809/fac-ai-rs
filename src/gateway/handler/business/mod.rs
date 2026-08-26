@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod media;
 pub mod memory;
 pub mod message;
+pub mod llm;
 pub mod skill;
 pub mod tenant;
 pub mod user;

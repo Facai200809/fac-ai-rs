@@ -369,7 +369,7 @@ fn cmd_new_persist(
         tenant_id: Set(1),
         user_id: Set(user_id),
         title: Set(title),
-        model: Set(state.cfg.agent.llm.model.clone()),
+        model_id: Set(0),
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(state.cfg.agent.max_turns as i32),
@@ -640,10 +640,8 @@ fn cmd_demo(
 ) -> anyhow::Result<()> {
     let kind = if args.trim().is_empty() { "chat" } else { args.trim() };
     println!("运行 provider demo（{kind}）...");
-    rt.block_on(crate::agent::provider::run_demo(
-        &state.cfg.agent.llm,
-        kind,
-    ))?;
+    let ep = crate::agent::provider::endpoint_from_env();
+    rt.block_on(crate::agent::provider::run_demo(&ep, kind))?;
     Ok(())
 }
 

@@ -78,6 +78,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         workspace_root: cfg.agent.workspace.clone(),
+        llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
     }
 }
 
@@ -93,7 +94,7 @@ async fn insert_test_conversation(
         tenant_id: Set(tenant_id),
         user_id: Set(user_id),
         title: Set("chat-stop-冒烟-临时会话".into()),
-        model: Set("test".into()),
+        model_id: Set(1001),
         system_prompt: Set(None),
         status: Set(status.into()),
         max_turns: Set(10),

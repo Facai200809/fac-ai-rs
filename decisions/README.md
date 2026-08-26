@@ -48,6 +48,7 @@
 | 030 | [reasoning 内嵌持久化进 assistant 消息](./030-reasoning-embedded-persistence.md) | Accepted | 2026-08-19 | reasoning 内嵌 assistant content 落库，历史可还原 |
 | 031 | [用户自定义 Agent 与资源资产模型](./031-agent-resource-asset-model.md) | Accepted | 2026-08-22 | agent定义：owner归属/可见性/绑定表/运行时拷贝；取代008 |
 | 032 | [对话启动按会话绑定 Agent](./032-agent-bound-conversation-launch.md) | Accepted | 2026-08-24 | 每对话绑定一次，未绑定维持现状，模型优先级 agent>conversation>全局 |
+| 033 | [LLM 资源数据库化（provider/models）](./033-llm-resource-db-provisioning.md) | Accepted | 2026-08-26 | 新增两表存LLM源，api-key非对称加密+读写分置，模型解析收敛DB，is_default兜底 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

@@ -5,7 +5,8 @@ pub mod conversation {
     entity_base_with_tenant!("chat_conversations", {
         user_id: i64,
         title: String,
-        model: String,
+        /// 全局默认兜底走 llm_models.is_default（ADR-033 决策 6）
+        model_id: i64,
         system_prompt: Option<String>,
         status: String,
         max_turns: i32,

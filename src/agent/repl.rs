@@ -55,7 +55,9 @@ impl AgentSession {
     /// 从 `cfg.agent` 装配 provider / 内置工具 / hook 引擎，workspace 按
     /// `tmp-{session_id}` 隔离。适合快速验证与单元测试（测试可注入 mock provider）。
     pub async fn new_in_memory(cfg: &AppConfig) -> anyhow::Result<Self> {
-        let provider = crate::agent::provider::build_provider(&cfg.agent.llm)?;
+        // CLI/demo/内存模式：从环境变量装配端点（读不到直接 panic，plan 24 步骤 2/6）
+        let ep = crate::agent::provider::endpoint_from_env();
+        let provider = crate::agent::provider::build_provider_from_endpoint(&ep)?;
         Self::new_in_memory_with_provider(cfg, provider).await
     }
 
@@ -110,11 +112,18 @@ impl AgentSession {
             cfg.agent.max_cost_usd,
         )
         .await?;
-        // ③ provider 按模型覆盖构造（绑定 → agent.model；未绑定 → conversation.model / cfg 默认）
-        let provider = crate::agent::provider::build_provider_with_model(
-            &cfg.agent.llm,
-            rt.model_override.as_deref(),
-        )?;
+        // ③ provider 按 model_id 解析端点（绑定 → agent.model_id；未绑定 → conversation/is_default 兜底）
+        //    DB 读侧用 [llm] 私钥解密 api-key（plan 24 步骤 5/9）
+        let private_pem = cfg
+            .llm
+            .as_ref()
+            .and_then(|k| k.private_key_pem.as_deref())
+            .ok_or_else(|| {
+                anyhow::anyhow!("缺少 [llm] private-key-pem，无法解析模型端点（DB LLM 资源需私钥解密）")
+            })?;
+        let endpoint = crate::agent::llm::resolve_llm_endpoint(ctx.db(), rt.model_id, private_pem)
+            .await?;
+        let provider = crate::agent::provider::build_provider_from_endpoint(&endpoint)?;
         // ④ 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
         let mut registry = build_registry(cfg, Some(db.clone()));
 

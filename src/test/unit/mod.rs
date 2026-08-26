@@ -35,6 +35,8 @@
 //! - [`migration_agent_def`]：agent 定义迁移登记完整性（ADR-031，plan 22 步骤 1）。
 //! - [`agentdef`]：agentdef 装配（Visibility 往返 / materialize_skills 沙箱拷贝 / resolve_def 活体查询）。
 //! - [`agent_runtime_cfg`]：resolve_runtime_cfg 装配决策（模型优先级 / 归属降级 / 空 model 强约束，plan 23 步骤 3）。
+//! - [`rsa_crypto`]：shared/auth RSA-OAEP 非对称加密（加解密往返 / 随机性 / 错误密钥，plan 24 步骤 1）。
+//! - [`llm_endpoint`]：运行时端点装配 endpoint_from_env（env 齐备 / 缺失 panic，plan 24 步骤 2）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -85,3 +87,5 @@ pub mod worker_job;
 pub mod snowflake_serde;
 pub mod title;
 pub mod cancel;
+pub mod rsa_crypto;
+pub mod llm_endpoint;

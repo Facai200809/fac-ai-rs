@@ -281,8 +281,8 @@ pub mod agent_def {
         description: String,
         /// custom_system_prompt（指导主体段，注入完整 system_prompt 最末段）
         system_prompt: String,
-        /// provider/model
-        model: String,
+        /// 绑定的 model_id（ADR-033 决策 5；绑定 agent 时必填非空）
+        model_id: i64,
         /// 预算：轮次上限（0 = 无限制）
         max_turns: i32,
         /// 预算：成本上限（美元，0 = 无限制）

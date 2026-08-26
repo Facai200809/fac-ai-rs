@@ -66,3 +66,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-24 | 初次建档：确立对话按会话绑定 agent 的运行时决策——绑定粒度（每对话一次）、未绑定维持现状、模型优先级（agent.model 必填 > conversation.model > 全局默认）、消除 CLI/worker 装配分叉。关联 ADR-031 |
+| 2026-08-26 | 修订（依 ADR-033）：模型选择链末级「全局默认 `cfg.agent.llm` 兜底」迁移为 `llm_models.is_default` 兜底模型；`agent.model`、`conversation.model` 均改为接收 `model_id`，模型解析全链路收敛 DB，配置文件不再提供 LLM 调用资源。**决策 1/2/4 保持不变** |

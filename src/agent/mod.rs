@@ -21,6 +21,8 @@ pub mod session;
 pub mod store;
 /// LLM Provider 适配层（步骤 5）：LlmProvider trait + genai 封装
 pub mod provider;
+/// LLM 运行时模型解析器（plan 24 步骤 5）：model_id → ResolvedLlmEndpoint
+pub mod llm;
 /// Master Loop 引擎（步骤 6）：reason → tool → feedback 状态机核心循环
 pub mod loop_engine;
 /// 上下文管理（plan 03，依据 ADR-002 重构）：ContextBuilder / MemoryInjector / OutputTruncator
@@ -69,7 +71,10 @@ pub async fn run(cfg: &AppConfig, cmd: AgentCommand) -> anyhow::Result<()> {
             conversation_id,
             decisions,
         } => resume_loop(cfg, conversation_id, decisions).await,
-        AgentCommand::Demo { kind } => provider::run_demo(&cfg.agent.llm, &kind).await,
+        AgentCommand::Demo { kind } => {
+            let ep = provider::endpoint_from_env();
+            provider::run_demo(&ep, &kind).await
+        }
     }
 }
 
@@ -87,8 +92,9 @@ pub async fn run_loop(
     user_input: &str,
     max_turns: usize,
 ) -> anyhow::Result<()> {
-    // 1. 构造 Provider / Hook 引擎（registry 按模式在分支内装配，记忆工具需 DB 注入）
-    let provider = provider::build_provider(&cfg.agent.llm)?;
+    // 1. 构造 Provider / Hook 引擎（CLI 走 env 端点，不连 DB；registry 按模式在分支内装配）
+    let ep = provider::endpoint_from_env();
+    let provider = provider::build_provider_from_endpoint(&ep)?;
     let hooks = build_hooks();
 
     // 2. 根据 conversation_id 是否存在分两条路径
@@ -271,37 +277,37 @@ pub(crate) struct AgentRuntimeCfg {
     pub max_turns: usize,
     /// 成本上限（美元，0 = 无限制）
     pub max_cost_usd: f64,
-    /// 模型覆盖（Some = 用此模型构建 provider；None = 用 cfg 默认）
-    pub model_override: Option<String>,
+    /// 模型选择（ADR-033 决策 5）：Some = 显式指定 model_id；None = is_default 兜底
+    pub model_id: Option<i64>,
 }
 
 /// 解析会话运行时装配决策（worker 在线链路主链路装配源）。
 ///
-/// 模型优先级（ADR-032 决策 3）：
-///   绑定且 agent.model 非空 → `Some(agent.model)`
-///   绑定但 agent.model 为空 → `Err`（强约束，不静默回退）
-///   未绑定 → conversation.model 非空 → `Some`；否则 `None`（调用方用 cfg 默认）。
+/// 模型优先级（ADR-032 决策 3 + ADR-033 决策 5/6，model 改为 model_id）：
+///   绑定且 agent.model_id 非空 → `Some(agent.model_id)`
+///   绑定但 agent.model_id 为空 → `Err`（强约束，不静默回退）
+///   未绑定 → conversation.model_id 非空 → `Some`；否则 `None`（交由 is_default 兜底）。
 ///
 /// 归属门禁（深路径权威校验，与 create 的 API 校验构成双层保险）：
 /// 绑定 agent 必须 `meta.tenant_id == ctx.tenant_id()` 且 `owner_user_id ∈ {ctx.user_id(), 0}`；
-/// 不符 → 警告并降级为未绑定（保证会话可跑，仅空 model 属产品过错升为 Err）。
+/// 不符 → 警告并降级为未绑定（保证会话可跑，仅空 model_id 属产品过错升为 Err）。
 pub(crate) async fn resolve_runtime_cfg(
     ctx: &store::ConversationContext,
     default_max_turns: usize,
     default_max_cost_usd: f64,
 ) -> anyhow::Result<AgentRuntimeCfg> {
-    let unbound = |model_override: Option<String>| AgentRuntimeCfg {
+    let unbound = |model_id: Option<i64>| AgentRuntimeCfg {
         agent_def: None,
         base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
         max_turns: default_max_turns,
         max_cost_usd: default_max_cost_usd,
-        model_override,
+        model_id,
     };
+    // 未绑定且 conversation 显式绑定了 model_id → 覆盖；0 = 未绑定 → None（is_default 兜底）
+    let conv_model_id = || (ctx.model_id() != 0).then(|| ctx.model_id());
 
     let Some(agent_id) = ctx.agent_id() else {
-        // 未绑定：现状装配。model 取 conversation.model（非空才覆盖）
-        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
-        return Ok(unbound(override_model));
+        return Ok(unbound(conv_model_id()));
     };
 
     // 解析 agent 定义（resolve_def 内置禁用/软删降级为 None）
@@ -314,9 +320,8 @@ pub(crate) async fn resolve_runtime_cfg(
     };
 
     let Some(def) = def else {
-        // 禁用/软删/解析失败 → 视同未绑定，但 model 仍按 conversation.model
-        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
-        return Ok(unbound(override_model));
+        // 禁用/软删/解析失败 → 视同未绑定，但 model 仍按 conversation.model_id
+        return Ok(unbound(conv_model_id()));
     };
 
     // 归属加固（worker 权威门禁）：越权 → 警告并降级未绑定
@@ -329,13 +334,12 @@ pub(crate) async fn resolve_runtime_cfg(
             owner_user_id = def.meta.owner_user_id,
             "agent 归属不符，装配降级为无绑定"
         );
-        let override_model = (!ctx.model().is_empty()).then(|| ctx.model().to_string());
-        return Ok(unbound(override_model));
+        return Ok(unbound(conv_model_id()));
     }
 
-    // 空 model 强约束（ADR-032 决策 3）：绑定但 model 为空 → 装配期报错
-    if def.meta.model.trim().is_empty() {
-        anyhow::bail!("agent {agent_id} model 为空，无法装配");
+    // 空 model_id 强约束（ADR-032 决策 3）：绑定但 model_id 为 0 → 装配期报错
+    if def.meta.model_id == 0 {
+        anyhow::bail!("agent {agent_id} model_id 为空（未绑定具体模型），无法装配");
     }
 
     // base_prompt 合成：MASTER + 追加 agent custom_system_prompt（对齐既有 build_persistent_engine）
@@ -347,8 +351,8 @@ pub(crate) async fn resolve_runtime_cfg(
             def.meta.system_prompt
         )
     };
-    // 在移动 def 前克隆 model 与派生预算值（绑定 agent 的 model 必填非空，ADR-032 决策 3）
-    let model_override = def.meta.model.clone();
+    // 在移动 def 前克隆 model_id 与派生预算值（绑定 agent 的 model_id 必填非空，ADR-032 决策 3）
+    let model_id = def.meta.model_id;
     let max_turns = if def.meta.max_turns > 0 {
         def.meta.max_turns as usize
     } else {
@@ -365,7 +369,7 @@ pub(crate) async fn resolve_runtime_cfg(
         base_prompt,
         max_turns,
         max_cost_usd,
-        model_override: Some(model_override),
+        model_id: Some(model_id),
     })
 }
 
@@ -378,7 +382,8 @@ pub async fn resume_loop(
     conversation_id: i64,
     decisions: Vec<ResumeDecision>,
 ) -> anyhow::Result<()> {
-    let provider = provider::build_provider(&cfg.agent.llm)?;
+    let ep = provider::endpoint_from_env();
+    let provider = provider::build_provider_from_endpoint(&ep)?;
     let hooks = build_hooks();
 
     let (engine, mut session) = build_persistent_engine(

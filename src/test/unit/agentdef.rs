@@ -58,7 +58,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
         name: "材料撰写".into(),
         description: "报告输出助手".into(),
         system_prompt: "两阶段工作流".into(),
-        model: "gpt-4o".into(),
+        model_id: 1001,
         max_turns: 50,
         max_cost_usd: 2.5,
         enabled: true,
@@ -80,7 +80,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
         "name": "材料撰写",
         "description": "报告输出助手",
         "system_prompt": "两阶段工作流",
-        "model": "gpt-4o",
+        "model_id": 1001,
         "max_turns": 50,
         "max_cost_usd": 2.5,
         "enabled": true,
@@ -88,7 +88,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
     .expect("反序列化失败");
     assert_eq!(back.id, meta.id);
     assert_eq!(back.owner_user_id, 9);
-    assert_eq!(back.model, "gpt-4o");
+    assert_eq!(back.model_id, meta.model_id);
     assert!(back.enabled);
 }
 
@@ -105,7 +105,7 @@ fn sample_meta() -> AgentMeta {
         name: "材料撰写".into(),
         description: "报告输出助手".into(),
         system_prompt: "两阶段工作流".into(),
-        model: "gpt-4o".into(),
+        model_id: 1001,
         max_turns: 50,
         max_cost_usd: 2.5,
         enabled: true,
@@ -348,7 +348,7 @@ async fn insert_enabled_agent(db: &sea_orm::DatabaseConnection) -> i64 {
         name: Set("装配测试-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("阶段一数据分析".into()),
-        model: Set("gpt-4o".into()),
+        model_id: Set(1001),
         max_turns: Set(10),
         max_cost_usd: Set(1.0),
         enabled: Set(true),
@@ -491,7 +491,7 @@ async fn resolve_def_禁用agent返回空() {
         name: Set("禁用-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("x".into()),
-        model: Set("gpt-4o".into()),
+        model_id: Set(1001),
         max_turns: Set(0),
         max_cost_usd: Set(0.0),
         enabled: Set(false),

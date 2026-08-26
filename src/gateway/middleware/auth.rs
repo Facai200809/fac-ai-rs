@@ -35,6 +35,7 @@ use crate::shared::schema::system::UserRole;
 /// 超级管理员专属路径前缀（仅超级管理员可访问）。
 /// `pub(crate)`：供 `spec_auth::annotate_auth` 读取（仅可见性变更，运行时行为不变）。
 pub(crate) const SUPER_ADMIN_PATHS: &[&str] = &[
+    "/llm",   // LLM 资源管理（provider/model 详读写，ADR-033 仅超管）
     "/tenant", // 租户管理（跨租户平台级操作）
 ];
 

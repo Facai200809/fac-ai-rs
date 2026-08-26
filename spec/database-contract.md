@@ -96,7 +96,7 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `chat_conversations` | 多租户 | `user_id`, `title`, `model`, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
+| `chat_conversations` | 多租户 | `user_id`, `title`, `model_id`（bigint，可空；`NULL`/`0` = 未绑定 → 走 `llm_models.is_default` 兜底，ADR-033 决策 5/6；对应原字符串 `model`，存量值已丢弃不回填）, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifact_paths`（`text[]`，默认 `'{}'` 空数组，会话级产物路径索引——write_file 成功随 StepEnd checkpoint 追加，ADR-028 决策 2）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 
 #### `chat_conversations.status` 值域
@@ -123,7 +123,7 @@
 | `agent_resume_decisions` | 多租户 | `conversation_id`, `tool_use_id`, `action`, `mode`, `value` (JSONB) —— 挂起恢复决策 |
 | `agent_skills` | 多租户 | `name`, `description`, `base_dir`（技能资源根目录绝对路径，SKILL.md 位于 base_dir/SKILL.md）, `source`（builtin / tenant / remote）, `trust_level`（high / medium / low）, `version`（默认 "0.0.0"）, `author`（默认 "unknown"）, `enabled`, `owner_user_id`（个人 owner，默认 0 = 平台虚拟用户 0（系统保留），ADR-031）, `visibility`（private / tenant / global，默认 'tenant'；global 仅 skill 可用，ADR-031） —— 技能 catalog 元数据；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与，软删除后可重建同名技能） |
 | `agent_mcp_servers` | 多租户 | `name`, `description`, `endpoint`, `transport`, `auth_type`, `auth_secret`（AES-256-GCM 加密，base64(nonce‖ciphertext)）, `enabled`, `status`（unknown / connected / failed）, `last_error`, `last_synced_at`, `tools`（JSONB，握手 tools/list 拉取的工具清单缓存 `McpToolInfo[]`；create / inspect 写入，未同步为 NULL）, `owner_user_id`（个人 owner，默认 0 = 平台，ADR-031）, `visibility`（仅 private / tenant，默认 'tenant'；mcp 不上市场无 global，ADR-031） —— MCP server 元数据（ADR-009）；唯一约束 `(tenant_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
-| `agent_defs` | 多租户 | `owner_user_id`（个人 owner，默认 0 = 平台）, `name`, `description`, `system_prompt`（custom_system_prompt 指导主体段，注入完整 system_prompt 最末段）, `model`（provider/model）, `max_turns`（预算：轮次上限，默认 0 = 无限制）, `max_cost_usd`（预算：成本上限美元，默认 0 = 无限制）, `enabled` —— 用户自定义 agent 定义（ADR-031）；唯一约束 `(tenant_id, owner_user_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
+| `agent_defs` | 多租户 | `owner_user_id`（个人 owner，默认 0 = 平台）, `name`, `description`, `system_prompt`（custom_system_prompt 指导主体段，注入完整 system_prompt 最末段）, `model_id`（bigint，可空；`0` = 未绑定 → 装配期报错，ADR-032 决策 3；对应原字符串 `model`，存量值已丢弃不回填，ADR-033 决策 5）, `max_turns`（预算：轮次上限，默认 0 = 无限制）, `max_cost_usd`（预算：成本上限美元，默认 0 = 无限制）, `enabled` —— 用户自定义 agent 定义（ADR-031）；唯一约束 `(tenant_id, owner_user_id, name)`（部分唯一索引，仅 `deleted_at IS NULL` 行参与） |
 | `agent_skill_bindings` | 多租户 | `agent_id`（FK → agent_defs.id）, `skill_id`（FK → agent_skills.id） —— agent ↔ skill 绑定（ADR-031，装配取绑定集）；唯一约束 `(agent_id, skill_id)`（部分唯一索引） |
 | `agent_mcp_bindings` | 多租户 | `agent_id`（FK → agent_defs.id）, `mcp_server_id`（FK → agent_mcp_servers.id） —— agent ↔ mcp 绑定（ADR-031，mcp 仅本租户可绑定）；唯一约束 `(agent_id, mcp_server_id)`（部分唯一索引） |
 
@@ -135,6 +135,17 @@
 
 | `agent_artifact_rules` | 多租户 | `match_tool_name`（匹配工具名）, `match_args`（JSONB，匹配 args 键值对）, `event_prefix`（自定义事件 type 前缀）, `stream_field`（流式输出字段名，可空）, `enabled` —— ArtifactSink DSL 规则（ADR-013）；agent 启动时按 tenant_id 加载一次，不热更新 |
 | `agent_run_jobs` | 多租户 | `conversation_id`, `user_id`, `job_type`（run / resume）, `input_text`（run 模式用户输入）, `resume_payload`（JSONB，resume 模式恢复决策）, `run_id_hint`（客户端传入 runId 提示）, `extra`（JSONB，forwardedProps / tools / context 等透传字段）, `status`（pending / claimed / completed / failed）, `error_message`, `claimed_at`, `completed_at` —— Gateway chat 端点 PG 队列，独立 Worker 消费执行 LoopEngine。status 流转：pending → claimed（worker 领取）→ completed / failed。stale 恢复：claimed 超过 30 分钟（worker 崩溃）→ failed |
+
+### llm 模块
+
+> LLM 资源数据库化（ADR-033）：**平台级全局配置**（非租户可配置——由超级管理员决定本平台支持哪些 LLM 源 / 模型；本平台不提供 BYOK），LLM 源经两表承载，api-key 非对称加密 + 读写分置（gateway 持 RSA 公钥加密落库，agent/worker 持私钥解密装配）。创建 / 更新 provider 由超级管理员在 gateway `/llm` 端点完成，密钥明文写入配置文件 `[llm] public-key-pem` / `private-key-pem`，不再走配置文件声明 LLM 资源。
+
+| 表名 | 类型 | 业务字段 |
+|------|------|----------|
+| `llm_providers` | 平台级 | `name`（提供方名称，如 DeepSeek / OpenAI）, `base_url`（服务 base_url）, `provider`（provider 适配名：openai / deepseek / anthropic / gemini / ollama）, `api_key_ciphertext`（`text`，RSA 公钥加密后的 base64 密文，**绝不存明文**；gateway 侧加密写入，agent/worker 私钥解密读取） |
+| `llm_models` | 平台级 | `model_name`（模型名，如 deepseek-chat）, `provider_id`（FK → `llm_providers.id`，创建 / 更新时校验 provider 存在，保证不悬挂，ADR-033 决策 7）, `is_default`（`boolean NOT NULL DEFAULT false`，全局默认兜底模型标记；同一时刻至多一条 `true`，由 `POST /llm/models/{id}/default` 单事务「先全量清 false 再置单条 true」保证唯一，ADR-033 决策 6） |
+
+> `llm_models.provider_id` 显式外键约束 `fk_llm_models_provider`（ADR-033 决策 7，偏离 §6「系统 MUST NOT 创建外键约束」的通用约定，仅此表建立强关联）。
 
 ### memory 模块
 
