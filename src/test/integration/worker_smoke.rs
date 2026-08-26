@@ -265,7 +265,7 @@ async fn worker_绑定agent的run_装配其skill与模型预算() {
             max_cost_usd: Set(0.0),
             total_turns: Set(0),
             total_cost_usd: Set(0.0),
-            artifact_paths: Set(vec![]),
+            artifacts: Set(serde_json::json!([])),
             agent_id: Set(Some(agent_id)),
             ..Default::default()
         },
@@ -344,7 +344,7 @@ async fn worker_未绑定agent的run_回退默认装配且不物化agent_skill()
             max_cost_usd: Set(0.0),
             total_turns: Set(0),
             total_cost_usd: Set(0.0),
-            artifact_paths: Set(vec![]),
+            artifacts: Set(serde_json::json!([])),
             agent_id: Set(None),
             ..Default::default()
         },

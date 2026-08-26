@@ -80,7 +80,7 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
             denied_by_hook: None,
             duration_ms: 12,
         }],
-        artifact_paths: Vec::new(),
+        artifacts: Vec::new(),
         status,
         batch: 1,
         turn,

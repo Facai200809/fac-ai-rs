@@ -24,7 +24,9 @@ use crate::agent::session::{RunStatus, Session, SuspendedCall};
 use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
-use crate::shared::schema::chat::{ContentBlock, Message, MessageRole, ToolCall, ToolResult};
+use crate::shared::schema::chat::{
+    ContentBlock, ConversationArtifact, Message, MessageRole, ToolCall, ToolResult,
+};
 use crate::shared::schema::stream::{AgentStreamEvent, SuspendedCallData};
 
 // ════════════════════════════════════════════════════════════════
@@ -385,7 +387,7 @@ impl LoopEngine {
                         .checkpoint(&CheckpointDelta {
                             messages: Vec::new(),
                             tool_executions: Vec::new(),
-                            artifact_paths: Vec::new(),
+                            artifacts: Vec::new(),
                             status: "failed".into(),
                             batch: session.budget.batch as i32,
                             turn: session.budget.turns as i32,
@@ -574,9 +576,9 @@ impl LoopEngine {
                     .checkpoint(&CheckpointDelta {
                         messages: Vec::new(),
                         tool_executions: Vec::new(),
-                        // 最终状态 checkpoint 只写状态，不重复追加产物路径
-                        // （路径已在各 StepEnd 追加过，ADR-028 决策 5）
-                        artifact_paths: Vec::new(),
+                        // 最终状态 checkpoint 只写状态，不重复追加产物
+                        // （产物已在各 StepEnd 追加过，ADR-028 决策 5）
+                        artifacts: Vec::new(),
                         status,
                         batch,
                         turn: turns,
@@ -676,14 +678,14 @@ impl LoopEngine {
     ///
     /// 纯内存模式（`store = None`）下为空操作。
     /// CheckpointDelta 填 batch / turn / total_turns（与 Budget 同源，ADR-006）。
-    /// `artifact_paths`：本轮新增产物路径（write_file 三动作收集，随 checkpoint 同事务追加，
+    /// `artifacts`：本轮新增产物（write_file 三动作收集，随 checkpoint 同事务追加，
     /// ADR-028 决策 5 + Q4）。
     async fn persist_step(
         &self,
         session: &Session,
         messages: Vec<(Message, Option<i32>, Option<i32>)>,
         execs: Vec<ToolExecRecord>,
-        artifact_paths: Vec<String>,
+        artifacts: Vec<ConversationArtifact>,
         status: &'static str,
         state: Option<serde_json::Value>,
     ) -> anyhow::Result<()> {
@@ -691,7 +693,7 @@ impl LoopEngine {
             let delta = CheckpointDelta {
                 messages,
                 tool_executions: execs,
-                artifact_paths,
+                artifacts,
                 status,
                 batch: session.budget.batch as i32,
                 turn: session.budget.turns as i32,
@@ -798,7 +800,7 @@ impl LoopEngine {
     ///    （事件即时发送，不依赖 DB 事务，Q4）
     /// ② delta_messages 追加 assistant artifact 消息（与轮次同坐标 batch/turn，
     ///    按 push 顺序排列：tool_result → artifact；suffix/size 与事件同源）
-    /// ③ delta_artifacts 收集路径（随本步 StepEnd checkpoint 追加 conversations.artifact_paths）
+    /// ③ delta_artifacts 收集产物（随本步 StepEnd checkpoint 追加 conversations.artifacts）
     async fn register_written_artifact(
         &self,
         session: &mut Session,
@@ -806,7 +808,7 @@ impl LoopEngine {
         batch: usize,
         turn: usize,
         delta_messages: &mut Vec<(Message, Option<i32>, Option<i32>)>,
-        delta_artifacts: &mut Vec<String>,
+        delta_artifacts: &mut Vec<ConversationArtifact>,
     ) {
         // 元数据：文件类型后缀 + 文件大小（磁盘实际字节数 → 智能单位字符串）
         let suffix = crate::shared::schema::artifact::file_suffix(rel_path);
@@ -837,8 +839,12 @@ impl LoopEngine {
         delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
         session.append(msg);
 
-        // ③ 收集：随本步 StepEnd checkpoint 追加 conversations.artifact_paths
-        delta_artifacts.push(rel_path.to_string());
+        // ③ 收集：随本步 StepEnd checkpoint 追加 conversations.artifacts（jsonb，{path, suffix, size}）
+        delta_artifacts.push(ConversationArtifact {
+            path: rel_path.to_string(),
+            suffix,
+            size,
+        });
     }
 
     /// 消费恢复决策并重放挂起调用（演进重构步骤 5）
@@ -868,8 +874,8 @@ impl LoopEngine {
 
         let mut messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         let mut execs: Vec<ToolExecRecord> = Vec::new();
-        // 本轮重放产生的产物路径（随 persist_step 同事务追加，ADR-028 决策 5 replay 路径）
-        let mut artifact_paths: Vec<String> = Vec::new();
+        // 本轮重放产生的产物（随 persist_step 同事务追加，ADR-028 决策 5 replay 路径）
+        let mut artifact_paths: Vec<ConversationArtifact> = Vec::new();
         let mut remaining: Vec<SuspendedCall> = Vec::new();
 
         // 先克隆挂起清单，避免与 session.append 的可变借用冲突
@@ -1158,9 +1164,9 @@ impl LoopEngine {
             let mut delta_messages: Vec<(Message, Option<i32>, Option<i32>)> =
                 std::mem::take(&mut seed_messages);
             let mut delta_execs: Vec<ToolExecRecord> = Vec::new();
-            // 本轮新增产物路径（write_file 三动作收集，随本步 StepEnd checkpoint 追加，
+            // 本轮新增产物（write_file 三动作收集，随本步 StepEnd checkpoint 追加，
             // ADR-028 决策 5；与 delta_messages 同生命周期，每轮新建、StepEnd 消费）
-            let mut delta_artifacts: Vec<String> = Vec::new();
+            let mut delta_artifacts: Vec<ConversationArtifact> = Vec::new();
             delta_messages.push((assistant_msg.clone(), Some(batch as i32), Some(turn as i32)));
 
             session.append(assistant_msg);
@@ -1255,7 +1261,7 @@ impl LoopEngine {
 
                 // ⚠️ 挂起批次边界（用户决策 Q2 答复，2026-08-16）：return 前先行补登记——
                 // 对已成功完成的非挂起产物结果（write_file 成功 + 同批其他工具挂起）执行三动作：
-                // 事件即时发，artifact 消息 / artifact_paths 随 waiting checkpoint 落库；
+                // 事件即时发，artifact 消息 / artifacts 随 waiting checkpoint 落库；
                 // 该轮 tool_result 消息按既有 HITL 语义不注入（artifact 消息与 tool_result 在历史中不对称）。
                 for result in &tool_results {
                     if let Some(rel) = self.artifact_rel_path(&response.tool_calls, result, session) {

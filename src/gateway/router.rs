@@ -261,7 +261,7 @@ fn chat_openapi() -> utoipa::openapi::OpenApi {
     path = "/media/{conversation_id}/{path}",
     tag = "media",
     operation_id = "media_get",
-    description = "下载 conversation 的 workspace 产物文件（JWT 鉴权 + 会话归属校验 + 路径越界防护 + 类型白名单）。path 为 workspace 相对路径（如 data.json），与 artifact 事件/artifact_paths 存储一致。",
+    description = "下载 conversation 的 workspace 产物文件（JWT 鉴权 + 会话归属校验 + 路径越界防护 + 类型白名单）。path 为 workspace 相对路径（如 data.json），与 artifact 事件/conversation.artifacts 存储一致。",
     params(
         ("conversation_id" = i64, Path, description = "会话 ID（雪花 ID 十进制）"),
         ("path" = String, Path, description = "workspace 相对路径（可含子目录）"),
