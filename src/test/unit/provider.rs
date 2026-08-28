@@ -30,6 +30,7 @@ fn llm_endpoint(provider: &str, model: &str) -> ResolvedLlmEndpoint {
         provider: provider.into(),
         model: model.into(),
         api_key: "sk-x".into(),
+        tls_insecure: false,
     }
 }
 

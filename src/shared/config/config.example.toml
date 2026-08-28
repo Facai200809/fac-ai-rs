@@ -46,8 +46,10 @@ tool-output-max-bytes = 51200
 # 经网关 /llm 超管端点配置。配置文件仅保留按角色加载的 RSA 公私钥：
 # - gateway（写侧）只配 public-key-pem，用于加密 api-key 落库（能写不能读）
 # - agent/worker（读侧）只配 private-key-pem，用于解密 api-key 装配（能读不能写）
+# - tls-insecure = true 时跳过 TLS 证书校验（仅用于自建网关不受信任证书，生产慎用）
 # public-key-pem = ""
 # private-key-pem = ""
+# tls-insecure = false
 
 [worker]
 max-concurrency = 100
