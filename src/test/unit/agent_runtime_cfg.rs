@@ -39,7 +39,7 @@ async fn insert_conversation(
         tenant_id: Set(TENANT),
         user_id: Set(USER),
         title: Set("测试对话".into()),
-        model_id: Set(model_id),
+        model_id: Set((model_id != 0).then_some(model_id)),
         system_prompt: Set(None),
         agent_id: Set(agent_id),
         ..Default::default()

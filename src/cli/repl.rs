@@ -193,7 +193,7 @@ fn dispatch(
         "suspended" | "s" => cmd_suspended(state).map(|_| false),
         "snapshot" => cmd_snapshot(rt, state, args).map(|_| false),
         "tools" | "t" => cmd_tools(state).map(|_| false),
-        "demo" | "d" => cmd_demo(rt, state, args).map(|_| false),
+        "demo" | "d" => cmd_demo(rt, args).map(|_| false),
         "help" | "?" => cmd_help().map(|_| false),
         "quit" | "exit" | "q" => Ok(true),
         other => {
@@ -369,7 +369,7 @@ fn cmd_new_persist(
         tenant_id: Set(1),
         user_id: Set(user_id),
         title: Set(title),
-        model_id: Set(0),
+        model_id: Set(None),
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(state.cfg.agent.max_turns as i32),
@@ -635,7 +635,6 @@ fn cmd_tools(state: &ReplState) -> anyhow::Result<()> {
 /// `demo [kind]`：provider 连通性验证
 fn cmd_demo(
     rt: &tokio::runtime::Runtime,
-    state: &mut ReplState,
     args: &str,
 ) -> anyhow::Result<()> {
     let kind = if args.trim().is_empty() { "chat" } else { args.trim() };

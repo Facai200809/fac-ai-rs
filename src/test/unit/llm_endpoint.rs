@@ -5,6 +5,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use crate::agent::provider::core::is_tls_insecure;
 use crate::agent::provider::{build_provider_from_endpoint, endpoint_from_env, ResolvedLlmEndpoint};
 
 /// 串行闸门：避免并发测试互相覆盖环境变量
@@ -93,4 +94,54 @@ fn 可构造Provider_但不发起请求() {
     let provider = build_provider_from_endpoint(&ep).expect("从端点构造 Provider 应成功");
     // 只验证构造成功，不发起真实请求
     drop(provider);
+}
+
+// ── TLS 全局开关 is_tls_insecure ──────────────────────────
+
+#[test]
+fn tls开关_未设置_默认关闭() {
+    let _g = _lock();
+    remove_env("LLM_TLS_INSECURE");
+    assert!(!is_tls_insecure(), "未设置时应为关闭");
+}
+
+#[test]
+fn tls开关_值为1_开启() {
+    let _g = _lock();
+    set_env("LLM_TLS_INSECURE", "1");
+    assert!(is_tls_insecure(), "值为 1 应开启");
+    remove_env("LLM_TLS_INSECURE");
+}
+
+#[test]
+fn tls开关_值为true_大小写不敏感_开启() {
+    let _g = _lock();
+    set_env("LLM_TLS_INSECURE", "TRUE");
+    assert!(is_tls_insecure(), "值为 true（大写）应开启");
+    remove_env("LLM_TLS_INSECURE");
+}
+
+#[test]
+fn tls开关_值为其他_关闭() {
+    let _g = _lock();
+    for v in ["0", "yes", "", "   "] {
+        set_env("LLM_TLS_INSECURE", v);
+        assert!(!is_tls_insecure(), "值 {v:?} 应视为关闭");
+    }
+    remove_env("LLM_TLS_INSECURE");
+}
+
+#[test]
+fn tls开关_开启时构造provider成功() {
+    let _g = _lock();
+    set_env("LLM_TLS_INSECURE", "1");
+    let ep = ResolvedLlmEndpoint {
+        base_url: "https://api.openai.com/v1".into(),
+        provider: "openai".into(),
+        model: "gpt-4o-mini".into(),
+        api_key: "sk-test".into(),
+    };
+    let provider = build_provider_from_endpoint(&ep).expect("开启 TLS 开关后也应能构造成端点的 Provider");
+    drop(provider);
+    remove_env("LLM_TLS_INSECURE");
 }

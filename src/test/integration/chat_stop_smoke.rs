@@ -94,7 +94,7 @@ async fn insert_test_conversation(
         tenant_id: Set(tenant_id),
         user_id: Set(user_id),
         title: Set("chat-stop-冒烟-临时会话".into()),
-        model_id: Set(1001),
+        model_id: Set(Some(1001)),
         system_prompt: Set(None),
         status: Set(status.into()),
         max_turns: Set(10),

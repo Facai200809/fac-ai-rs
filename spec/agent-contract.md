@@ -170,6 +170,8 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 **纯内存 / CLI 模式（env 端点）**：`AgentSession::new_in_memory` / demo 走 `endpoint_from_env()`（读取 `LLM_BASE_URL` / `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`），不依赖 DB 与私钥；任一环境变量缺失 → 直接 `panic!`（用户明确要求「读不到直接 panic」，ADR-033）。
 
+**全局 TLS 开关**（无副作用，覆盖 DB / env 两源）：`LLM_TLS_INSECURE` 为 `1` / `true`（大小写不敏感）时，`build_client` 经 `with_reqwest` 注入 `danger_accept_invalid_certs(true)` 的 reqwest client，跳过 TLS 证书校验（用于内网自建网关不受信任证书）；其余取值或未设置时保持默认证书校验。`reqwest` 依赖固定为 0.13（与 genai 对齐），关闭场景走 genai 默认 client 路径。
+
 ---
 
 ## 3. Tool 系统
@@ -856,6 +858,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 
 - LLM 资源（provider / model / api-key）统一由数据库 `llm_providers` / `llm_models` 承载（ADR-033），经超级管理员 `/llm` 网关端点配置；配置文件 `[agent.llm]`（base-url / provider / api-key / model）写法已废弃。
 - CLI / demo / 纯内存模式不连 DB，走环境变量注入端点：`LLM_BASE_URL` / `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`（`endpoint_from_env`）；任一缺失 → `panic!`。
+- 全局 TLS 开关 `LLM_TLS_INSECURE`（`1` / `true` 开启）：跳过证书校验，经 `with_reqwest` 注入 `danger_accept_invalid_certs(true)`；DB / env 两源同一入口 `build_client` 生效（见 §2）。
 - 配置在 `AppConfig::validate()` 中校验，非法值直接 `exit(1)`。
 - 密钥 **MUST NOT** 在日志中打印完整明文。
 
