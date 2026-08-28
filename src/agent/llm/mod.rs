@@ -24,6 +24,7 @@ pub async fn resolve_llm_endpoint(
     db: &DatabaseConnection,
     model_id: Option<i64>,
     private_key_pem: &str,
+    tls_insecure: bool,
 ) -> anyhow::Result<ResolvedLlmEndpoint> {
     // 1. 定位 llm_models 行（显式 id 或 is_default 兜底；均过滤软删）
     let model = match model_id {
@@ -61,5 +62,6 @@ pub async fn resolve_llm_endpoint(
         provider: provider.provider,
         model: model.model_name,
         api_key,
+        tls_insecure,
     })
 }

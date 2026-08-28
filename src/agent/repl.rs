@@ -121,8 +121,13 @@ impl AgentSession {
             .ok_or_else(|| {
                 anyhow::anyhow!("缺少 [llm] private-key-pem，无法解析模型端点（DB LLM 资源需私钥解密）")
             })?;
-        let endpoint = crate::agent::llm::resolve_llm_endpoint(ctx.db(), rt.model_id, private_pem)
-            .await?;
+        let endpoint = crate::agent::llm::resolve_llm_endpoint(
+            ctx.db(),
+            rt.model_id,
+            private_pem,
+            cfg.llm.as_ref().map(|k| k.tls_insecure).unwrap_or(false),
+        )
+        .await?;
         let provider = crate::agent::provider::build_provider_from_endpoint(&endpoint)?;
         // ④ 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
         let mut registry = build_registry(cfg, Some(db.clone()));

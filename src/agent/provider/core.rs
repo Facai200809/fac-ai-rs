@@ -72,11 +72,10 @@ pub(crate) fn build_client(ep: &ResolvedLlmEndpoint) -> anyhow::Result<Client> {
         model: model_iden,
     };
 
-    // 全局开关 LLM_TLS_INSECURE（"1"/"true"，其余视为关闭）：跳过 TLS 证书校验。
-    // 自建网关证书不受信任时用（如内网自签证书）；生产环境睁眼关闭校验会暴露 MITM，慎用。
-    // 用 env 读、不在 ResolvedLlmEndpoint 里加字段——同一个开关同时覆盖 DB 源与 CLI/env 源，
-    // 无需改构造成员与契约。
-    let tls_insecure = is_tls_insecure();
+    // 从端点的 tls_insecure（DB 源取 `[llm] tls-insecure`，env 源取 `LLM_TLS_INSECURE`）决定是否
+    // 跳过 TLS 证书校验。自建网关证书不受信任时用（如内网自签证书）；
+    // 生产环境睁眼关闭校验会暴露 MITM，慎用。
+    let tls_insecure = ep.tls_insecure;
 
     let client = if tls_insecure {
         // 关闭证书校验时自建 reqwest client 注入（danger_accept_invalid_certs 是 reqwest 层能力，
@@ -111,14 +110,6 @@ pub(crate) fn normalize_base_url(raw: &str) -> String {
     } else {
         format!("{trimmed}/")
     }
-}
-
-/// 读取全局 TLS 开关 `LLM_TLS_INSECURE`：值为 `1` / `true`（大小写不敏感）视为开启，其余视为关闭
-pub(crate) fn is_tls_insecure() -> bool {
-    std::env::var("LLM_TLS_INSECURE")
-        .ok()
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
 }
 
 // ── GenaiProvider ─────────────────────────────────────────

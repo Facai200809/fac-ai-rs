@@ -33,6 +33,11 @@ pub struct LlmKeyConfig {
     /// RSA 私钥 PEM（agent/worker 读侧：解密 api-key；可空）
     #[serde(rename = "private-key-pem", default, skip_serializing_if = "Option::is_none")]
     pub private_key_pem: Option<String>,
+    /// 跳过 TLS 证书校验（全局开关，ASR 缺省 false）。自建网关证书不受信任时置 true；
+    /// 落到 `ResolvedLlmEndpoint` 供 `build_client` 走 `with_reqwest` 注入
+    /// `danger_accept_invalid_certs(true)`。生产慎用（关闭校验暴露 MITM）。
+    #[serde(rename = "tls-insecure", default)]
+    pub tls_insecure: bool,
 }
 
 /// Doc MCP 服务配置（ADR-029：独立应用层服务，默认本机监听）

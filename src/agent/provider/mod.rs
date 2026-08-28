@@ -52,6 +52,8 @@ pub struct ResolvedLlmEndpoint {
     pub model: String,
     /// 解密后的 API key（明文仅在本次进程内存中短暂持有，不落日志）
     pub api_key: String,
+    /// 跳过 TLS 证书校验（全局开关）。DB 源取 `[llm] tls-insecure`，env 源取 `LLM_TLS_INSECURE`
+    pub tls_insecure: bool,
 }
 
 /// 从已解析的运行时端点构造 Provider（DB 源与 env 源归一入口）
@@ -75,6 +77,8 @@ pub fn endpoint_from_env() -> ResolvedLlmEndpoint {
         provider: read("LLM_PROVIDER"),
         api_key: read("LLM_API_KEY"),
         model: read("LLM_MODEL"),
+        tls_insecure: std::env::var("LLM_TLS_INSECURE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
     }
 }
 
