@@ -339,10 +339,10 @@ pub struct Conversation {
     #[schema(value_type = String)]
     pub user_id: i64,
     pub title: String,
-    /// 绑定的 model_id（ADR-033 决策 5；为 0 / 兜底时走 llm_models.is_default）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
+    /// 绑定的 model_id（ADR-033 决策 5；None = 未显式绑定，走 llm_models.is_default 兜底）
+    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
     #[schema(value_type = String)]
-    pub model_id: i64,
+    pub model_id: Option<i64>,
     pub system_prompt: Option<String>,
     pub status: String,
     pub max_turns: i32,

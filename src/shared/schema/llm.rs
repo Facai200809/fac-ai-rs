@@ -58,6 +58,8 @@ pub struct ModelMeta {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateModelRequest {
     pub model_name: String,
+    /// provider 雪花 ID（前端按字符串回传）
+    #[serde(deserialize_with = "crate::shared::schema::serde_helpers::deserialize_snowflake_id")]
     pub provider_id: i64,
 }
 
@@ -65,6 +67,11 @@ pub struct CreateModelRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateModelRequest {
     pub model_name: Option<String>,
+    /// provider 雪花 ID（可空，前端按字符串回传）
+    #[serde(
+        default,
+        deserialize_with = "crate::shared::schema::serde_helpers::deserialize_opt_snowflake_id"
+    )]
     pub provider_id: Option<i64>,
 }
 

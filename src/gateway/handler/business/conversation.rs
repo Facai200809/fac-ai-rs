@@ -23,8 +23,9 @@ use crate::shared::schema::chat::{Conversation, CreateConversationRequest, Updat
 /// 对话资源路由组，包含完整 CRUD。
 pub fn group() -> Namespace<AppState> {
     let list = List::<conversation::Entity, Conversation>::new()
-        .filters(vec!["user_id"])
-        .description("分页查询对话列表");
+        .scope_tenant("tenant_id")
+        .scope_user("user_id")
+        .description("分页查询对话列表（仅返回本人名下、本租户内的对话）");
 
     let detail = Detail::<conversation::Entity, Conversation>::new()
         .description("查询单条对话");
@@ -44,7 +45,7 @@ pub fn group() -> Namespace<AppState> {
                     active.title = Set(title.clone());
                 }
                 if let Some(model_id) = body.model_id {
-                    active.model_id = Set(model_id);
+                    active.model_id = Set(Some(model_id));
                 }
                 if let Some(sp) = &body.system_prompt {
                     active.system_prompt = Set(Some(sp.clone()));
@@ -83,7 +84,7 @@ async fn create_conversation(
         tenant_id: Set(auth.tenant_id),
         user_id: Set(auth.user_id),
         title: Set(body.title.clone()),
-        model_id: Set(body.model_id.unwrap_or(0)),
+        model_id: Set(body.model_id),
         system_prompt: Set(body.system_prompt.clone()),
         agent_id: Set(body.agent_id),
         ..Default::default()

@@ -57,7 +57,12 @@ fn provider_to_adapter(provider: &str) -> anyhow::Result<AdapterKind> {
 /// 同时用 `with_adapter_kind` 将 client 绑定为单 provider，避免每次推断。
 pub(crate) fn build_client(ep: &ResolvedLlmEndpoint) -> anyhow::Result<Client> {
     let adapter_kind = provider_to_adapter(&ep.provider)?;
-    let endpoint = Endpoint::from_owned(ep.base_url.clone());
+    // 归一化 base_url：缺失结尾 `/` 时补上。genai 的 OpenAI/DeepSeek 适配器用
+    // `Url::join("chat/completions")` 追加操作路径，若 base_url 以非斜杠结尾，
+    // 相对 join 会覆盖最后一个路径段——把 `.../aigw/v1` 变成 `.../aigw/chat/completions`
+    // （`/v1` 被吞）。genai 所有默认端点均以 `/` 结尾，故此处统一补齐。
+    let base_url = normalize_base_url(&ep.base_url);
+    let endpoint = Endpoint::from_owned(base_url);
     let auth = AuthData::from_single(ep.api_key.clone());
     let model_iden = ModelIden::new(adapter_kind, ep.model.clone());
 
@@ -67,12 +72,53 @@ pub(crate) fn build_client(ep: &ResolvedLlmEndpoint) -> anyhow::Result<Client> {
         model: model_iden,
     };
 
-    let client = Client::builder()
-        .with_adapter_kind(adapter_kind)
-        .with_service_target_resolver_fn(move |_inferred| Ok(target.clone()))
-        .build();
+    // 全局开关 LLM_TLS_INSECURE（"1"/"true"，其余视为关闭）：跳过 TLS 证书校验。
+    // 自建网关证书不受信任时用（如内网自签证书）；生产环境睁眼关闭校验会暴露 MITM，慎用。
+    // 用 env 读、不在 ResolvedLlmEndpoint 里加字段——同一个开关同时覆盖 DB 源与 CLI/env 源，
+    // 无需改构造成员与契约。
+    let tls_insecure = is_tls_insecure();
+
+    let client = if tls_insecure {
+        // 关闭证书校验时自建 reqwest client 注入（danger_accept_invalid_certs 是 reqwest 层能力，
+        // genai 的 WebConfig 不透出，只能走 with_reqwest 注入）
+        let reqwest_client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()?;
+        Client::builder()
+            .with_reqwest(reqwest_client)
+            .with_adapter_kind(adapter_kind)
+            .with_service_target_resolver_fn(move |_inferred| Ok(target.clone()))
+            .build()
+    } else {
+        // 默认路径：完全交给 genai（保持 gzip/http2/tcp_nodelay 等默认优化不变）
+        Client::builder()
+            .with_adapter_kind(adapter_kind)
+            .with_service_target_resolver_fn(move |_inferred| Ok(target.clone()))
+            .build()
+    };
 
     Ok(client)
+}
+
+/// 归一化运行时端点 base_url：确保结尾有 `/`
+///
+/// 缺失的补上 `/`（如 `.../aigw/v1` → `.../aigw/v1/`），已带 `/` 的保持不变。
+/// 避免 genai 的 `Url::join("chat/completions")` 因末尾无斜杠而覆盖路径最后一段。
+pub(crate) fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/")
+    }
+}
+
+/// 读取全局 TLS 开关 `LLM_TLS_INSECURE`：值为 `1` / `true`（大小写不敏感）视为开启，其余视为关闭
+pub(crate) fn is_tls_insecure() -> bool {
+    std::env::var("LLM_TLS_INSECURE")
+        .ok()
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 // ── GenaiProvider ─────────────────────────────────────────

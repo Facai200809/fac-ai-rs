@@ -281,9 +281,10 @@ where
         };
         let mr = match self.method {
             "GET" => get(axum_handler),
+            "POST" => post(axum_handler),
             "PUT" => put(axum_handler),
             "DELETE" => delete(axum_handler),
-            m => panic!("无请求体 Endpoint 仅支持 GET/PUT/DELETE，得到: {m}"),
+            m => panic!("无请求体 Endpoint 仅支持 GET/POST/PUT/DELETE，得到: {m}"),
         };
         router.route(self.path, mr)
     }

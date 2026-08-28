@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt;
 
-use crate::agent::provider::core::calculate_cost;
+use crate::agent::provider::core::{calculate_cost, normalize_base_url};
 use crate::agent::provider::{
     build_provider_from_endpoint, LlmProvider, NoopSink, ProviderResponse, ResolvedLlmEndpoint,
     StopReason, StreamEventSink,
@@ -48,6 +48,44 @@ fn build_provider_from_endpoint_未知provider返回错误() {
         build_provider_from_endpoint(&ep).is_err(),
         "未知 provider 构造应失败"
     );
+}
+
+// ── normalize_base_url（结尾斜杠归一化，防 genai Url::join 吞最后一段路径）───
+
+/// 模拟 genai OpenAI/DeepSeek 适配器的路径拼接：`base.join("chat/completions")`。
+/// 无结尾斜杠时，相对 join 会覆盖最后一段路径（把 `/aigw/v1` 变 `/aigw/chat/completions`）。
+fn join_chat_completions(base: &str) -> String {
+    let url = reqwest::Url::parse(&normalize_base_url(base)).expect("可解析");
+    url.join("chat/completions").expect("可 join").to_string()
+}
+
+#[test]
+fn base_url_缺结尾斜杠_补斜杠后join追加到v1() {
+    // 回归用例：header 配置 `.../aigw/v1`（无斜杠）时，`/v1` 不应被吞
+    let full = join_chat_completions("https://36.137.45.170:18666/aigw/v1");
+    assert_eq!(
+        full,
+        "https://36.137.45.170:18666/aigw/v1/chat/completions",
+        "末尾补斜杠后 join 应保留 /v1"
+    );
+}
+
+#[test]
+fn base_url_已有结尾斜杠_保持不变() {
+    assert_eq!(
+        normalize_base_url("https://api.deepseek.com/v1/"),
+        "https://api.deepseek.com/v1/"
+    );
+}
+
+#[test]
+fn base_url_无路径根域_补斜杠() {
+    assert_eq!(normalize_base_url("https://host"), "https://host/");
+}
+
+#[test]
+fn base_url_空串_归一为空斜杠() {
+    assert_eq!(normalize_base_url(""), "/");
 }
 
 // ── StopReason ────────────────────────────────────────────

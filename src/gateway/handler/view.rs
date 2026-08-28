@@ -125,7 +125,18 @@ where
     pub description: &'static str,
     /// 可过滤字段白名单（同时用于 OpenAPI 生成和运行时解析）
     filter_fields: Vec<&'static str>,
+    /// 强制按当前认证用户追加的等值过滤（`(字段, 取值来源)`），查询参数无法覆盖
+    auth_scopes: Vec<(String, AuthScope)>,
     _phantom: PhantomData<(E, Dto)>,
+}
+
+/// 列表强制 scope 的取值来源：从当前登录用户的身份字段取值。
+#[derive(Clone)]
+enum AuthScope {
+    /// `auth.tenant_id`
+    TenantId,
+    /// `auth.user_id`
+    UserId,
 }
 
 impl<E, Dto> List<E, Dto>
@@ -138,8 +149,26 @@ where
             path: "/list",
             description: "分页查询列表",
             filter_fields: Vec::new(),
+            auth_scopes: Vec::new(),
             _phantom: PhantomData,
         }
+    }
+
+    /// 强制按当前登录用户的 `user_id` 过滤指定字段（查询参数无法覆盖）。
+    ///
+    /// 适用于"只能看到自己名下资源"的列表，如对话列表。字段名需与 Entity Column
+    /// 的 snake_case 名称一致。
+    pub fn scope_user(mut self, field: &'static str) -> Self {
+        self.auth_scopes.push((field.to_string(), AuthScope::UserId));
+        self
+    }
+
+    /// 强制按当前登录用户的 `tenant_id` 过滤指定字段（查询参数无法覆盖）。
+    ///
+    /// 适用于"仅本租户可见"的列表，与 [`All`] 的默认租户隔离语义一致。
+    pub fn scope_tenant(mut self, field: &'static str) -> Self {
+        self.auth_scopes.push((field.to_string(), AuthScope::TenantId));
+        self
     }
 
     /// 设置可过滤字段白名单。
@@ -183,6 +212,7 @@ where
             path: self.path,
             description: self.description,
             filter_fields: self.filter_fields.clone(),
+            auth_scopes: self.auth_scopes.clone(),
             _phantom: PhantomData,
         }
     }
@@ -197,10 +227,12 @@ where
 {
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
         let filter_fields = self.filter_fields.clone();
+        let auth_scopes = self.auth_scopes.clone();
         let handler = move |state: AppState,
                             req: Req<NoBody, HashMap<String, String>>|
               -> BoxFuture<'static, Result<PaginatedResult<Vec<Dto>>, ApiError>> {
             let filter_fields = filter_fields.clone();
+            let auth_scopes = auth_scopes.clone();
             Box::pin(async move {
                 let params = req.query();
 
@@ -218,6 +250,21 @@ where
                 // 从白名单 + query params 构造 FilterItem 列表
                 // 用 eq_query 智能推断值类型，避免 bigint 列触发 `bigint = text` 错误
                 let mut filters = vec![FilterItem::is_null("deleted_at")];
+
+                // 强制按当前登录用户 scope（查询参数无法覆盖），保证列表只会返回本人名下资源
+                let auth = req.auth()?;
+                for (field, scope) in &auth_scopes {
+                    let value = match scope {
+                        AuthScope::TenantId => auth.tenant_id,
+                        AuthScope::UserId => auth.user_id,
+                    };
+                    filters.push(FilterItem {
+                        field: field.clone(),
+                        func: FilterFunc::EQ,
+                        value: Some(FilterValue::Int(value)),
+                    });
+                }
+
                 for field in &filter_fields {
                     if let Some(val) = params.get(*field) {
                         filters.push(FilterItem::eq_query(field, val));

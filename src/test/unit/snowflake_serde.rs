@@ -9,7 +9,11 @@ use crate::shared::schema::agent::ToolExecutionRecord;
 use crate::shared::schema::chat::{ContentBlock, Conversation, MessageRecord};
 use crate::shared::schema::memory::{MemoryRecord, MemoryZone};
 use crate::shared::schema::mcp::McpApiDTO;
-use crate::shared::schema::serde_helpers::{serialize_opt_snowflake_id, serialize_snowflake_id};
+use crate::shared::schema::llm::{CreateModelRequest, UpdateModelRequest};
+use crate::shared::schema::serde_helpers::{
+    deserialize_opt_snowflake_id, deserialize_snowflake_id, serialize_opt_snowflake_id,
+    serialize_snowflake_id,
+};
 use crate::shared::schema::skill::SkillApiDTO;
 use crate::shared::schema::system::{
     AccessLog, AgentLog, Group, LoginResponse, Tenant, User, UserRole,
@@ -50,6 +54,83 @@ struct OptIdWrap {
     f: Option<i64>,
 }
 
+// ── 请求方向反序列化（前端按字符串回传雪花 ID，后端需兼容 string 与 number）──
+
+/// 命名字段包装，反序列化时兼容 string / number。
+#[derive(serde::Deserialize)]
+struct IddWrap {
+    #[serde(deserialize_with = "deserialize_snowflake_id")]
+    f: i64,
+}
+
+/// Option 字段包装，反序列化时兼容 string / number / null。
+#[derive(serde::Deserialize)]
+struct OptIddWrap {
+    #[serde(default, deserialize_with = "deserialize_opt_snowflake_id")]
+    f: Option<i64>,
+}
+
+#[test]
+fn deserialize_snowflake_id_字符串输入解析为i64() {
+    let v: IddWrap =
+        serde_json::from_str(&format!(r#"{{"f":"{SNOWFLAKE}"}}"#)).expect("字符串雪花 ID 应可解析");
+    assert_eq!(v.f, SNOWFLAKE);
+}
+
+#[test]
+fn deserialize_snowflake_id_数字输入兼容() {
+    let v: IddWrap =
+        serde_json::from_str(&format!(r#"{{"f":{SNOWFLAKE}}}"#)).expect("数字雪花 ID 应可解析");
+    assert_eq!(v.f, SNOWFLAKE);
+}
+
+#[test]
+fn deserialize_snowflake_id_非法字符串报错() {
+    let r: Result<IddWrap, _> = serde_json::from_str(r#"{"f":"abc"}"#);
+    assert!(r.is_err(), "非法字符串应解析失败");
+}
+
+#[test]
+fn deserialize_opt_snowflake_id_字符串数字null均可() {
+    let s: OptIddWrap =
+        serde_json::from_str(&format!(r#"{{"f":"{SNOWFLAKE}"}}"#)).expect("字符串应可解析");
+    let n: OptIddWrap = serde_json::from_str(&format!(r#"{{"f":{SNOWFLAKE}}}"#)).expect("数字应可解析");
+    let z: OptIddWrap = serde_json::from_str(r#"{"f":null}"#).expect("null 应可解析");
+    let m: OptIddWrap = serde_json::from_str(r#"{}"#).expect("缺省应默认 None");
+    assert_eq!(s.f, Some(SNOWFLAKE));
+    assert_eq!(n.f, Some(SNOWFLAKE));
+    assert_eq!(z.f, None);
+    assert_eq!(m.f, None);
+}
+
+#[test]
+fn create_model_request_provider_id接受字符串() {
+    // 前端修复前的复现场景：provider_id 以字符串回传（previously 422）
+    let req: CreateModelRequest =
+        serde_json::from_str(&format!(r#"{{"model_name":"m","provider_id":"{SNOWFLAKE}"}}"#))
+            .expect("CreateModelRequest 的 provider_id 应为字符串可解析");
+    assert_eq!(req.provider_id, SNOWFLAKE);
+}
+
+#[test]
+fn create_model_request_provider_id仍兼容数字() {
+    let req: CreateModelRequest =
+        serde_json::from_str(&format!(r#"{{"model_name":"m","provider_id":{SNOWFLAKE}}}"#))
+            .expect("CreateModelRequest 的 provider_id 数字也应可解析");
+    assert_eq!(req.provider_id, SNOWFLAKE);
+}
+
+#[test]
+fn update_model_request_provider_id可选且兼容字符串() {
+    let some: UpdateModelRequest = serde_json::from_str(&format!(
+        r#"{{"model_name":"m","provider_id":"{SNOWFLAKE}"}}"#
+    ))
+    .expect("UpdateModelRequest provider_id 字符串应可解析");
+    let missing: UpdateModelRequest = serde_json::from_str(r#"{"model_name":"m"}"#).expect("缺省应可解析");
+    assert_eq!(some.provider_id, Some(SNOWFLAKE));
+    assert_eq!(missing.provider_id, None);
+}
+
 // ── Conversation ──
 
 #[test]
@@ -59,7 +140,7 @@ fn conversation_雪花id字段序列化为string() {
         tenant_id: SNOWFLAKE,
         user_id: SNOWFLAKE,
         title: "test".into(),
-        model_id: 1001,
+        model_id: Some(1001),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
@@ -86,7 +167,7 @@ fn conversation_时间戳与小整数保持数字() {
         tenant_id: SNOWFLAKE,
         user_id: SNOWFLAKE,
         title: "test".into(),
-        model_id: 1001,
+        model_id: Some(1001),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,

@@ -143,7 +143,7 @@ impl ConversationContext {
             tenant_id: conv.tenant_id,
             user_id: conv.user_id,
             agent_id: conv.agent_id,
-            model_id: conv.model_id,
+            model_id: conv.model_id.unwrap_or(0),
         })
     }
 
