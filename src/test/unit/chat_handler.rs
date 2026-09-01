@@ -267,7 +267,7 @@ fn 创建对话请求_agent_id可选反序列化() {
         r#"{"title": "t", "model": "m", "agent_id": 742953}"#,
     )
     .expect("带 agent_id 应反序列化成功");
-    assert_eq!(with.agent_id, Some(742953));
+    assert_eq!(with.agent_id, Some(742953.into()));
     // 不带 agent_id → None（维持现状，不强制绑定）
     let without: CreateConversationRequest =
         serde_json::from_str(r#"{"title": "t", "model": "m"}"#).expect("缺 agent_id 应成功");
@@ -278,11 +278,11 @@ fn 创建对话请求_agent_id可选反序列化() {
 fn 对话DTO_agent_id序列化为string() {
     use crate::shared::schema::chat::Conversation;
     let conv = Conversation {
-        id: 1,
-        tenant_id: 0,
-        user_id: 1,
+        id: 1.into(),
+        tenant_id: 0.into(),
+        user_id: 1.into(),
         title: "t".into(),
-        model_id: Some(1001),
+        model_id: Some(1001.into()),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
@@ -290,7 +290,7 @@ fn 对话DTO_agent_id序列化为string() {
         total_turns: 0,
         total_cost_usd: 0.0,
         artifacts: vec![],
-        agent_id: Some(742953),
+        agent_id: Some(742953.into()),
         created_at: 0,
         updated_at: 0,
     };
@@ -304,11 +304,11 @@ fn 对话DTO_agent_id序列化为string() {
 fn 对话DTO_agent_id为none序列化为null() {
     use crate::shared::schema::chat::Conversation;
     let conv = Conversation {
-        id: 1,
-        tenant_id: 0,
-        user_id: 1,
+        id: 1.into(),
+        tenant_id: 0.into(),
+        user_id: 1.into(),
         title: "t".into(),
-        model_id: Some(1001),
+        model_id: Some(1001.into()),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
@@ -332,8 +332,8 @@ fn 受理响应_雪花id序列化为string() {
     //   json["status"] == "accepted"
     //   json["jobType"] == "run"
     let resp = ChatAcceptResponse {
-        conversation_id: 7493858466738606083,
-        job_id: 7493858466738606112,
+        conversation_id: 7493858466738606083.into(),
+        job_id: 7493858466738606112.into(),
         status: "accepted".into(),
         job_type: "run".into(),
     };
@@ -347,8 +347,8 @@ fn 受理响应_雪花id序列化为string() {
 #[test]
 fn 受理响应_resume模式job_type为resume() {
     let resp = ChatAcceptResponse {
-        conversation_id: 42,
-        job_id: 43,
+        conversation_id: 42.into(),
+        job_id: 43.into(),
         status: "accepted".into(),
         job_type: "resume".into(),
     };

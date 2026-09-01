@@ -52,13 +52,13 @@ fn visibility_默认值为租户可见() {
 #[test]
 fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
     let meta = AgentMeta {
-        id: 123,
-        tenant_id: 7,
-        owner_user_id: 9,
+        id: 123.into(),
+        tenant_id: 7.into(),
+        owner_user_id: 9.into(),
         name: "材料撰写".into(),
         description: "报告输出助手".into(),
         system_prompt: "两阶段工作流".into(),
-        model_id: 1001,
+        model_id: 1001.into(),
         max_turns: 50,
         max_cost_usd: 2.5,
         enabled: true,
@@ -87,7 +87,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
     }))
     .expect("反序列化失败");
     assert_eq!(back.id, meta.id);
-    assert_eq!(back.owner_user_id, 9);
+    assert_eq!(back.owner_user_id.0, 9);
     assert_eq!(back.model_id, meta.model_id);
     assert!(back.enabled);
 }
@@ -99,13 +99,13 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
 /// 构造 AgentMeta 测试实例
 fn sample_meta() -> AgentMeta {
     AgentMeta {
-        id: 7_492_153_597_132_673_056,
-        tenant_id: 7,
-        owner_user_id: 9,
+        id: 7_492_153_597_132_673_056.into(),
+        tenant_id: 7.into(),
+        owner_user_id: 9.into(),
         name: "材料撰写".into(),
         description: "报告输出助手".into(),
         system_prompt: "两阶段工作流".into(),
-        model_id: 1001,
+        model_id: 1001.into(),
         max_turns: 50,
         max_cost_usd: 2.5,
         enabled: true,
@@ -117,13 +117,13 @@ fn agent_list_item_meta平铺且绑定集轻量id为string() {
     let item = AgentListItem {
         meta: sample_meta(),
         skills: vec![AgentSkillBrief {
-            id: 7_492_153_597_132_673_057,
+            id: 7_492_153_597_132_673_057.into(),
             name: "doc-agent".into(),
             description: "文档助手".into(),
             enabled: true,
         }],
         mcps: vec![AgentMcpBrief {
-            id: 7_492_153_597_132_673_058,
+            id: 7_492_153_597_132_673_058.into(),
             name: "mcp-server".into(),
             description: "外部工具".into(),
             endpoint: "https://mcp.example.com".into(),
@@ -148,7 +148,7 @@ fn agent_detail_完整绑定集含schema字段与id字符串() {
     let detail = AgentDetail {
         meta: sample_meta(),
         skills: vec![SkillApiDTO {
-            id: 7_492_153_597_132_673_057,
+            id: 7_492_153_597_132_673_057.into(),
             name: "doc-agent".into(),
             description: "文档助手".into(),
             source: "tenant".into(),
@@ -160,7 +160,7 @@ fn agent_detail_完整绑定集含schema字段与id字符串() {
             updated_at: 1_700_000_000_000,
         }],
         mcps: vec![McpApiDTO {
-            id: 7_492_153_597_132_673_058,
+            id: 7_492_153_597_132_673_058.into(),
             name: "mcp-server".into(),
             description: "外部工具".into(),
             endpoint: "https://mcp.example.com".into(),
@@ -221,7 +221,7 @@ fn skill_meta(name: &str, base_dir: PathBuf, visibility: Visibility) -> SkillMet
         enabled: true,
         version: "0.0.0".into(),
         author: "tester".into(),
-        owner_user_id: 42,
+        owner_user_id: 42.into(),
         visibility,
     }
 }
@@ -449,7 +449,7 @@ async fn resolve_def_启用agent完整返回绑定集() {
         .expect("resolve_def 失败")
         .expect("启用 agent 应返回 Some");
 
-    assert_eq!(def.meta.id, agent_id);
+    assert_eq!(def.meta.id.0, agent_id);
     assert_eq!(def.meta.max_turns, 10);
     assert_eq!(def.skills.len(), 1, "应返回绑定的 skill");
     assert_eq!(def.skills[0].name, "data-analysis");

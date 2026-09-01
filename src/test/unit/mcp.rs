@@ -93,7 +93,7 @@ fn mcp_server_meta_默认构造() {
         status: McpServerStatus::Unknown,
         last_error: None,
         last_synced_at: None,
-        owner_user_id: 0,
+        owner_user_id: 0.into(),
         visibility: crate::shared::schema::agent::Visibility::Tenant,
     };
 

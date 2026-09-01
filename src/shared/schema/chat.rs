@@ -329,20 +329,12 @@ pub enum ConversationStatus {
 /// 对话
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Conversation {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub user_id: i64,
+    pub id: crate::shared::schema::SnowflakeId,
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    pub user_id: crate::shared::schema::SnowflakeId,
     pub title: String,
     /// 绑定的 model_id（ADR-033 决策 5；None = 未显式绑定，走 llm_models.is_default 兜底）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
-    #[schema(value_type = String)]
-    pub model_id: Option<i64>,
+    pub model_id: Option<crate::shared::schema::SnowflakeId>,
     pub system_prompt: Option<String>,
     pub status: String,
     pub max_turns: i32,
@@ -353,9 +345,7 @@ pub struct Conversation {
     /// 会话级产物索引（jsonb 数组，元素 {path, suffix, size}；默认空数组，ADR-028 决策 5 修订）
     pub artifacts: Vec<ConversationArtifact>,
     /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
-    #[schema(value_type = String)]
-    pub agent_id: Option<i64>,
+    pub agent_id: Option<crate::shared::schema::SnowflakeId>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -365,11 +355,11 @@ pub struct Conversation {
 impl From<crate::shared::models::chat::conversation::Model> for Conversation {
     fn from(m: crate::shared::models::chat::conversation::Model) -> Self {
         Self {
-            id: m.id,
-            tenant_id: m.tenant_id,
-            user_id: m.user_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
+            user_id: m.user_id.into(),
             title: m.title,
-            model_id: m.model_id,
+            model_id: m.model_id.map(Into::into),
             system_prompt: m.system_prompt,
             status: m.status,
             max_turns: m.max_turns,
@@ -377,7 +367,7 @@ impl From<crate::shared::models::chat::conversation::Model> for Conversation {
             total_turns: m.total_turns,
             total_cost_usd: m.total_cost_usd,
             artifacts: serde_json::from_value(m.artifacts).unwrap_or_default(),
-            agent_id: m.agent_id,
+            agent_id: m.agent_id.map(Into::into),
             created_at: m.created_at,
             updated_at: m.updated_at,
         }
@@ -389,15 +379,9 @@ impl From<crate::shared::models::chat::conversation::Model> for Conversation {
 /// `content` 为 `Vec<ContentBlock>`，通过 serde 序列化为 JSONB 存储。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MessageRecord {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub conversation_id: i64,
+    pub id: crate::shared::schema::SnowflakeId,
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     pub role: String,
     pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
@@ -415,9 +399,9 @@ pub struct MessageRecord {
 impl From<crate::shared::models::chat::message::Model> for MessageRecord {
     fn from(m: crate::shared::models::chat::message::Model) -> Self {
         Self {
-            id: m.id,
-            tenant_id: m.tenant_id,
-            conversation_id: m.conversation_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
+            conversation_id: m.conversation_id.into(),
             role: m.role,
             content: serde_json::from_value(m.content).unwrap_or_default(),
             token_count: m.token_count,
@@ -434,7 +418,8 @@ impl From<crate::shared::models::chat::message::Model> for MessageRecord {
 /// 创建消息请求
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateMessageRequest {
-    pub conversation_id: i64,
+    /// 会话 ID——雪花 ID 类型：接受 string 或 number，wire 层统一按字符串传输（ADR-015）
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     pub role: String,
     pub content: Vec<ContentBlock>,
     pub token_count: Option<i32>,
@@ -454,18 +439,19 @@ pub struct UpdateMessageRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateConversationRequest {
     pub title: String,
-    /// 绑定的 model_id（ADR-033 决策 5；None = 走 is_default 兜底）
-    pub model_id: Option<i64>,
+    /// 绑定的 model_id（ADR-033 决策 5；None = 走 is_default 兜底）——雪花 ID 类型，接受 string/number
+    pub model_id: Option<crate::shared::schema::SnowflakeId>,
     pub system_prompt: Option<String>,
-    /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
-    pub agent_id: Option<i64>,
+    /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）——雪花 ID 类型
+    pub agent_id: Option<crate::shared::schema::SnowflakeId>,
 }
 
 /// 更新对话请求（所有字段可选，未提供的不更新）
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateConversationRequest {
     pub title: Option<String>,
-    pub model_id: Option<i64>,
+    /// model_id——雪花 ID 类型，接受 string/number
+    pub model_id: Option<crate::shared::schema::SnowflakeId>,
     pub system_prompt: Option<String>,
 }
 
@@ -499,13 +485,9 @@ pub struct ChatStopResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ChatAcceptResponse {
     /// 会话 ID（雪花 ID，序列化为 string，ADR-015）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub conversation_id: i64,
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     /// 入队 job ID（雪花 ID，序列化为 string，ADR-015）——前端排障 / 追踪句柄
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub job_id: i64,
+    pub job_id: crate::shared::schema::SnowflakeId,
     /// 受理状态（恒 "accepted"，表示 job 已入队）
     pub status: String,
     /// 入队任务类型（"run" / "resume"）——前端可据此渲染发送侧反馈

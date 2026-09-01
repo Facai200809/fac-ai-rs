@@ -117,8 +117,8 @@ pub async fn chat_run(
 
     // 9. 返回 JSON 受理响应（ADR-026 决策 1：纯触发，job 入队确认）
     Ok(Json(ChatAcceptResponse {
-        conversation_id,
-        job_id: job.id,
+        conversation_id: conversation_id.into(),
+        job_id: job.id.into(),
         status: "accepted".into(),
         job_type: job_type.into(),
     }))

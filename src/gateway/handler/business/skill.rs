@@ -359,7 +359,7 @@ pub async fn upload_skill(
 /// Model → DTO 转换
 pub(crate) fn model_to_dto(m: &agent_skill::Model) -> SkillApiDTO {
     SkillApiDTO {
-        id: m.id,
+        id: m.id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
         source: m.source.clone(),

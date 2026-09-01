@@ -216,7 +216,7 @@ fn 信封flatten后event字段展开到顶层() {
     assert_eq!(json["delta"], "你好");
 
     // 传输元信息
-    assert_eq!(json["conversation_id"], 42);
+    assert_eq!(json["conversation_id"], "42");
     assert_eq!(json["session_id"], "session-uuid");
     assert_eq!(json["turn"], 0);
     assert_eq!(json["sequence"], 5);
@@ -261,7 +261,7 @@ fn 信封_反序列化后可按type字段路由() {
     assert_eq!(parsed["type"], "tool_start");
     assert_eq!(parsed["message_id"], "call_x");
     assert_eq!(parsed["tool_name"], "finish");
-    assert_eq!(parsed["conversation_id"], 99);
+    assert_eq!(parsed["conversation_id"], "99");
     assert_eq!(parsed["sequence"], 12);
 }
 

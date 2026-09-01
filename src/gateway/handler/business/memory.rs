@@ -39,7 +39,7 @@ pub fn group() -> Namespace<AppState> {
             Update::<cold::Entity, UpdateMemoryRequest, MemoryRecord>::new(|model, _auth, body| {
                 let mut active: cold::ActiveModel = model.into();
                 if let Some(entity_id) = body.entity_id {
-                    active.entity_id = Set(entity_id);
+                    active.entity_id = Set(entity_id.0);
                 }
                 if let Some(entity_type) = &body.entity_type {
                     active.entity_type = Set(entity_type.clone());
@@ -83,7 +83,7 @@ pub fn group() -> Namespace<AppState> {
             Update::<warm::Entity, UpdateMemoryRequest, MemoryRecord>::new(|model, _auth, body| {
                 let mut active: warm::ActiveModel = model.into();
                 if let Some(entity_id) = body.entity_id {
-                    active.entity_id = Set(entity_id);
+                    active.entity_id = Set(entity_id.0);
                 }
                 if let Some(entity_type) = &body.entity_type {
                     active.entity_type = Set(entity_type.clone());
@@ -127,7 +127,7 @@ pub fn group() -> Namespace<AppState> {
             Update::<hot::Entity, UpdateMemoryRequest, MemoryRecord>::new(|model, _auth, body| {
                 let mut active: hot::ActiveModel = model.into();
                 if let Some(entity_id) = body.entity_id {
-                    active.entity_id = Set(entity_id);
+                    active.entity_id = Set(entity_id.0);
                 }
                 if let Some(entity_type) = &body.entity_type {
                     active.entity_type = Set(entity_type.clone());

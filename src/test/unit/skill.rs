@@ -44,7 +44,7 @@ fn valid_meta() -> SkillMeta {
         enabled: true,
         version: "1.0.0".into(),
         author: "platform".into(),
-        owner_user_id: 0,
+        owner_user_id: 0.into(),
         visibility: crate::shared::schema::agent::Visibility::Tenant,
     }
 }

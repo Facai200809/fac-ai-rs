@@ -10,6 +10,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::SnowflakeId;
+
 use crate::shared::models::base;
 
 // ════════════════════════════════════════════════════════════════
@@ -257,7 +259,7 @@ pub struct StreamEventEnvelope {
     pub event: AgentStreamEvent,
 
     /// 会话 ID（雪花 ID，用于 redis channel 路由）
-    pub conversation_id: i64,
+    pub conversation_id: SnowflakeId,
 
     /// 运行时 session ID（UUID，用于日志追踪）
     pub session_id: String,
@@ -291,7 +293,7 @@ impl StreamEventEnvelope {
     ) -> Self {
         Self {
             event,
-            conversation_id,
+            conversation_id: conversation_id.into(),
             session_id: session_id.to_string(),
             batch,
             turn,

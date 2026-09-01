@@ -51,31 +51,24 @@ pub enum MemoryZone {
 /// - hot：当前会话临时态（`conversation_id` 绑定当前对话）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MemoryRecord {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
     pub zone: MemoryZone,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub entity_id: i64,
+    /// 关联实体的雪花 ID（entity_type 指定关联表）
+    pub entity_id: crate::shared::schema::SnowflakeId,
     pub entity_type: String,
     pub key: String,
     pub value: String,
-    /// cold / warm 的来源溯源
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
-    #[schema(value_type = Option<String>)]
-    pub source_conversation_id: Option<i64>,
+    /// cold / warm 的来源溯源（雪花 ID 类型）
+    pub source_conversation_id: Option<crate::shared::schema::SnowflakeId>,
     /// cold 的置信度（warm / hot 为 None）
     pub confidence: Option<f64>,
     /// warm 的过期时间（cold / hot 为 None）
     pub expires_at: Option<i64>,
-    /// hot 的当前会话绑定（cold / warm 为 None）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
-    #[schema(value_type = Option<String>)]
-    pub conversation_id: Option<i64>,
+    /// hot 的当前会话绑定（cold / warm 为 None，雪花 ID 类型）
+    pub conversation_id: Option<crate::shared::schema::SnowflakeId>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -83,14 +76,14 @@ pub struct MemoryRecord {
 impl From<crate::shared::models::memory::cold::Model> for MemoryRecord {
     fn from(m: crate::shared::models::memory::cold::Model) -> Self {
         MemoryRecord {
-            id: m.id,
-            tenant_id: m.tenant_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
             zone: MemoryZone::Cold,
-            entity_id: m.entity_id,
+            entity_id: m.entity_id.into(),
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
-            source_conversation_id: m.source_conversation_id,
+            source_conversation_id: m.source_conversation_id.map(Into::into),
             confidence: Some(m.confidence),
             expires_at: None,
             conversation_id: None,
@@ -103,14 +96,14 @@ impl From<crate::shared::models::memory::cold::Model> for MemoryRecord {
 impl From<crate::shared::models::memory::warm::Model> for MemoryRecord {
     fn from(m: crate::shared::models::memory::warm::Model) -> Self {
         MemoryRecord {
-            id: m.id,
-            tenant_id: m.tenant_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
             zone: MemoryZone::Warm,
-            entity_id: m.entity_id,
+            entity_id: m.entity_id.into(),
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
-            source_conversation_id: m.source_conversation_id,
+            source_conversation_id: m.source_conversation_id.map(Into::into),
             confidence: None,
             expires_at: m.expires_at,
             conversation_id: None,
@@ -123,17 +116,17 @@ impl From<crate::shared::models::memory::warm::Model> for MemoryRecord {
 impl From<crate::shared::models::memory::hot::Model> for MemoryRecord {
     fn from(m: crate::shared::models::memory::hot::Model) -> Self {
         MemoryRecord {
-            id: m.id,
-            tenant_id: m.tenant_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
             zone: MemoryZone::Hot,
-            entity_id: m.entity_id,
+            entity_id: m.entity_id.into(),
             entity_type: m.entity_type,
             key: m.key,
             value: m.value,
             source_conversation_id: None,
             confidence: None,
             expires_at: None,
-            conversation_id: m.conversation_id,
+            conversation_id: m.conversation_id.map(Into::into),
             created_at: m.created_at,
             updated_at: m.updated_at,
         }
@@ -145,7 +138,8 @@ impl From<crate::shared::models::memory::hot::Model> for MemoryRecord {
 /// 创建记忆请求
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateMemoryRequest {
-    pub entity_id: i64,
+    /// 实体雪花 ID——雪花 ID 类型，接受 string/number（JS 无法精确表示 19 位雪花 ID，见 ADR-015）
+    pub entity_id: crate::shared::schema::SnowflakeId,
     pub entity_type: String,
     pub key: String,
     pub value: String,
@@ -154,7 +148,9 @@ pub struct CreateMemoryRequest {
 /// 更新记忆请求（所有字段可选，未提供的不更新）
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateMemoryRequest {
-    pub entity_id: Option<i64>,
+    /// 实体雪花 ID——雪花 ID 类型，接受 string/number
+    #[serde(default)]
+    pub entity_id: Option<crate::shared::schema::SnowflakeId>,
     pub entity_type: Option<String>,
     pub key: Option<String>,
     pub value: Option<String>,

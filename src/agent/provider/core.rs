@@ -207,12 +207,30 @@ impl GenaiProvider {
             .with_capture_tool_calls(true) // 捕获完整工具调用（流式 ToolCallChunk 聚合）
             .with_capture_reasoning_content(true); // 捕获推理内容（DeepSeek thinking mode 多轮回传必需）
 
-        // 3. 发起流式请求
-        let chat_stream_resp = self
-            .client
-            .exec_chat_stream(&self.model, chat_req, Some(&opts))
-            .await?;
-        let mut chat_stream = chat_stream_resp.stream;
+        // 3. 发起流式请求（可中断，ADR-025 决策 2 —— 现场 BUG 修复）
+        //    LLM 连接/响应建立期间 `exec_chat_stream` 可能长时间阻塞（流尚未返回），此时
+        //    取消令牌无人检查。此处用 select 让「请求就绪」与「取消轮询」竞争，取消命中即
+        //    放弃本次请求、返回空的部分结果，由 run_inner 的推理后安全点统一收口为 stopped。
+        let mut chat_stream = if let Some(c) = cancel {
+            let req_fut = self.client.exec_chat_stream(&self.model, chat_req, Some(&opts));
+            tokio::pin!(req_fut);
+            loop {
+                if c.load(Ordering::Relaxed) {
+                    tracing::info!("取消命中：放弃尚未就绪的 LLM 流请求");
+                    return Ok(build_partial_response(&StreamAccum::new()));
+                }
+                let resp = tokio::select! {
+                    r = &mut req_fut => r?,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(CHUNK_CANCEL_POLL_MS)) => continue,
+                };
+                break resp.stream;
+            }
+        } else {
+            self.client
+                .exec_chat_stream(&self.model, chat_req, Some(&opts))
+                .await?
+                .stream
+        };
 
         // 4. 发出 StreamStart
         emit_event(sink, AgentStreamEvent::StreamStart).await;
@@ -465,6 +483,10 @@ pub(crate) struct ConsumeResult {
     pub(crate) end: Option<genai::chat::StreamEnd>,
 }
 
+/// 取消轮询间隔（毫秒）——仅当流/请求在等待（无数据就绪）时用于周期唤醒重查取消令牌；
+/// 数据快速就绪时 select 直接选中数据分支，不引入延迟。150ms 满足秒级中断目标且有更低抖动。
+const CHUNK_CANCEL_POLL_MS: u64 = 150;
+
 /// 消费流事件直到流结束或被取消（chunk 级安全点，ADR-025 决策 2）
 ///
 /// 每收到一个事件**前**检查取消令牌：置位 → 提前 break（秒级中断——流式消费提前结束，
@@ -472,6 +494,11 @@ pub(crate) struct ConsumeResult {
 /// 经 sink 增量发布（保持流式体验，不缓冲到流结束）。
 ///
 /// 独立函数便于单元测试注入合成流（genai `ChatStream` 无法从外部构造）。
+///
+/// 中断性说明（现场 BUG 修复）：流长时间无 chunk（LLM 连接中 / 无首 token / 卡在超时
+/// 窗口内）时，`stream.next().await` 会一直阻塞，取消令牌检查只在「下一 chunk 到达后
+/// 的循环头」执行 → 停止无法在超时前生效。故用 `tokio::select!` 让「下一个 chunk」与
+/// 「取消轮询」竞争：取消命中即使无 chunk 也立即退出（秒级中断不由 chunk 到达驱动）。
 pub(crate) async fn consume_stream_loop<S>(
     stream: &mut S,
     cancel: Option<&AtomicBool>,
@@ -483,13 +510,32 @@ where
 {
     let mut cancelled = false;
     let mut end: Option<genai::chat::StreamEnd> = None;
-    while let Some(result) = stream.next().await {
+    loop {
         // ── chunk 级安全点（ADR-025 决策 2）──
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             cancelled = true;
             break;
         }
-        let event = result?;
+        // 取下一个 chunk；若传入取消令牌，则用 select 让「chunk 就绪」与「取消轮询」竞争。
+        // 取消命中（含数据迟迟不到时）在循环头退出；未命中令牌的轮询唤醒 → continue 不消费流。
+        let next = if cancel.is_some() {
+            tokio::select! {
+                r = stream.next() => r,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(CHUNK_CANCEL_POLL_MS)) => continue,
+            }
+        } else {
+            stream.next().await
+        };
+        let Some(event_res) = next else {
+            break; // 流结束（EOF）——End 事件由流/捕获逻辑单独处理
+        };
+        // chunk 已就绪、处理前再查一次取消（覆盖「chunk 到达瞬间 stop 到达」的秒级中断
+        // 窗口——始终先于事件被消费，保证该 chunk 不被当成正常内容落盘）
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            break;
+        }
+        let event = event_res?;
         match event {
             ChatStreamEvent::End(e) => end = Some(e),
             other => {

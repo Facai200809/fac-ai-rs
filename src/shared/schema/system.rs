@@ -77,9 +77,8 @@ pub struct SystemInfo {
 /// 租户（根实体，无 tenant_id）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Tenant {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub status: String,
     pub created_at: i64,
@@ -92,20 +91,17 @@ model_dto!(Tenant, crate::shared::models::system::tenant::Model, {
 /// 用户（不含 password_hash）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct User {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
     pub username: String,
     pub role: UserRole,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_opt_snowflake_id")]
-    #[schema(value_type = Option<String>)]
-    pub group_id: Option<i64>,
+    /// 所属用户组雪花 ID
+    pub group_id: Option<crate::shared::schema::SnowflakeId>,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -114,14 +110,14 @@ pub struct User {
 impl From<crate::shared::models::system::user::Model> for User {
     fn from(m: crate::shared::models::system::user::Model) -> Self {
         User {
-            id: m.id,
-            tenant_id: m.tenant_id,
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
             username: m.username,
             role: UserRole::from_db_str(&m.role),
             email: m.email,
             phone: m.phone,
             display_name: m.display_name,
-            group_id: m.group_id,
+            group_id: m.group_id.map(Into::into),
             status: m.status,
             created_at: m.created_at,
             updated_at: m.updated_at,
@@ -152,12 +148,10 @@ pub struct LoginResponse {
 /// 用户组（用于群体记忆，如家庭 / 班级 / 开发小组）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Group {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: Option<String>,
     pub created_at: i64,
@@ -170,15 +164,12 @@ model_dto!(Group, crate::shared::models::system::group::Model, {
 /// 访问日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AccessLog {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub user_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    /// 操作者雪花 ID
+    pub user_id: crate::shared::schema::SnowflakeId,
     pub method: String,
     pub path: String,
     pub status_code: i32,
@@ -194,15 +185,12 @@ model_dto!(AccessLog, crate::shared::models::system::access_log::Model, {
 /// 智能体日志
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AgentLog {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub conversation_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    /// 会话雪花 ID
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     pub level: String,
     pub module: String,
     pub message: String,
@@ -238,7 +226,9 @@ pub struct CreateUserRequest {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
-    pub group_id: Option<i64>,
+    /// 用户组雪花 ID——雪花 ID 类型，接受 string/number（JS 无法精确表示 19 位雪花 ID，见 ADR-015）
+    #[serde(default)]
+    pub group_id: Option<crate::shared::schema::SnowflakeId>,
     pub status: String,
 }
 
@@ -250,7 +240,9 @@ pub struct UpdateUserRequest {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
-    pub group_id: Option<i64>,
+    /// 用户组雪花 ID——雪花 ID 类型，接受 string/number
+    #[serde(default)]
+    pub group_id: Option<crate::shared::schema::SnowflakeId>,
     pub status: Option<String>,
 }
 
@@ -304,7 +296,8 @@ pub struct UpdateAccessLogRequest {
 /// 创建智能体日志请求
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAgentLogRequest {
-    pub conversation_id: i64,
+    /// 会话雪花 ID——雪花 ID 类型，接受 string/number（JS 无法精确表示 19 位雪花 ID，见 ADR-015）
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     pub level: String,
     pub module: String,
     pub message: String,

@@ -98,8 +98,8 @@ pub struct McpServerMeta {
     pub last_error: Option<String>,
     /// 最近一次成功 tools/list 时间戳（毫秒，None = 未同步）
     pub last_synced_at: Option<i64>,
-    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
-    pub owner_user_id: i64,
+    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）——雪花 ID 类型，接受 string/number
+    pub owner_user_id: crate::shared::schema::SnowflakeId,
     /// 可见性（ADR-031）：仅 private | tenant（mcp 不上市场，无 global）
     pub visibility: crate::shared::schema::agent::Visibility,
 }
@@ -107,9 +107,8 @@ pub struct McpServerMeta {
 /// MCP server API 响应 DTO（不含 auth_secret 密文）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct McpApiDTO {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: String,
     pub endpoint: String,

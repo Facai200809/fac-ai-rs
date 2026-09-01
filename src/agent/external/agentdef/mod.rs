@@ -126,7 +126,7 @@ async fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
 /// 写 source.json（审计留痕：仅出处元数据，不含密钥）
 async fn write_source_meta(meta: &SkillMeta, path: &Path) -> anyhow::Result<()> {
     let source = serde_json::json!({
-        "owner_user_id": meta.owner_user_id,
+        "owner_user_id": meta.owner_user_id.0,
         "visibility": meta.visibility.to_db_str(),
         "author": meta.author,
         "original_base_dir": meta.base_dir,

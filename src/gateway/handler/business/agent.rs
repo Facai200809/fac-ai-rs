@@ -243,7 +243,7 @@ async fn create_agent(
         name: Set(body.name.clone()),
         description: Set(body.description.clone()),
         system_prompt: Set(body.system_prompt.clone()),
-        model_id: Set(body.model_id.unwrap_or(0)),
+        model_id: Set(body.model_id.map(|x| x.0).unwrap_or(0)),
         max_turns: Set(body.max_turns),
         max_cost_usd: Set(body.max_cost_usd),
         enabled: Set(true),
@@ -276,7 +276,7 @@ async fn update_agent(
         active.system_prompt = Set(v.clone());
     }
     if let Some(v) = body.model_id {
-        active.model_id = Set(v);
+        active.model_id = Set(v.0);
     }
     if let Some(v) = body.max_turns {
         active.max_turns = Set(v);
@@ -786,13 +786,13 @@ async fn soft_delete_mcp_binding(
 /// agent_def Model → AgentMeta
 fn model_to_meta(m: &agent_def::Model) -> AgentMeta {
     AgentMeta {
-        id: m.id,
-        tenant_id: m.tenant_id,
-        owner_user_id: m.owner_user_id,
+        id: m.id.into(),
+        tenant_id: m.tenant_id.into(),
+        owner_user_id: m.owner_user_id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
         system_prompt: m.system_prompt.clone(),
-        model_id: m.model_id,
+        model_id: m.model_id.into(),
         max_turns: m.max_turns,
         max_cost_usd: m.max_cost_usd,
         enabled: m.enabled,
@@ -811,7 +811,7 @@ fn model_to_skill_meta(m: &agent_skill::Model) -> SkillMeta {
         enabled: m.enabled,
         version: m.version.clone(),
         author: m.author.clone(),
-        owner_user_id: m.owner_user_id,
+        owner_user_id: m.owner_user_id.into(),
         visibility: Visibility::from_db_str(&m.visibility).unwrap_or_default(),
     }
 }
@@ -828,7 +828,7 @@ fn model_to_mcp_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         status: McpServerStatus::from_db_str(&m.status),
         last_error: m.last_error.clone(),
         last_synced_at: m.last_synced_at,
-        owner_user_id: m.owner_user_id,
+        owner_user_id: m.owner_user_id.into(),
         visibility: Visibility::from_db_str(&m.visibility).unwrap_or_default(),
     }
 }
@@ -836,7 +836,7 @@ fn model_to_mcp_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
 /// agent_skill Model → AgentSkillBrief（轻量摘要，供 agent 列表入口）
 fn model_to_skill_brief(m: &agent_skill::Model) -> AgentSkillBrief {
     AgentSkillBrief {
-        id: m.id,
+        id: m.id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
         enabled: m.enabled,
@@ -846,7 +846,7 @@ fn model_to_skill_brief(m: &agent_skill::Model) -> AgentSkillBrief {
 /// agent_mcp_server Model → AgentMcpBrief（轻量摘要，供 agent 列表入口）
 fn model_to_mcp_brief(m: &agent_mcp_server::Model) -> AgentMcpBrief {
     AgentMcpBrief {
-        id: m.id,
+        id: m.id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
         endpoint: m.endpoint.clone(),

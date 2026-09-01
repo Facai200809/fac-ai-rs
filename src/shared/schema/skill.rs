@@ -77,8 +77,8 @@ pub struct SkillMeta {
     pub version: String,
     /// 作者（frontmatter metadata.author，缺省 "unknown"）
     pub author: String,
-    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留，内置/扫描技能归属）
-    pub owner_user_id: i64,
+    /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留，内置/扫描技能归属）——雪花 ID 类型，接受 string/number
+    pub owner_user_id: crate::shared::schema::SnowflakeId,
     /// 可见性（ADR-031）：private | tenant | global
     pub visibility: crate::shared::schema::agent::Visibility,
 }
@@ -86,9 +86,8 @@ pub struct SkillMeta {
 /// Skill API 响应 DTO（不含 base_dir / location 等内部路径）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SkillApiDTO {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: String,
     pub source: String,
