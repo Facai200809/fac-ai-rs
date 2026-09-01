@@ -240,11 +240,11 @@ async fn create_model(
 ) -> Result<ModelMeta, ApiError> {
     let auth = req.auth()?;
     let body = req.body();
-    ensure_provider(&state, body.provider_id).await?;
+    ensure_provider(&state, body.provider_id.into()).await?;
     let active = llm_model::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         model_name: Set(body.model_name.clone()),
-        provider_id: Set(body.provider_id),
+        provider_id: Set(body.provider_id.into()),
         is_default: Set(false),
         ..Default::default()
     };
@@ -301,14 +301,14 @@ async fn update_model(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("model {} 不存在", path.id)))?;
     if let Some(pid) = body.provider_id {
-        ensure_provider(&state, pid).await?;
+        ensure_provider(&state, pid.into()).await?;
     }
     let mut active: llm_model::ActiveModel = model.into();
     if let Some(v) = &body.model_name {
         active.model_name = Set(v.clone());
     }
     if let Some(pid) = body.provider_id {
-        active.provider_id = Set(pid);
+        active.provider_id = Set(pid.into());
     }
     let model = operator::update(&state.db, active).await?;
     Ok(ModelMeta::from(model))
@@ -382,7 +382,7 @@ pub async fn list_model_options(
         .into_iter()
         .filter_map(|m| {
             provider_names.get(&m.provider_id).map(|name| ModelOption {
-                model_id: m.id,
+                model_id: m.id.into(),
                 model_name: m.model_name,
                 provider_name: name.clone(),
             })

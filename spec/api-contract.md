@@ -519,9 +519,9 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
   - 约束根源：JavaScript `Number.MAX_SAFE_INTEGER`（2^53−1）无法精确表示 19 位雪花 ID（~10^18），数字传输会精度截断。
   - 涉及字段示例：`id` / `tenant_id` / `user_id` / `conversation_id` / `entity_id` / `group_id` / `source_conversation_id` 等。
 - **时间戳字段**（`created_at` / `updated_at` / `expires_at`，毫秒级 i64）与**小整数字段**（`turn` / `batch` / `token_count` / `status_code` / `expires_in` 等）**MUST NOT** 转为 string，保持数字类型。
-- 序列化转换发生在 JSON 边界：Rust DTO 字段类型保持 `i64`，`model_dto!` 宏与 `From<Model>` 实现不受影响；仅序列化输出为 string。
-- OpenAPI schema 生成时，雪花 ID 字段 **MUST** 标注为 `value_type = String`，确保 Swagger 文档类型正确。
-- **SSE 流（GET `/chat/stream`）例外**：gateway SSE 桥接原样转发 redis 上的 AG-UI wire 事件（`AguiEnvelope`），其 ID 类字段（`threadId` / `runId` / `messageId`）天然为 String，**无需额外处理**；agent 内部信封 `StreamEventEnvelope`（含 i64 `conversation_id`）在 PUBLISH 前已被翻译，不到前端。
+- 雪花 ID 在 `shared/schema/` 层统一使用 **`SnowflakeId` 新类型**（`Serialize` 恒序列化为 string / `Deserialize` 兼容 string|number）；凡 `id` / `*_id` 字段（含 `Option<>`）**MUST** 声明为 `SnowflakeId`，禁止裸 `i64`。`model_dto!` 宏经 `.into()` 收敛 i64→SnowflakeId，`From<i64>` / `From<SnowflakeId> for i64` 与 DB 层互转。
+- OpenAPI schema 生成时，`SnowflakeId` 实现 `PartialSchema` 渲染为 `type: string`（等价 `value_type = String`），确保 Swagger 文档类型正确。
+- **SSE 流（GET `/chat/stream`）例外**：gateway SSE 桥接原样转发 redis 上的 AG-UI wire 事件（`AguiEnvelope`），其 ID 类字段（`threadId` / `runId` / `messageId`）天然为 String，**无需额外处理**；agent 内部信封 `StreamEventEnvelope`（含 SnowflakeId `conversation_id`）在 PUBLISH 前已被翻译，不到前端。
 - **POST /chat 受理响应（非例外）**：`ChatAcceptResponse` 的 `conversationId` / `jobId` 为雪花 ID，**MUST** 序列化为 string（ADR-015 / ADR-026，见 §5）。
 
 ---

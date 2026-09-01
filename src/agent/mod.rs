@@ -283,9 +283,10 @@ pub(crate) struct AgentRuntimeCfg {
 
 /// 解析会话运行时装配决策（worker 在线链路主链路装配源）。
 ///
-/// 模型优先级（ADR-032 决策 3 + ADR-033 决策 5/6，model 改为 model_id）：
-///   绑定且 agent.model_id 非空 → `Some(agent.model_id)`
-///   绑定但 agent.model_id 为空 → `Err`（强约束，不静默回退）
+/// 模型优先级（ADR-032 决策 3 修订 + ADR-033 决策 5/6，model 改为 model_id）：
+///   `conversation.model_id` 显式非 0 → `Some(conversation.model_id)`（**最高优先级**，覆盖绑定 agent）
+///   否则绑定且 agent.model_id 非空 → `Some(agent.model_id)`
+///   否则绑定但 agent.model_id 为空 → `Err`（强约束，不静默回退）
 ///   未绑定 → conversation.model_id 非空 → `Some`；否则 `None`（交由 is_default 兜底）。
 ///
 /// 归属门禁（深路径权威校验，与 create 的 API 校验构成双层保险）：
@@ -325,21 +326,16 @@ pub(crate) async fn resolve_runtime_cfg(
     };
 
     // 归属加固（worker 权威门禁）：越权 → 警告并降级未绑定
-    let owned = def.meta.tenant_id == ctx.tenant_id()
-        && (def.meta.owner_user_id == ctx.user_id() || def.meta.owner_user_id == 0);
+    let owned = def.meta.tenant_id.0 == ctx.tenant_id()
+        && (def.meta.owner_user_id.0 == ctx.user_id() || def.meta.owner_user_id.0 == 0);
     if !owned {
         tracing::warn!(
             agent_id,
-            tenant_id = def.meta.tenant_id,
-            owner_user_id = def.meta.owner_user_id,
+            tenant_id = def.meta.tenant_id.0,
+            owner_user_id = def.meta.owner_user_id.0,
             "agent 归属不符，装配降级为无绑定"
         );
         return Ok(unbound(conv_model_id()));
-    }
-
-    // 空 model_id 强约束（ADR-032 决策 3）：绑定但 model_id 为 0 → 装配期报错
-    if def.meta.model_id == 0 {
-        anyhow::bail!("agent {agent_id} model_id 为空（未绑定具体模型），无法装配");
     }
 
     // base_prompt 合成：MASTER + 追加 agent custom_system_prompt（对齐既有 build_persistent_engine）
@@ -351,8 +347,22 @@ pub(crate) async fn resolve_runtime_cfg(
             def.meta.system_prompt
         )
     };
-    // 在移动 def 前克隆 model_id 与派生预算值（绑定 agent 的 model_id 必填非空，ADR-032 决策 3）
-    let model_id = def.meta.model_id;
+
+    // 模型选择优先级（ADR-032 决策 3 修订：conversation 最高，覆盖绑定 agent）：
+    //   conversation.model_id 显式非 0 → 采用会话模型（覆盖绑定 agent）
+    //   否则 agent 绑定且 model_id 非空 → 采用 agent 模型
+    //   否则绑定但 model_id 为空 → 强约束报错（不静默回退），除非 conversation 已显式指定
+    let model_id = match conv_model_id() {
+        Some(conv) => Some(conv),
+        None => {
+            if def.meta.model_id.0 == 0 {
+                anyhow::bail!("agent {agent_id} model_id 为空（未绑定具体模型），无法装配");
+            }
+            Some(def.meta.model_id.0)
+        }
+    };
+
+    // 在移动 def 前克隆派生预算值
     let max_turns = if def.meta.max_turns > 0 {
         def.meta.max_turns as usize
     } else {
@@ -369,7 +379,7 @@ pub(crate) async fn resolve_runtime_cfg(
         base_prompt,
         max_turns,
         max_cost_usd,
-        model_id: Some(model_id),
+        model_id,
     })
 }
 

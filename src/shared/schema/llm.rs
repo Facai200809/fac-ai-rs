@@ -11,9 +11,8 @@ use crate::shared::schema::model_dto;
 /// 提供方 DTO（超管读写用；响应不含 api-key 明文）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProviderMeta {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型（JS 无法精确表示 19 位整数），wire 层恒为字符串
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub base_url: String,
     /// provider 适配名
@@ -43,13 +42,11 @@ pub struct UpdateProviderRequest {
 /// 模型 DTO（超管读写用）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ModelMeta {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
     pub model_name: String,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub provider_id: i64,
+    /// provider 雪花 ID 类型
+    pub provider_id: crate::shared::schema::SnowflakeId,
     /// 全局默认兜底模型标记
     pub is_default: bool,
 }
@@ -58,29 +55,24 @@ pub struct ModelMeta {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateModelRequest {
     pub model_name: String,
-    /// provider 雪花 ID（前端按字符串回传）
-    #[serde(deserialize_with = "crate::shared::schema::serde_helpers::deserialize_snowflake_id")]
-    pub provider_id: i64,
+    /// provider 雪花 ID——雪花 ID 类型，接受 string/number
+    pub provider_id: crate::shared::schema::SnowflakeId,
 }
 
 /// 更新模型请求体（全字段可选）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateModelRequest {
     pub model_name: Option<String>,
-    /// provider 雪花 ID（可空，前端按字符串回传）
-    #[serde(
-        default,
-        deserialize_with = "crate::shared::schema::serde_helpers::deserialize_opt_snowflake_id"
-    )]
-    pub provider_id: Option<i64>,
+    /// provider 雪花 ID（可空）——雪花 ID 类型，接受 string/number
+    #[serde(default)]
+    pub provider_id: Option<crate::shared::schema::SnowflakeId>,
 }
 
 /// 登录用户可见的精简模型项（ADR-033 决策 4：仅三字段，供前端模型选择控件）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ModelOption {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub model_id: i64,
+    /// 模型雪花 ID
+    pub model_id: crate::shared::schema::SnowflakeId,
     pub model_name: String,
     pub provider_name: String,
 }

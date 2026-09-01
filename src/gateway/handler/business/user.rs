@@ -44,7 +44,7 @@ fn create_user_handler(
             email: Set(body.email.clone()),
             phone: Set(body.phone.clone()),
             display_name: Set(body.display_name.clone()),
-            group_id: Set(body.group_id),
+            group_id: Set(body.group_id.map(Into::into)),
             status: Set(body.status.clone()),
             ..Default::default()
         };
@@ -89,7 +89,7 @@ fn update_user_handler(
             active.display_name = Set(Some(display_name.clone()));
         }
         if let Some(group_id) = body.group_id {
-            active.group_id = Set(Some(group_id));
+            active.group_id = Set(Some(group_id.0));
         }
         if let Some(status) = &body.status {
             active.status = Set(status.clone());

@@ -45,7 +45,7 @@ pub fn group() -> Namespace<AppState> {
                     active.title = Set(title.clone());
                 }
                 if let Some(model_id) = body.model_id {
-                    active.model_id = Set(Some(model_id));
+                    active.model_id = Set(Some(model_id.0));
                 }
                 if let Some(sp) = &body.system_prompt {
                     active.system_prompt = Set(Some(sp.clone()));
@@ -77,16 +77,16 @@ async fn create_conversation(
     let body = req.body();
 
     if let Some(agent_id) = body.agent_id {
-        validate_agent_binding(&state, &auth, agent_id).await?;
+        validate_agent_binding(&state, &auth, agent_id.0).await?;
     }
 
     let active = conversation::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         user_id: Set(auth.user_id),
         title: Set(body.title.clone()),
-        model_id: Set(body.model_id),
+        model_id: Set(body.model_id.map(|x| x.0)),
         system_prompt: Set(body.system_prompt.clone()),
-        agent_id: Set(body.agent_id),
+        agent_id: Set(body.agent_id.map(|x| x.0)),
         ..Default::default()
     };
     let model = operator::insert(&state.db, active).await?;

@@ -57,24 +57,16 @@ impl Default for Visibility {
 /// agent 定义元数据（管理/装配共用的契约 DTO）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AgentMeta {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
+    pub id: crate::shared::schema::SnowflakeId,
+    pub tenant_id: crate::shared::schema::SnowflakeId,
     /// 个人 owner（ADR-031）：0 = 平台虚拟用户 0（系统保留）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub owner_user_id: i64,
+    pub owner_user_id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: String,
     /// Custom system prompt（指导主体段，注入完整 system_prompt 最末段）
     pub system_prompt: String,
     /// 绑定的 model_id（ADR-033 决策 5）
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub model_id: i64,
+    pub model_id: crate::shared::schema::SnowflakeId,
     /// 预算：轮次上限（0 = 无限制）
     pub max_turns: i32,
     /// 预算：成本上限（美元，0 = 无限制）
@@ -90,8 +82,8 @@ pub struct CreateAgentRequest {
     pub description: String,
     /// Custom system prompt（指导主体段）
     pub system_prompt: String,
-    /// 绑定的 model_id（ADR-033 决策 5）
-    pub model_id: Option<i64>,
+    /// 绑定的 model_id（ADR-033 决策 5）——雪花 ID 类型，接受 string/number
+    pub model_id: Option<crate::shared::schema::SnowflakeId>,
     /// 预算：轮次上限（默认 0 = 无限制）
     #[serde(default)]
     pub max_turns: i32,
@@ -106,7 +98,8 @@ pub struct UpdateAgentRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
-    pub model_id: Option<i64>,
+    /// model_id——雪花 ID 类型，接受 string/number
+    pub model_id: Option<crate::shared::schema::SnowflakeId>,
     pub max_turns: Option<i32>,
     pub max_cost_usd: Option<f64>,
     pub enabled: Option<bool>,
@@ -122,15 +115,19 @@ pub struct VisibilityRequest {
 /// agent ↔ skill 绑定载荷（bind / unbind 请求体）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SkillBinding {
-    pub agent_id: i64,
-    pub skill_id: i64,
+    /// agent 雪花 ID——雪花 ID 类型，接受 string/number
+    pub agent_id: crate::shared::schema::SnowflakeId,
+    /// skill 雪花 ID——雪花 ID 类型，接受 string/number
+    pub skill_id: crate::shared::schema::SnowflakeId,
 }
 
 /// agent ↔ mcp server 绑定载荷（bind / unbind 请求体）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct McpBinding {
-    pub agent_id: i64,
-    pub mcp_server_id: i64,
+    /// agent 雪花 ID——雪花 ID 类型，接受 string/number
+    pub agent_id: crate::shared::schema::SnowflakeId,
+    /// mcp server 雪花 ID——雪花 ID 类型，接受 string/number
+    pub mcp_server_id: crate::shared::schema::SnowflakeId,
 }
 
 /// 装配聚合：运行时可用的 agent 能力面（步骤 04 resolve_def 产出）。
@@ -147,9 +144,7 @@ pub struct AgentDef {
 /// 绑定 skill 的轻量展示项（列表入口用，含雪花 ID 供解绑/详情定位）。
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AgentSkillBrief {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: String,
     pub enabled: bool,
@@ -158,9 +153,8 @@ pub struct AgentSkillBrief {
 /// 绑定 MCP server 的轻量展示项（列表入口用，含雪花 ID 供解绑/详情定位）。
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AgentMcpBrief {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
     pub name: String,
     pub description: String,
     pub endpoint: String,
@@ -195,15 +189,12 @@ pub struct AgentDetail {
 /// 对应 `agent_tool_executions` 表，是工具执行审计的结构化传输对象（雪花 ID 序列化为 string）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ToolExecutionRecord {
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub tenant_id: i64,
-    #[serde(serialize_with = "crate::shared::schema::serde_helpers::serialize_snowflake_id")]
-    #[schema(value_type = String)]
-    pub conversation_id: i64,
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    /// 会话雪花 ID
+    pub conversation_id: crate::shared::schema::SnowflakeId,
     pub turn: i32,
     pub tool_name: String,
     pub tool_use_id: Option<String>,

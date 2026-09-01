@@ -112,7 +112,7 @@ impl AgentSession {
             cfg.agent.max_cost_usd,
         )
         .await?;
-        // ③ provider 按 model_id 解析端点（绑定 → agent.model_id；未绑定 → conversation/is_default 兜底）
+        // ③ provider 按 model_id 解析端点（conversation.model_id 优先 → agent.model_id → is_default 兜底）
         //    DB 读侧用 [llm] 私钥解密 api-key（plan 24 步骤 5/9）
         let private_pem = cfg
             .llm

@@ -270,6 +270,15 @@ check_pattern WARN "业务代码直接用 chrono（应走 base::now_millis）" \
   "chrono::(Utc::now|Local::now)" "/base\.rs:" \
   "$SRC/shared/models/" "$SRC/agent/" "$SRC/gateway/" "$SRC/worker/"
 
+# ── 雪花 ID 强制新类型（ADR-015）：schema 层 id/*_id 字段禁止裸 i64/u64 ──
+# SnowflakeId 序列化恒为 string（JS 无法精确表示 19 位整数），禁止回退到裸整数类型。
+# FieldValue 的 Id 变体名、查询参数 page/per_page 等非 ID 语义字段不受影响；
+# stream.rs 的 StreamEventEnvelope.conversation_id 为 agent 内部信封（redis channel 路由，
+# ADR-015 确认不到前端），同样豁免。
+check_pattern FAIL "schema 层存在裸 i64/u64 的 id 或 *_id 字段（必须用 SnowflakeId）" \
+  "_id\s*:\s*(Option<)?(i64|u64)\b" "FieldValue|Pagination|page|per_page|total|stream\.rs" \
+  "$SRC/shared/schema/"
+
 # ════════════════════════════════════════════
 # §测试代码规范（禁止业务源码散落测试代码）
 # 依据 .agents/rules/test-rule.md §1：测试代码必须归口到 src/test/ 模块树

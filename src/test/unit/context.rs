@@ -47,10 +47,10 @@ fn make_session() -> Session {
 /// 构造记忆记录（cold 全字段）
 fn make_record(key: &str, value: &str) -> MemoryRecord {
     MemoryRecord {
-        id: 1,
-        tenant_id: 1,
+        id: 1.into(),
+        tenant_id: 1.into(),
         zone: MemoryZone::Cold,
-        entity_id: 1,
+        entity_id: 1.into(),
         entity_type: "user".into(),
         key: key.into(),
         value: value.into(),

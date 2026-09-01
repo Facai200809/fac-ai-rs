@@ -3,6 +3,9 @@
 //! 验证响应 DTO 中雪花 ID 字段序列化为 JSON string，
 //! 时间戳 / 小整数字段保持数字，Option 字段 Some→string / None→null。
 //!
+//! 所有跨 wire 的雪花 ID 字段统一使用 [`SnowflakeId`] 新类型（架构红线），
+//! 不再使用逐字段 serde 属性。本测试直测该类型 + 各 DTO 字段的 wire 表现。
+//!
 //! 测试值使用超 2^53 的真实量级雪花 ID，才能体现 JS 精度丢失场景。
 
 use crate::shared::schema::agent::ToolExecutionRecord;
@@ -10,10 +13,7 @@ use crate::shared::schema::chat::{ContentBlock, Conversation, MessageRecord};
 use crate::shared::schema::memory::{MemoryRecord, MemoryZone};
 use crate::shared::schema::mcp::McpApiDTO;
 use crate::shared::schema::llm::{CreateModelRequest, UpdateModelRequest};
-use crate::shared::schema::serde_helpers::{
-    deserialize_opt_snowflake_id, deserialize_snowflake_id, serialize_opt_snowflake_id,
-    serialize_snowflake_id,
-};
+use crate::shared::schema::SnowflakeId;
 use crate::shared::schema::skill::SkillApiDTO;
 use crate::shared::schema::system::{
     AccessLog, AgentLog, Group, LoginResponse, Tenant, User, UserRole,
@@ -22,86 +22,48 @@ use crate::shared::schema::system::{
 /// 超 2^53 的真实量级雪花 ID（验证精度场景）
 const SNOWFLAKE: i64 = 7_492_153_597_132_673_056;
 
-// ── 辅助函数直测（serde_helpers）──
+// ── SnowflakeId 类型直测（设计红线：响应恒 string，请求兼容 string/number）──
 
 #[test]
-fn serialize_snowflake_id_输出为json字符串() {
-    let wrap = IdWrap { f: SNOWFLAKE };
-    let json = serde_json::to_value(&wrap).unwrap();
-    // 字段 f 经 serialize_snowflake_id 输出为 string
-    assert_eq!(json["f"], SNOWFLAKE.to_string());
-}
-
-#[test]
-fn serialize_opt_snowflake_id_some为string_none为null() {
-    let some = serde_json::to_value(&OptIdWrap { f: Some(SNOWFLAKE) }).unwrap();
-    let none = serde_json::to_value(&OptIdWrap { f: None }).unwrap();
-    assert_eq!(some["f"], SNOWFLAKE.to_string());
-    assert!(none["f"].is_null());
-}
-
-/// 命名字段包装，序列化为 {"f": "..."} 以验证 serialize_snowflake_id。
-#[derive(serde::Serialize)]
-struct IdWrap {
-    #[serde(serialize_with = "serialize_snowflake_id")]
-    f: i64,
-}
-
-/// Option 字段包装，序列化为 {"f": "..."} / {"f": null}。
-#[derive(serde::Serialize)]
-struct OptIdWrap {
-    #[serde(serialize_with = "serialize_opt_snowflake_id")]
-    f: Option<i64>,
-}
-
-// ── 请求方向反序列化（前端按字符串回传雪花 ID，后端需兼容 string 与 number）──
-
-/// 命名字段包装，反序列化时兼容 string / number。
-#[derive(serde::Deserialize)]
-struct IddWrap {
-    #[serde(deserialize_with = "deserialize_snowflake_id")]
-    f: i64,
-}
-
-/// Option 字段包装，反序列化时兼容 string / number / null。
-#[derive(serde::Deserialize)]
-struct OptIddWrap {
-    #[serde(default, deserialize_with = "deserialize_opt_snowflake_id")]
-    f: Option<i64>,
+fn snowflake_id_序列化为字符串() {
+    let v = SnowflakeId(SNOWFLAKE);
+    let json = serde_json::to_value(&v).unwrap();
+    assert_eq!(json, serde_json::Value::String(SNOWFLAKE.to_string()));
 }
 
 #[test]
-fn deserialize_snowflake_id_字符串输入解析为i64() {
-    let v: IddWrap =
-        serde_json::from_str(&format!(r#"{{"f":"{SNOWFLAKE}"}}"#)).expect("字符串雪花 ID 应可解析");
-    assert_eq!(v.f, SNOWFLAKE);
+fn snowflake_id_字符串反序列化() {
+    let v: SnowflakeId =
+        serde_json::from_str(&format!(r#""{SNOWFLAKE}""#)).expect("字符串雪花 ID 应可解析");
+    assert_eq!(v.0, SNOWFLAKE);
 }
 
 #[test]
-fn deserialize_snowflake_id_数字输入兼容() {
-    let v: IddWrap =
-        serde_json::from_str(&format!(r#"{{"f":{SNOWFLAKE}}}"#)).expect("数字雪花 ID 应可解析");
-    assert_eq!(v.f, SNOWFLAKE);
+fn snowflake_id_数字反序列化兼容() {
+    let v: SnowflakeId =
+        serde_json::from_str(&format!(r#"{SNOWFLAKE}"#)).expect("数字雪花 ID 应可解析");
+    assert_eq!(v.0, SNOWFLAKE);
 }
 
 #[test]
-fn deserialize_snowflake_id_非法字符串报错() {
-    let r: Result<IddWrap, _> = serde_json::from_str(r#"{"f":"abc"}"#);
+fn snowflake_id_非法字符串反序列化报错() {
+    let r: Result<SnowflakeId, _> = serde_json::from_str(r#""abc""#);
     assert!(r.is_err(), "非法字符串应解析失败");
 }
 
 #[test]
-fn deserialize_opt_snowflake_id_字符串数字null均可() {
-    let s: OptIddWrap =
-        serde_json::from_str(&format!(r#"{{"f":"{SNOWFLAKE}"}}"#)).expect("字符串应可解析");
-    let n: OptIddWrap = serde_json::from_str(&format!(r#"{{"f":{SNOWFLAKE}}}"#)).expect("数字应可解析");
-    let z: OptIddWrap = serde_json::from_str(r#"{"f":null}"#).expect("null 应可解析");
-    let m: OptIddWrap = serde_json::from_str(r#"{}"#).expect("缺省应默认 None");
-    assert_eq!(s.f, Some(SNOWFLAKE));
-    assert_eq!(n.f, Some(SNOWFLAKE));
-    assert_eq!(z.f, None);
-    assert_eq!(m.f, None);
+fn snowflake_id_零长或非法报错() {
+    let r: Result<SnowflakeId, _> = serde_json::from_str(r#""""#);
+    assert!(r.is_err(), "空字符串应解析失败");
 }
+
+#[test]
+fn snowflake_id_与i64互相转换() {
+    assert_eq!(i64::from(SnowflakeId(SNOWFLAKE)), SNOWFLAKE);
+    assert_eq!(SnowflakeId::from(SNOWFLAKE).0, SNOWFLAKE);
+}
+
+// ── 请求方向反序列化（前端按字符串回传雪花 ID，后端需兼容 string 与 number）──
 
 #[test]
 fn create_model_request_provider_id接受字符串() {
@@ -109,7 +71,7 @@ fn create_model_request_provider_id接受字符串() {
     let req: CreateModelRequest =
         serde_json::from_str(&format!(r#"{{"model_name":"m","provider_id":"{SNOWFLAKE}"}}"#))
             .expect("CreateModelRequest 的 provider_id 应为字符串可解析");
-    assert_eq!(req.provider_id, SNOWFLAKE);
+    assert_eq!(req.provider_id.0, SNOWFLAKE);
 }
 
 #[test]
@@ -117,7 +79,7 @@ fn create_model_request_provider_id仍兼容数字() {
     let req: CreateModelRequest =
         serde_json::from_str(&format!(r#"{{"model_name":"m","provider_id":{SNOWFLAKE}}}"#))
             .expect("CreateModelRequest 的 provider_id 数字也应可解析");
-    assert_eq!(req.provider_id, SNOWFLAKE);
+    assert_eq!(req.provider_id.0, SNOWFLAKE);
 }
 
 #[test]
@@ -127,7 +89,7 @@ fn update_model_request_provider_id可选且兼容字符串() {
     ))
     .expect("UpdateModelRequest provider_id 字符串应可解析");
     let missing: UpdateModelRequest = serde_json::from_str(r#"{"model_name":"m"}"#).expect("缺省应可解析");
-    assert_eq!(some.provider_id, Some(SNOWFLAKE));
+    assert_eq!(some.provider_id.map(|v| v.0), Some(SNOWFLAKE));
     assert_eq!(missing.provider_id, None);
 }
 
@@ -136,11 +98,11 @@ fn update_model_request_provider_id可选且兼容字符串() {
 #[test]
 fn conversation_雪花id字段序列化为string() {
     let conv = Conversation {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        user_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        user_id: SNOWFLAKE.into(),
         title: "test".into(),
-        model_id: Some(1001),
+        model_id: Some(1001.into()),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
@@ -163,11 +125,11 @@ fn conversation_雪花id字段序列化为string() {
 #[test]
 fn conversation_时间戳与小整数保持数字() {
     let conv = Conversation {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        user_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        user_id: SNOWFLAKE.into(),
         title: "test".into(),
-        model_id: Some(1001),
+        model_id: Some(1001.into()),
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
@@ -192,9 +154,9 @@ fn conversation_时间戳与小整数保持数字() {
 #[test]
 fn message_record_雪花id序列化为string() {
     let msg = MessageRecord {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        conversation_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        conversation_id: SNOWFLAKE.into(),
         role: "user".into(),
         content: vec![ContentBlock::Text {
             text: "你好".into(),
@@ -220,14 +182,14 @@ fn message_record_雪花id序列化为string() {
 #[test]
 fn user_雪花id序列化为string且group_id_some为string() {
     let user = User {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
         username: "alice".into(),
         role: UserRole::User,
         email: None,
         phone: None,
         display_name: None,
-        group_id: Some(SNOWFLAKE),
+        group_id: Some(SNOWFLAKE.into()),
         status: "active".into(),
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
@@ -243,8 +205,8 @@ fn user_雪花id序列化为string且group_id_some为string() {
 #[test]
 fn user_group_id_none序列化为null() {
     let user = User {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
         username: "bob".into(),
         role: UserRole::User,
         email: None,
@@ -268,8 +230,8 @@ fn login_response_嵌套user的id为string() {
         token: "jwt-xxx".into(),
         expires_in: 86400,
         user: User {
-            id: SNOWFLAKE,
-            tenant_id: SNOWFLAKE,
+            id: SNOWFLAKE.into(),
+            tenant_id: SNOWFLAKE.into(),
             username: "alice".into(),
             role: UserRole::TenantAdmin,
             email: None,
@@ -294,14 +256,14 @@ fn login_response_嵌套user的id为string() {
 #[test]
 fn memory_record_option雪花id序列化正确且expires_at保持数字() {
     let mem = MemoryRecord {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
         zone: MemoryZone::Warm,
-        entity_id: SNOWFLAKE,
+        entity_id: SNOWFLAKE.into(),
         entity_type: "user".into(),
         key: "pref".into(),
         value: "dark-mode".into(),
-        source_conversation_id: Some(SNOWFLAKE),
+        source_conversation_id: Some(SNOWFLAKE.into()),
         confidence: None,
         expires_at: Some(1_700_000_000_000),
         conversation_id: None,
@@ -323,15 +285,15 @@ fn memory_record_option雪花id序列化正确且expires_at保持数字() {
 #[test]
 fn tenant_与group_雪花id序列化为string() {
     let tenant = Tenant {
-        id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
         name: "t".into(),
         status: "active".into(),
         created_at: 1,
         updated_at: 1,
     };
     let group = Group {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
         name: "g".into(),
         description: None,
         created_at: 1,
@@ -348,9 +310,9 @@ fn tenant_与group_雪花id序列化为string() {
 #[test]
 fn access_log_与agent_log_雪花id序列化为string() {
     let access = AccessLog {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        user_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        user_id: SNOWFLAKE.into(),
         method: "GET".into(),
         path: "/x".into(),
         status_code: 200,
@@ -360,9 +322,9 @@ fn access_log_与agent_log_雪花id序列化为string() {
         updated_at: 1,
     };
     let agent_log = AgentLog {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        conversation_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        conversation_id: SNOWFLAKE.into(),
         level: "info".into(),
         module: "test".into(),
         message: "m".into(),
@@ -381,9 +343,9 @@ fn access_log_与agent_log_雪花id序列化为string() {
 #[test]
 fn tool_execution_record_雪花id序列化为string() {
     let rec = ToolExecutionRecord {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        conversation_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        conversation_id: SNOWFLAKE.into(),
         turn: 0,
         tool_name: "read".into(),
         tool_use_id: None,
@@ -407,7 +369,7 @@ fn tool_execution_record_雪花id序列化为string() {
 #[test]
 fn mcp_api_dto_id序列化为string() {
     let dto = McpApiDTO {
-        id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
         name: "codebase".into(),
         description: "代码索引".into(),
         endpoint: "https://mcp.example.com/sse".into(),
@@ -432,7 +394,7 @@ fn mcp_api_dto_id序列化为string() {
 #[test]
 fn skill_api_dto_id序列化为string() {
     let dto = SkillApiDTO {
-        id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
         name: "pdf".into(),
         description: "PDF 处理".into(),
         source: "tenant".into(),
@@ -452,13 +414,13 @@ fn skill_api_dto_id序列化为string() {
 #[test]
 fn agent_meta_id雪花id序列化为string() {
     let meta = crate::shared::schema::agent::AgentMeta {
-        id: SNOWFLAKE,
-        tenant_id: SNOWFLAKE,
-        owner_user_id: SNOWFLAKE,
+        id: SNOWFLAKE.into(),
+        tenant_id: SNOWFLAKE.into(),
+        owner_user_id: SNOWFLAKE.into(),
         name: "材料撰写".into(),
         description: "报告输出助手".into(),
         system_prompt: "工作流".into(),
-        model_id: 1001,
+        model_id: 1001.into(),
         max_turns: 50,
         max_cost_usd: 2.5,
         enabled: true,

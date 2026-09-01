@@ -16,12 +16,17 @@ pub mod skill;
 pub mod stream;
 pub mod system;
 
+pub use serde_helpers::SnowflakeId;
+
 // ── 宏 ──
 
 /// 生成 Entity Model → DTO 的 `From` 实现。
 ///
 /// 用于声明式 CRUD View 的自动 Model → DTO 转换。
 /// 仅需指定 DTO 类型、Model 类型路径和字段名列表，宏自动生成逐字段映射。
+///
+/// 每个字段用 `m.$field.into()` 收敛转换：同名字段类型一致时退化为恒等（`From<T> for T`），
+/// 而雪花 ID 字段（model 侧 `i64` → DTO 侧 `SnowflakeId`）经 `From<i64> for SnowflakeId` 自动包装。
 ///
 /// # 示例
 /// ```ignore
@@ -34,7 +39,7 @@ macro_rules! model_dto {
         impl From<$model> for $dto {
             fn from(m: $model) -> Self {
                 $dto {
-                    $($field: m.$field),*
+                    $($field: m.$field.into()),*
                 }
             }
         }

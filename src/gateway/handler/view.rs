@@ -97,7 +97,7 @@ macro_rules! active_from_body_tenant {
     ($entity:ident, $body:expr, $auth:expr, { $($field:ident),* $(,)? }) => {
         $entity::ActiveModel {
             tenant_id: sea_orm::Set($auth.tenant_id),
-            $( $field: sea_orm::Set($body.$field.clone()), )*
+            $( $field: sea_orm::Set($body.$field.clone().into()), )*
             ..Default::default()
         }
     };

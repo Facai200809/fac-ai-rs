@@ -4,8 +4,9 @@
 //! 本文件聚焦装配决策各分支，需活体 PostgreSQL（`#[ignore]`，沿用 agentdef.rs 夹具模式）：
 //! - 未绑定 → agent_def None；model_id 取 conversation.model_id
 //! - 未绑定且 conversation.model_id 为 0 → model_id None（回退 is_default 兜底）
-//! - 绑定 agent + 非空 model_id → Some(agent.model_id)，共享 conversation.model_id 被忽略
-//! - 绑定 agent + model_id 为 0 → Err（强约束，不静默回退）
+//! - 绑定 agent + conversation.model_id 显式非 0 → 会话模型优先（覆盖 agent.model_id）
+//! - 绑定 agent + conversation 未指定 + agent.model_id 非空 → Some(agent.model_id)
+//! - 绑定 agent + conversation 未指定 + agent.model_id 为 0 → Err（强约束，不静默回退）
 //! - 绑定越权（他租户/他人 owner）agent → 警告降级为未绑定
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -122,7 +123,7 @@ async fn 未绑定_conversation_model为空_覆盖为none() {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行（表需已迁移）"]
-async fn 绑定agent_模型优先于会话model() {
+async fn 绑定agent_会话model优先() {
     crate::shared::models::base::init_snowflake(1, 1);
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
@@ -133,9 +134,34 @@ async fn 绑定agent_模型优先于会话model() {
 
     let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("resolver 不应报错");
     assert!(rt.agent_def.is_some(), "绑定启用 agent 应解析到定义");
-    assert_eq!(rt.model_id, Some(2002), "绑定 agent 的 model_id 优先");
+    assert_eq!(rt.model_id, Some(7777), "conversation.model_id 显式非 0 应覆盖绑定 agent 的 model_id");
     assert_eq!(rt.max_turns, 10, "绑定 agent 的 max_turns 非 0 覆盖默认");
     assert_eq!(rt.max_cost_usd, 1.0);
+
+    let _ = conversation::Entity::delete_many()
+        .filter(conversation::Column::Id.eq(conv_id))
+        .exec(&db)
+        .await;
+    let _ = agent_def::Entity::delete_many()
+        .filter(agent_def::Column::Id.eq(agent_id))
+        .exec(&db)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行（表需已迁移）"]
+async fn 绑定agent_会话未指定_model取agent() {
+    crate::shared::models::base::init_snowflake(1, 1);
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
+
+    let agent_id = insert_agent(&db, 2002, true).await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 0).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
+
+    let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("resolver 不应报错");
+    assert!(rt.agent_def.is_some(), "绑定启用 agent 应解析到定义");
+    assert_eq!(rt.model_id, Some(2002), "conversation 未指定时回退绑定 agent 的 model_id");
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -155,11 +181,11 @@ async fn 绑定agent_空model报错() {
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
     let agent_id = insert_agent(&db, 0, true).await;
-    let conv_id = insert_conversation(&db, Some(agent_id), 8888).await;
+    let conv_id = insert_conversation(&db, Some(agent_id), 0).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
     let res = resolve_runtime_cfg(&ctx, 30, 5.0).await;
-    assert!(res.is_err(), "绑定 agent 且 model_id 为空应报错（不静默回退）");
+    assert!(res.is_err(), "绑定 agent 且 model_id 为空且 conversation 未指定应报错（不静默回退）");
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))

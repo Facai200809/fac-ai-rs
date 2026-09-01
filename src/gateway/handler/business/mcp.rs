@@ -370,7 +370,7 @@ async fn inspect_server(
 /// Model → DTO 转换（不含 auth_secret）
 pub(crate) fn model_to_dto(m: &agent_mcp_server::Model) -> McpApiDTO {
     McpApiDTO {
-        id: m.id,
+        id: m.id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
         endpoint: m.endpoint.clone(),

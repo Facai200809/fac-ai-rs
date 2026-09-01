@@ -33,7 +33,7 @@ pub fn group() -> Namespace<AppState> {
             // content 需要从 Vec<ContentBlock> 序列化为 Json，不能用 active_from_body_tenant! 宏
             message::ActiveModel {
                 tenant_id: Set(auth.tenant_id),
-                conversation_id: Set(body.conversation_id),
+                conversation_id: Set(body.conversation_id.0),
                 role: Set(body.role.clone()),
                 content: Set(serde_json::to_value(&body.content).unwrap_or_default()),
                 token_count: Set(body.token_count),
