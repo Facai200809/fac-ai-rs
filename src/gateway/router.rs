@@ -27,7 +27,7 @@ use crate::shared::schema::chat::{
 };
 use crate::shared::schema::llm::ModelOption;
 use crate::shared::schema::mcp::McpApiDTO;
-use crate::shared::schema::skill::{SkillApiDTO, UploadSkillResponse};
+use crate::shared::schema::skill::{SkillApiDTO, SkillImportAcceptResponse};
 
 /// 构建 gateway 主 Router。
 ///
@@ -303,12 +303,12 @@ fn media_openapi() -> utoipa::openapi::OpenApi {
     path = "/skill/upload",
     tag = "skill",
     operation_id = "skill_upload",
-    description = "上传技能（multipart/form-data）。字段：files（可多个；SKILL.md 必须存在，其余按相对路径保持目录结构）+ 可选 description。校验扩展名白名单 → frontmatter 解析 → 同名检查 → 写入文件 → 落库。",
+    description = "上传技能压缩包（multipart/form-data，zip 异步受理）。字段：file（单个 .zip 压缩包）+ 可选 description。立即返回 {job_id, status: accepted}，解压/校验/落库在后台 worker 异步执行，用 GET /skill/import/{id} 轮询最终状态。",
     responses(
-        (status = 200, description = "上传成功", body = UploadSkillResponse, content_type = "application/json"),
-        (status = 422, description = "参数错误：缺 SKILL.md / frontmatter 非法 / name 非法 / 文件类型不符 / 同名已存在"),
+        (status = 200, description = "受理成功（job 入队确认）", body = SkillImportAcceptResponse, content_type = "application/json"),
+        (status = 422, description = "参数错误：缺 file / 非 .zip / multipart 解析失败"),
         (status = 401, description = "未登录"),
-        (status = 500, description = "文件写入或落库失败"),
+        (status = 500, description = "zip 落盘或入队失败"),
     ),
     security(("bearer_jwt" = []))
 )]
@@ -377,7 +377,7 @@ fn models_list_doc() {}
 #[derive(OpenApiDerive)]
 #[openapi(
     paths(skill_upload_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc),
-    components(schemas(UploadSkillResponse, SkillApiDTO, McpApiDTO, ModelOption))
+    components(schemas(SkillImportAcceptResponse, SkillApiDTO, McpApiDTO, ModelOption))
 )]
 struct FallbackOpenApi;
 

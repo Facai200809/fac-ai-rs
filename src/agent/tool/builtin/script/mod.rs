@@ -58,10 +58,13 @@ impl Tool for ScriptTool {
     }
 
     fn description(&self) -> &str {
-        "执行 TypeScript/JavaScript 脚本处理数据。\
-         适用于大数据聚合、格式转换、精确计算、网页爬虫等 LLM 不适合的重活。\
-         内置 fetch（网络访问）和 DOMParser（HTML 解析），可编写爬虫抓取网页数据。\
-         可用标准库（jsr:@std/*）和白名单三方库，文件读写限 workspace 目录（相对路径=workspace 内）。"
+        "在 Deno 沙箱中执行 TypeScript/JavaScript 脚本处理数据。\
+         注意：本工具是 Deno 环境（不是 Node）——没有 require，导入模块一律用 import 语句。\
+         导入 npm 包用 npm: 前缀：import X from \"npm:包名\"。\
+         示例（生成 PPTX）：import PptxGenJS from \"npm:pptxgenjs\"; const p = new PptxGenJS(); ... await p.writeFile({ fileName: \"out.pptx\" });\
+         可直接使用：jsr:@std/*（标准库）、npm:pptxgenjs（PPTX 生成）、npm:csv-parse、npm:csv-stringify、npm:date-fns、npm:node-forge、npm:linkedom、npm:cheerio、node:fs 等 Node 内置模块。\
+         内置 fetch 与 DOMParser 可编写网页爬虫。文件读写限 workspace 目录（相对路径 = workspace 内）。\
+         禁止：动态 import()、创建子进程（Deno.Command）、监听端口（Deno.listen）、读取环境变量（Deno.env）。"
     }
 
     fn schema(&self) -> serde_json::Value {

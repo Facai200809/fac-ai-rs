@@ -35,6 +35,15 @@ fn 白名单_拒绝第三方危险依赖() {
     assert!(!allowlist.is_allowed("https://evil.com/malware.js"));
 }
 
+#[test]
+fn 白名单_pptxgenjs_放行() {
+    // PPTX 生成场景：npm:pptxgenjs 已预装进 Deno 缓存并纳入白名单
+    let allowlist = DependencyAllowlist::new();
+    assert!(allowlist.is_allowed("npm:pptxgenjs"));
+    // 版本限定写法同样命中前缀
+    assert!(allowlist.is_allowed("npm:pptxgenjs@3.12.0"));
+}
+
 // ── ScriptValidator ───────────────────────────────────────
 
 fn ws() -> PathBuf {

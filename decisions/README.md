@@ -51,6 +51,7 @@
 | 033 | [LLM 资源数据库化（provider/models）](./033-llm-resource-db-provisioning.md) | Accepted | 2026-08-26 | 新增两表存LLM源，api-key非对称加密+读写分置，模型解析收敛DB，is_default兜底 |
 | 034 | [产物路径去重与 edit_file 编辑工具](./034-artifact-path-dedup-edit-file.md) | Accepted | 2026-09-02 | 产物按path去重/覆盖+artifact-updated事件+edit_file精准编辑（修订028决策5） |
 | 035 | [Skill 捆绑脚本可信执行工具](./035-skill-script-execution-tool.md) | Accepted | 2026-09-02 | 新增 run_skill_script 本机直跑可信脚本，三 MUST 锁边界 |
+| 036 | [Skill 导入改为 zip 异步队列](./036-skill-zip-async-import.md) | Accepted | 2026-09-03 | skill 上传改 zip+PG队列异步，复用 ADR-014，非阻塞 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

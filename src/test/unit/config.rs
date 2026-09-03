@@ -34,6 +34,7 @@ fn valid_config() -> AppConfig {
             skill_enable: true,
             skill_max_catalog: 50,
             skills_dir: "skills".into(),
+            skill_import_staging: ".skill-import-staging".into(),
             mcp_max_servers: 10,
             mcp_secret_key: None,
             a2a_enable: true,

@@ -75,6 +75,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         redis_url: cfg.redis.url(),
         redis_pool,
         skills_dir: cfg.agent.skills_dir.clone(),
+        skill_import_staging: cfg.agent.skill_import_staging.clone(),
         mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         workspace_root: cfg.agent.workspace.clone(),

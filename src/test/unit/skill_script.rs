@@ -261,6 +261,50 @@ async fn 工具_真实技能脚本端到端执行() {
     assert!(res.content.contains("HELLO_SKILL"), "应返回脚本输出：{}", res.content);
 }
 
+#[tokio::test]
+async fn 工具_嵌套技能目录_脚本定位到真实根() {
+    // 模拟 zip 外层包装目录未剥离的历史数据：base_dir/trae-pptx/scripts/xxx.sh
+    let root = temp_dir("e2e-nested");
+    let outer = root.join("trae-pptx");
+    std::fs::create_dir_all(outer.join("trae-pptx").join("scripts")).unwrap();
+    std::fs::write(
+        outer.join("trae-pptx").join("SKILL.md"),
+        "---\nname: trae-pptx\ndescription: PPT。\n---\n正文",
+    )
+    .unwrap();
+    std::fs::write(
+        outer.join("trae-pptx").join("scripts").join("hi.sh"),
+        "echo HELLO_NESTED",
+    )
+    .unwrap();
+    std::fs::write(outer.join("source.json"), "{}").unwrap();
+
+    // 用 DB 记录的 base_dir（外层，无 SKILL.md）构造 SkillMeta
+    let mut meta = valid_meta();
+    meta.base_dir = outer.to_string_lossy().into_owned();
+    meta.location = outer.join("SKILL.md").to_string_lossy().into_owned();
+    let manager = manager_of(vec![meta], 0);
+    let tool = SkillScriptTool::new(&manager);
+
+    let ctx = crate::agent::tool::ToolContext {
+        session_id: "s1".into(),
+        conversation_id: None,
+        tenant_id: 1,
+        user_id: 1,
+        workspace: root.join("ws"),
+        batch: 0,
+        turn: 0,
+        skills: Some(manager),
+    };
+    std::fs::create_dir_all(&ctx.workspace).unwrap();
+
+    let res = tool
+        .call(json!({"skill": "trae-pptx", "script": "hi.sh"}), &ctx)
+        .await;
+    assert!(!res.is_error, "嵌套技能脚本应执行成功：{}", res.content);
+    assert!(res.content.contains("HELLO_NESTED"), "应返回脚本输出：{}", res.content);
+}
+
 // ════════════════════════════════════════════════════════════════
 // 默认策略放行（check_tool_allowed）
 // ════════════════════════════════════════════════════════════════

@@ -10,3 +10,5 @@ workspace
 .vscode
 .qoder-cn
 skills
+# skill 导入异步队列的 staging 目录（接收 zip 落盘 + 解压工作区，运行时产物）
+.skill-import-staging

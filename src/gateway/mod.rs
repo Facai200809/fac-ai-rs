@@ -46,6 +46,8 @@ pub struct AppState {
     pub redis_pool: deadpool_redis::Pool,
     /// 技能根目录（来自配置 agent.skills-dir，upload handler 写入文件用）
     pub skills_dir: String,
+    /// 技能导入临时目录（来自配置 agent.skill-import-staging，upload handler 接收 zip 落盘用）
+    pub skill_import_staging: String,
     /// MCP 密钥加密主密钥（来自配置 agent.mcp-secret-key，MCP add/inspect 用）
     pub mcp_secret_key: Option<String>,
     /// 工具超时秒数（来自配置 agent.tool-timeout-secs，MCP 连接测试用）
@@ -76,6 +78,7 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             redis_url,
             redis_pool,
             skills_dir: cfg.agent.skills_dir.clone(),
+            skill_import_staging: cfg.agent.skill_import_staging.clone(),
             mcp_secret_key: cfg.agent.mcp_secret_key.clone(),
             tool_timeout_secs: cfg.agent.tool_timeout_secs,
             workspace_root: cfg.agent.workspace.clone(),
