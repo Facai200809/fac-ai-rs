@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 pub const WRITE_FILE_TOOL: &str = "write_file";
 /// 单发产物事件的 event_type（ADR-028 决策 3，前端按 source + event_type 路由）
 pub const ARTIFACT_EVENT_TYPE: &str = "artifact-file-written";
+/// 单发产物"覆盖更新"事件的 event_type（ADR-034 决策 3；已登记 path 再次写入时发送，
+/// payload 与 artifact-file-written 同构，前端据此不新增产物卡片、按 path 更新）
+pub const ARTIFACT_EVENT_UPDATED_TYPE: &str = "artifact-updated";
 /// 产物事件产出方 source（ADR-028 决策 3，Custom → RAW 通道的 source 固定值）
 pub const ARTIFACT_EVENT_SOURCE: &str = "artifact";
 /// 产物类型白名单（write_file 写入白名单与 media 读取白名单是同一份集合；

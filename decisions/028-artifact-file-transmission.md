@@ -78,5 +78,6 @@
 |------|---------|
 | 2026-08-16 | 初次建档：产物文件 media 路径访问 + conversations.artifact_paths 列 + 单发产物 SSE 事件 + write_file 成功三动作；废弃 ADR-013 三段式产物事件与 ArtifactSink 旁路（代码保留、装配停用） |
 | 2026-08-16 | Q1-Q4 经流水线问答全部确认（均采纳推荐方案）：Q1 gateway 静态 media 路由（GET /media/...，JWT+会话归属校验）；Q2 复用 Custom→RAW 单发事件（event_type=artifact-file-written，payload 仅 path）；Q3 path 存 workspace 相对路径（前端拼 media URL）；Q4 DB 随 StepEnd checkpoint 同事务提交（SSE 仍即时）。决策定稿，备选方案对比表同步更新 |
+| 2026-09-02 | 决策 5「覆盖写登记语义」与「路径双处登记不去重」被 ADR-034 修订：已登记 path 再次写入改为覆盖登记（不新增 artifact 消息、发 artifact-updated 事件、artifacts 索引按 path 去重）；新增 edit_file 工具复用产物登记。首次登记三动作不变 |
 
 > Q1-Q4 已全部经流水线问答确认，最终选择见上文「决策」与「备选方案对比表」。

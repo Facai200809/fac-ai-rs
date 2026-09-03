@@ -76,6 +76,7 @@ pub mod db_reader;
 pub mod jwt_auth;
 pub mod role_auth;
 pub mod skill;
+pub mod skill_script;
 pub mod mcp;
 pub mod mcp_store;
 pub mod agentdef;

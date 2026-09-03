@@ -10,7 +10,9 @@
 //! - truncate_text：截断逻辑
 
 use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
-use crate::agent::tool::builtin::data::{LsDirTool, ReadFileTool, WriteFileTool};
+use crate::agent::tool::builtin::data::{
+    EditFileTool, LsDirTool, ReadFileTool, WriteFileTool,
+};
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
 use crate::agent::tool::builtin::web::{WebFetchTool, WebSearchTool};
@@ -613,6 +615,73 @@ async fn ask_user_tool非法type报错() {
 }
 
 // ════════════════════════════════════════════════════════════════
+// EditFileTool 测试（ADR-034 决策 3：精准编辑）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn edit_file查找替换仅替换首个() {
+    assert_eq!(
+        EditFileTool::apply_replace("a=1\na=2\n".into(), "a", "b", false),
+        Some("b=1\na=2\n".into())
+    );
+}
+
+#[test]
+fn edit_file查找替换全替换() {
+    assert_eq!(
+        EditFileTool::apply_replace("a=1\na=2\n".into(), "a", "b", true),
+        Some("b=1\nb=2\n".into())
+    );
+}
+
+#[test]
+fn edit_file查找替换未命中或空old返回None() {
+    assert_eq!(EditFileTool::apply_replace("abc".into(), "", "x", true), None);
+    assert_eq!(EditFileTool::apply_replace("abc".into(), "zzz", "x", true), None);
+}
+
+#[test]
+fn edit_file行区间替换中部() {
+    let out = EditFileTool::apply_line_range("l1\nl2\nl3\n", 2, 2, "X").unwrap();
+    assert_eq!(out, "l1\nX\nl3\n");
+}
+
+#[test]
+fn edit_file行区间空串删行() {
+    let out = EditFileTool::apply_line_range("l1\nl2\nl3\n", 2, 3, "").unwrap();
+    assert_eq!(out, "l1\n");
+}
+
+#[test]
+fn edit_file行区间多行替换() {
+    let out = EditFileTool::apply_line_range("l1\nl2\nl3\n", 2, 3, "a\nb").unwrap();
+    assert_eq!(out, "l1\na\nb\n");
+}
+
+#[test]
+fn edit_file行区间无结尾换行保持() {
+    // 原文件不以换行结尾，替换后同样不补结尾换行
+    let out = EditFileTool::apply_line_range("l1\nl2\nl3", 1, 1, "X").unwrap();
+    assert_eq!(out, "X\nl2\nl3");
+}
+
+#[test]
+fn edit_file行区间非法范围报错() {
+    assert!(EditFileTool::apply_line_range("l1\nl2\n", 0, 1, "X").is_err());
+    assert!(EditFileTool::apply_line_range("l1\nl2\n", 2, 1, "X").is_err());
+    assert!(EditFileTool::apply_line_range("l1\nl2\n", 1, 9, "X").is_err());
+}
+
+// ─── EditFileTool 产物标记（ADR-034 决策 4：以 trait 标记而非工具名比较）───
+
+#[test]
+fn edit_file声明产物产出() {
+    let tool = EditFileTool;
+    assert!(!tool.is_terminal());
+    assert!(tool.produces_artifact(), "edit_file 首次写入/覆盖登记都应触发产物登记");
+}
+
+// ════════════════════════════════════════════════════════════════
 // 普通工具 is_terminal 默认值测试
 // ════════════════════════════════════════════════════════════════
 
@@ -645,7 +714,7 @@ fn register_builtin_tools注册内置工具() {
     let mut registry = ToolRegistry::new();
     register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
 
-    assert_eq!(registry.len(), 12, "应注册 12 个内置工具");
+    assert_eq!(registry.len(), 13, "应注册 13 个内置工具");
 
     let names = registry.names();
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
@@ -653,6 +722,7 @@ fn register_builtin_tools注册内置工具() {
         "run_script",
         "read_file",
         "write_file",
+        "edit_file",
         "ls_dir",
         "http_request",
         "web_structure",

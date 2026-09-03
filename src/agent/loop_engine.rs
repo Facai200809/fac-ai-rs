@@ -11,7 +11,7 @@
 //! - 工具执行失败返回 isError——agent 自我修正，不中断 loop
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::Context;
 use uuid::Uuid;
@@ -135,6 +135,12 @@ pub struct LoopEngine {
     // ── 协作式停止（ADR-025）──
     /// 协作式停止协调器（持久化模式经 enable_cancel 注入；纯内存模式为 None）
     cancel: Option<Arc<crate::agent::cancel::RunCancel>>,
+
+    // ── 产物覆盖登记去重（ADR-034）──
+    /// 本 run 已登记产物（workspace 相对路径）集合——区分"首次登记 / 覆盖登记"。
+    /// 持久化模式在 run 启动时从会话当前 artifacts 初始化；内存模式为空 → 全部按首次登记。
+    /// 用 StdMutex 保证 `&self` 内可变（register_written_artifact 以 `&self` 被调用）。
+    artifact_seen: StdMutex<std::collections::HashSet<String>>,
 }
 
 impl LoopEngine {
@@ -175,6 +181,7 @@ impl LoopEngine {
             mcp_assembled: AtomicBool::new(false),
             mcp_bound: None,
             cancel: None,
+            artifact_seen: StdMutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -323,6 +330,11 @@ impl LoopEngine {
             // 窗口裁剪已废弃（改为 LLM 摘要压缩），此处加载全部消息供压缩预估
             let restore = store.load_checkpoint(10_000).await?;
             session.restore_from_snapshot(restore);
+            // ADR-034：用会话当前已登记产物路径初始化"覆盖登记"判定集合
+            let paths = store.load_artifact_paths().await?;
+            if !paths.is_empty() {
+                self.artifact_seen.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
+            }
         }
 
         // ── 入口安全点（ADR-025 决策 5：原子 DEL 判定 + 清除合一，pending/claimed 窗口闭合）──
@@ -792,15 +804,18 @@ impl LoopEngine {
         rel
     }
 
-    /// write_file 完整成功后的产物三动作（ADR-028 决策 5）
+    /// write_file / edit_file 完整成功后的产物登记（ADR-028 决策 5 + ADR-034 覆盖去重）
     ///
-    /// ① 立即发单发产物事件：Custom { source: "artifact", event_type: "artifact-file-written",
-    ///    payload: { path, suffix, size } }——经既有 Custom→RAW 翻译为
-    ///    RAW { event: { type: "artifact-file-written", path, suffix, size }, source: "artifact" }
-    ///    （事件即时发送，不依赖 DB 事务，Q4）
-    /// ② delta_messages 追加 assistant artifact 消息（与轮次同坐标 batch/turn，
-    ///    按 push 顺序排列：tool_result → artifact；suffix/size 与事件同源）
-    /// ③ delta_artifacts 收集产物（随本步 StepEnd checkpoint 追加 conversations.artifacts）
+    /// 完整成功判定与相对路径推导见 [`artifact_rel_path`]——产物工具完整成功后调用本函数。
+    ///
+    /// 按 `artifact_seen` 区分首次登记 / 覆盖登记（ADR-034 决策 1）：
+    /// ① **首次登记**（该 path 此前未登记）：
+    ///    发 `artifact-file-written` 事件（即时，Custom→RAW）+ 追加 assistant artifact 消息
+    ///    + 收集产物索引；
+    /// ② **覆盖登记**（已登记过该 path，再次 write_file / edit_file）：不发消息（消息层无重名），
+    ///    仅发 `artifact-updated` 事件（payload 同构）+ 收集产物索引（落库按 path 去重替换，见 store）。
+    ///
+    /// 事件都复用既有 Custom→RAW 通道，零新 wire 类型（编码规则 §13）；suffix/size 与事件同源。
     async fn register_written_artifact(
         &self,
         session: &mut Session,
@@ -815,16 +830,24 @@ impl LoopEngine {
         let size = match tokio::fs::metadata(session.workspace.join(rel_path)).await {
             Ok(md) => crate::shared::schema::artifact::format_file_size(md.len()),
             Err(e) => {
-                // 正常不应发生（write_file 刚完整写入）；仅 warn 并回退 0B，不阻断三动作
+                // 正常不应发生（write_file 刚完整写入）；仅 warn 并回退 0B，不阻断登记
                 tracing::warn!(path = rel_path, error = %e, "产物文件 stat 失败，size 回退 0B");
                 "0B".into()
             }
         };
 
-        // ① 事件（即时）：复用既有 Custom→RAW 通道，零新 wire 类型（coding-rule.md §13）
+        // ADR-034 覆盖判定：insert 返回 true 表示首次出现
+        let is_new = self.artifact_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(rel_path.to_string());
+
+        // ① 事件（即时）：复用既有 Custom→RAW 通道。首次发 artifact-file-written，覆盖发 artifact-updated
+        let event_type = if is_new {
+            crate::shared::schema::artifact::ARTIFACT_EVENT_TYPE
+        } else {
+            crate::shared::schema::artifact::ARTIFACT_EVENT_UPDATED_TYPE
+        };
         self.emit_event(AgentStreamEvent::Custom {
             source: crate::shared::schema::artifact::ARTIFACT_EVENT_SOURCE.into(),
-            event_type: crate::shared::schema::artifact::ARTIFACT_EVENT_TYPE.into(),
+            event_type: event_type.into(),
             payload: serde_json::json!({
                 "path": rel_path,
                 "suffix": suffix,
@@ -833,13 +856,16 @@ impl LoopEngine {
         })
         .await;
 
-        // ② 消息：assistant artifact 消息（与轮次同坐标，与 tool_result 同批落库）
-        let msg =
-            Message::assistant_artifact(rel_path, &suffix, &size).with_coord(batch as i32, turn as i32);
-        delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
-        session.append(msg);
+        // ② 消息：仅首次登记新增 assistant artifact 消息（覆盖登记不新增 → messages 无重名）。
+        //    坐标与轮次一致、与 tool_result 同批落库。
+        if is_new {
+            let msg =
+                Message::assistant_artifact(rel_path, &suffix, &size).with_coord(batch as i32, turn as i32);
+            delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
+            session.append(msg);
+        }
 
-        // ③ 收集：随本步 StepEnd checkpoint 追加 conversations.artifacts（jsonb，{path, suffix, size}）
+        // ③ 收集：随本步 StepEnd checkpoint 写入 conversations.artifacts（store 落库按 path 覆盖）
         delta_artifacts.push(ConversationArtifact {
             path: rel_path.to_string(),
             suffix,
