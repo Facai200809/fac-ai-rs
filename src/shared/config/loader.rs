@@ -112,6 +112,10 @@ pub struct AgentConfig {
     #[serde(rename = "skills-dir", default = "default_skills_dir")]
     pub skills_dir: String,
 
+    /// 技能导入临时目录（接收 zip 落盘 + 后台解压工作区），默认 ".skill-import-staging"
+    #[serde(rename = "skill-import-staging", default = "default_skill_import_staging")]
+    pub skill_import_staging: String,
+
     /// 沙箱 workspace 根目录
     pub workspace: String,
 
@@ -173,6 +177,11 @@ fn default_mcp_max_servers() -> usize {
 /// skills-dir 默认值
 fn default_skills_dir() -> String {
     "skills".to_string()
+}
+
+/// skill-import-staging 默认值
+fn default_skill_import_staging() -> String {
+    ".skill-import-staging".to_string()
 }
 
 /// 上下文压缩 token 阈值的默认值（400000）

@@ -68,10 +68,14 @@ impl Tool for SkillScriptTool {
     }
 
     fn description(&self) -> &str {
-        "执行已激活技能 scripts/ 目录下的捆绑脚本（Python/Bash/Swift）。\
-         用于 skill 定义的数据提取、格式转换、渲染等本机命令。\
-         script 参数必须是该技能 scripts/ 下已存在的文件名；args 为透传的字符串位置参数；with 为 .py 脚本经 uv 附加的依赖包。\
-         执行 CWD 为 workspace，产物请写到 workspace 内路径。"
+        "执行已激活技能自带 scripts/ 目录下的捆绑脚本（Python/Bash/Swift），\
+         用于数据提取、格式转换、渲染等本机命令。\
+         前置条件：先 activate_skill 激活该技能；script 必须是该技能 scripts/ 下已存在的文件名（见激活结果中的资源清单），\
+         不要自行新写脚本替代。\
+         args 为按序透传的字符串位置参数——注意：多数脚本需要必需的输入参数（如 extract_pptx.py 须传入源 .pptx 文件路径），\
+         缺失会报 usage 错误；具体参数看技能参考文档或脚本自带 --help。\
+         with 仅对 .py 生效，是经 uv 附加的依赖包名（如 \"python-pptx\"）。\
+         脚本在 workspace 目录下运行，输出文件请写到 workspace 内路径（如 ./out/xxx），不要写回技能目录。"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -81,20 +85,20 @@ impl Tool for SkillScriptTool {
                 "skill": {
                     "type": "string",
                     "enum": self.names,
-                    "description": "catalog 内技能名（enum 限定，防幻觉）"
+                    "description": "catalog 内技能名（enum 限定，防幻觉）；须与 activate_skill 激活的技能一致"
                 },
                 "script": {
                     "type": "string",
-                    "description": "skill/scripts/ 下已存在的脚本文件名，不含路径分隔"
+                    "description": "该技能 scripts/ 下已存在的脚本文件名（不含路径分隔），如 extract_pptx.py"
                 },
                 "args": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "透传给脚本的字符串位置参数，按序追加"
+                    "description": "透传给脚本的字符串位置参数，按序追加，如 [\"input.pptx\", \"--slides\", \"1,3\"]"
                 },
                 "with": {
                     "type": "string",
-                    "description": "（仅 .py）uv 附加依赖，如 \"python-pptx\""
+                    "description": "（仅 .py）uv 附加依赖包名，如 \"python-pptx\""
                 }
             },
             "required": ["skill", "script"]
@@ -126,21 +130,20 @@ impl Tool for SkillScriptTool {
             .unwrap_or_default();
         let with = args.get("with").and_then(|v| v.as_str());
 
-        // 白名单1：catalog 内技能 → base_dir
+        // 白名单1：catalog 内技能 → 真实根目录（兼容嵌套 SKILL.md 历史数据）
         let manager = match &ctx.skills {
             Some(m) => m.clone(),
             None => {
                 return ToolResult::error(&ctx.session_id, "run_skill_script 未接线（缺少技能管理器）");
             }
         };
-        let meta = match manager.get_meta(skill) {
-            Some(m) => m,
-            None => return ToolResult::error(&ctx.session_id, format!("未知技能：{skill}")),
-        };
-        let base_dir = Path::new(&meta.base_dir);
+        if manager.get_meta(skill).is_none() {
+            return ToolResult::error(&ctx.session_id, format!("未知技能：{skill}"));
+        }
+        let base_dir = manager.root_dir(skill);
 
         // 白名单2：scripts/ 一层深文件
-        let script_path = match resolve_script(base_dir, script) {
+        let script_path = match resolve_script(&base_dir, script) {
             Ok(p) => p,
             Err(e) => return ToolResult::error(&ctx.session_id, e),
         };

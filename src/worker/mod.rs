@@ -21,6 +21,7 @@ use crate::shared::models::agent::run_job;
 use crate::worker::job::parse_resume_payload;
 
 pub mod job;
+pub mod skill_import;
 
 /// Worker 启动入口（同步签名，内部创建 tokio runtime）
 pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
@@ -37,6 +38,11 @@ async fn async_main(cfg: &AppConfig) -> anyhow::Result<()> {
     let (jobs_reset, convs_reset) = job::reset_stale_state(&db).await?;
     if jobs_reset > 0 || convs_reset > 0 {
         tracing::info!(jobs_reset, convs_reset, "stale 状态已重置");
+    }
+    // skill 导入队列单独重置（独立表，不并入 agent_run_jobs 的 reset_stale_state）
+    let skill_import_reset = skill_import::reset_stale_skill_import(&db).await?;
+    if skill_import_reset > 0 {
+        tracing::info!(skill_import_reset, "stale skill 导入 job 已重置");
     }
 
     // 2. 并发控制 + 优雅退出信号
@@ -65,6 +71,7 @@ async fn async_main(cfg: &AppConfig) -> anyhow::Result<()> {
         // 有空闲 permit 才尝试 claim（非阻塞 try_acquire）
         match Arc::clone(&semaphore).try_acquire_owned() {
             Ok(permit) => {
+                // 先试 run job，再试 skill 导入 job；命中即 spawn
                 if let Some(job_model) = job::claim_pending_job(&db).await? {
                     let cfg_c = cfg.clone();
                     let db_c = db.clone(); // Arc clone，零开销
@@ -73,9 +80,17 @@ async fn async_main(cfg: &AppConfig) -> anyhow::Result<()> {
                         execute_job(&cfg_c, &db_c, job_model).await;
                     });
                     continue; // 立即尝试下一个 job（不 sleep）
-                } else {
-                    drop(permit); // 无 job —— 释放 permit
                 }
+                if let Some(si_job) = skill_import::claim_pending_skill_import(&db).await? {
+                    let cfg_c = cfg.clone();
+                    let db_c = db.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        skill_import::execute_skill_import(&cfg_c, &db_c, si_job).await;
+                    });
+                    continue;
+                }
+                drop(permit); // 无 job —— 释放 permit
             }
             Err(_) => {
                 // 并发已满 —— 等待空闲

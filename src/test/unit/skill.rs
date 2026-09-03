@@ -400,6 +400,83 @@ async fn manager_激活后段落含正文与技能目录() {
     assert!(section.contains("## 步骤"));
 }
 
+#[test]
+fn resolve_skill_root_平铺与嵌套与未命中() {
+    let root = temp_dir("root-resolve");
+    // 平铺：SKILL.md 直接在 base_dir → 返回 base_dir 本身
+    let flat = root.join("flat");
+    std::fs::create_dir_all(&flat).unwrap();
+    std::fs::write(flat.join("SKILL.md"), "x").unwrap();
+    assert_eq!(
+        crate::agent::external::skill::resolve_skill_root(&flat),
+        flat,
+        "平铺布局应返回 base_dir 本身"
+    );
+
+    // 嵌套：SKILL.md 在子目录（zip 外层包装目录历史数据）→ 解析到该子目录
+    let outer = root.join("outer");
+    std::fs::create_dir_all(outer.join("inner")).unwrap();
+    std::fs::write(outer.join("inner").join("SKILL.md"), "x").unwrap();
+    assert_eq!(
+        crate::agent::external::skill::resolve_skill_root(&outer),
+        outer.join("inner"),
+        "嵌套布局应解析到含 SKILL.md 的子目录"
+    );
+
+    // 均未命中 → 回退 base_dir
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(
+        crate::agent::external::skill::resolve_skill_root(&empty),
+        empty,
+        "未命中应回退 base_dir"
+    );
+}
+
+#[tokio::test]
+async fn manager_嵌套技能目录_激活解析真实根目录() {
+    // 模拟 zip 外层包装目录未剥离的历史数据：base_dir 下还有一层与技能同名目录
+    let root = temp_dir("nested");
+    let outer = root.join("pptx");
+    std::fs::create_dir_all(outer.join("pptx").join("scripts")).unwrap();
+    std::fs::write(
+        outer.join("pptx").join("SKILL.md"),
+        "---\nname: pptx\ndescription: PPT 处理。\n---\n# PPT\n正文",
+    )
+    .unwrap();
+    std::fs::write(outer.join("pptx").join("scripts").join("extract.py"), "print('x')").unwrap();
+    std::fs::write(outer.join("source.json"), "{}").unwrap();
+
+    // 用 DB 记录的 base_dir（外层，无 SKILL.md）构造 SkillMeta
+    let mut meta = valid_meta();
+    meta.name = "pptx".into();
+    meta.base_dir = outer.to_string_lossy().into_owned();
+    meta.location = outer.join("SKILL.md").to_string_lossy().into_owned();
+    let manager = manager_of(vec![meta], 0);
+
+    assert_eq!(
+        manager.root_dir("pptx"),
+        outer.join("pptx"),
+        "root_dir 应解析到含 SKILL.md 的子目录"
+    );
+
+    let act = manager.activate("pptx").unwrap();
+    assert!(act.newly_activated);
+    assert!(act.body.contains("正文"));
+    assert!(act.resources.contains(&"scripts/extract.py".to_string()));
+    assert!(
+        !act.resources.iter().any(|r| r.contains("source.json")),
+        "资源应相对真实根枚举，不应包含外层 source.json"
+    );
+
+    let section = manager.activated_section();
+    assert!(section.contains("pptx"));
+    assert!(
+        section.contains("run_skill_script"),
+        "激活段应提示脚本用法：{section}"
+    );
+}
+
 #[tokio::test]
 async fn manager_未激活时激活段为空() {
     let manager = manager_of(vec![valid_meta()], 0);

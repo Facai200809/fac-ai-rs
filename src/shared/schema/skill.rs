@@ -99,10 +99,24 @@ pub struct SkillApiDTO {
     pub updated_at: i64,
 }
 
-/// Skill 上传响应
+/// Skill 导入受理响应（zip 异步：入队后立即返回 job_id）
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct UploadSkillResponse {
-    pub name: String,
-    pub description: String,
-    pub file_count: usize,
+pub struct SkillImportAcceptResponse {
+    pub job_id: crate::shared::schema::SnowflakeId,
+    /// 固定为 "accepted"（异步受理确认）
+    pub status: String,
+}
+
+/// Skill 导入任务状态查询响应
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkillImportStatusDto {
+    pub job_id: crate::shared::schema::SnowflakeId,
+    /// pending / claimed / completed / failed
+    pub status: String,
+    /// 成功结果：skill name
+    pub skill_name: Option<String>,
+    /// 成功结果：文件数
+    pub file_count: Option<u64>,
+    /// 失败结果：错误信息（前端可直接展示）
+    pub error_message: Option<String>,
 }

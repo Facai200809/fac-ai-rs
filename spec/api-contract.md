@@ -261,16 +261,17 @@ HTTP Request
 |------|------|------|------|
 | GET | `/skill/list` | 需要 | 分页查询技能列表（合并 tenant_id=0 平台级） |
 | GET | `/skill/{id}` | 需要 | 查询单条技能详情 |
-| POST | `/skill/upload` | 需要 | 上传技能（multipart/form-data，白名单校验） |
+| POST | `/skill/upload` | 需要 | 上传技能压缩包（multipart/form-data，zip 异步受理） |
+| GET | `/skill/import/{id}` | 需要 | 查询技能导入任务状态（轮询，accepted 后可查最终结果） |
 | DELETE | `/skill/{id}` | 需要 | 删除技能（软删 + 删文件目录） |
 | PUT | `/skill/{id}/enable` | 需要 | 启用技能 |
 | PUT | `/skill/{id}/disable` | 需要 | 停用技能 |
 
 > **list 合并 tenant_id=0**：`GET /skill/list` 查询条件为 `tenant_id IN (auth.tenant_id, 0)`，合并平台级内置技能与租户技能（与标准 List View 的单值过滤不同）。
 >
-> **upload 文件白名单**：`POST /skill/upload` 接收 `multipart/form-data`，仅允许 md / json / xls / xlsx / ppt / pptx / doc / docx / ts / html 扩展名；SKILL.md 必须存在，frontmatter 需含合法 `name` 字段。
+> **upload 为 zip 异步受理（决策 ADR）**：`POST /skill/upload` 接收 `multipart/form-data`，字段为 `file`（单个 `.zip` 压缩包，必填）+ 可选 `description`。Gateway 仅做轻量受理：校验 `.zip` 后缀 → 落盘到 `skill-import-staging` 目录 → 插入 `skill_import_jobs`（`status=pending`）→ **立即返回** `SkillImportAcceptResponse { job_id, status: "accepted" }`。解压、白名单校验、SKILL.md 校验与 frontmatter `name` 提取、写入 `{skills_dir}/{name}/` 并落库 `agent_skills`，均由后台 worker 异步完成，**不阻塞主进程**。前端通过 `GET /skill/import/{id}` 轮询 `SkillImportStatusDto { job_id, status, skill_name?, file_count?, error_message? }`（`status` ∈ `pending | claimed | completed | failed`；`job_id` 按 ADR-015 序列化为 string）。
 >
-> **upload / enable / disable 为非标准端点**：这三个端点不经过声明式 Endpoint 框架（multipart / PUT 无请求体），在 `router.rs` 中手动注册路由。
+> **upload 为非标准端点**：仅 `POST /skill/upload` 为 multipart 请求，超出 Endpoint 框架的 `Body: DeserializeOwned` 约束，在 `router.rs` 中手动注册路由（openapi 文档由 `#[utoipa::path]` 存根补齐）。`GET /skill/import/{id}` 等其余 skill 端点均经 `skill` Namespace 的 Endpoint 框架自动注册。
 
 ### MCP server 管理（`/mcp`）
 

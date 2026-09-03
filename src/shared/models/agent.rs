@@ -237,6 +237,46 @@ pub mod run_job {
     }
 }
 
+/// skill 导入任务队列表（Gateway 接收 zip → PG 队列）
+///
+/// Gateway 将 POST /skill/upload 收到的 zip 落盘后写入一行 job（status=pending），
+/// 独立 Worker 进程消费：解压 → 校验 → 写入 {skills_dir}/{name}/ 并插 agent_skills，
+/// 最终标记 completed（带结果）或 failed（带错误）。前端通过 GET /skill/import/{id} 轮询。
+pub mod skill_import_job {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("skill_import_jobs", {
+        /// 发起用户（owner）
+        user_id: i64,
+        /// 队列状态：pending / claimed / completed / failed
+        status: String,
+        /// 原始 zip 文件名
+        filename: String,
+        /// 落盘 zip 绝对路径（worker 消费用）
+        staging_zip_path: String,
+        /// 前端可选的 description 覆盖（worker 落库时优先使用）
+        description: Option<String>,
+        /// 成功结果：skill name
+        skill_name: Option<String>,
+        /// 成功结果：解压写入的文件数
+        file_count: Option<i64>,
+        /// 失败结果：错误信息
+        error_message: Option<String>,
+        claimed_at: Option<i64>,
+        completed_at: Option<i64>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}
+
 /// 多租户产物拦截规则表（plan 10）
 ///
 /// 记录 ArtifactSink 的 DSL 匹配规则；agent 启动时按 tenant_id 加载一次。

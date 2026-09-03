@@ -35,6 +35,8 @@ impl DependencyAllowlist {
             // HTML / XML 解析（爬虫场景常用）
             "npm:linkedom".to_string(),
             "npm:cheerio".to_string(),
+            // Office 文档生成（PPTX 场景，预装进 Deno 缓存，Deno 内部自动解析传递依赖）
+            "npm:pptxgenjs".to_string(),
             // Node.js 内置模块（Deno 兼容层）
             "node:".to_string(),
         ]);

@@ -22,3 +22,6 @@ pub mod mcp_doc_smoke;
 
 #[cfg(test)]
 pub mod conversation_create_agent_binding;
+
+#[cfg(test)]
+pub mod skill_import_smoke;

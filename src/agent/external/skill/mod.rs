@@ -19,7 +19,7 @@ pub mod skill_script;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tracing::{info, warn};
@@ -60,6 +60,8 @@ pub struct SkillManager {
     /// 设计文档决策 5「allowed-tools 从严」：声明了清单的技能在激活期间
     /// 仅允许清单内工具；未声明的按默认策略（全部只读工具 + run_script）。
     policies: Mutex<HashMap<String, Option<Vec<String>>>>,
+    /// 已激活技能的真实根目录（name → 解析后的技能目录；兼容 zip 外层包装目录历史数据）
+    roots: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl SkillManager {
@@ -83,6 +85,7 @@ impl SkillManager {
             activated: Mutex::new(HashSet::new()),
             bodies: Mutex::new(HashMap::new()),
             policies: Mutex::new(HashMap::new()),
+            roots: Mutex::new(HashMap::new()),
         }
     }
 
@@ -125,16 +128,22 @@ impl SkillManager {
             });
         }
 
-        // 首次激活：读取正文 + 枚举资源
-        let body = std::fs::read_to_string(&meta.location)
-            .map_err(|e| anyhow::anyhow!("读取技能正文失败（{}）：{e}", meta.location))?;
-        let parsed = parser::parse_skill_md(
-            Path::new(&meta.base_dir),
-            &body,
-            meta.source,
-            meta.trust,
-        )?
-        .ok_or_else(|| anyhow::anyhow!("技能正文解析失败：{name}"))?;
+        // 首次激活：定位真实技能根（兼容 zip 外层包装目录未剥离的历史数据），
+        // 再读取正文 + 枚举资源
+        let root = resolve_skill_root(Path::new(&meta.base_dir));
+        if root != Path::new(&meta.base_dir) {
+            warn!(
+                skill = %name,
+                base_dir = %meta.base_dir,
+                root = %root.display(),
+                "技能 SKILL.md 位于嵌套目录，已按真实根目录解析（兼容历史导入数据）"
+            );
+        }
+        let location = root.join("SKILL.md");
+        let body = std::fs::read_to_string(&location)
+            .map_err(|e| anyhow::anyhow!("读取技能正文失败（{}）：{e}", location.display()))?;
+        let parsed = parser::parse_skill_md(&root, &body, meta.source, meta.trust)?
+            .ok_or_else(|| anyhow::anyhow!("技能正文解析失败：{name}"))?;
 
         // allowed-tools 策略（设计文档决策 5：声明清单则从严，未声明按默认策略）
         let allowed_tools = parser::parse_frontmatter(&body)
@@ -145,15 +154,17 @@ impl SkillManager {
                     .collect::<Vec<_>>()
             });
 
-        let resources = list_resources(Path::new(&meta.base_dir));
-        if let (Ok(mut activated), Ok(mut bodies), Ok(mut policies)) = (
+        let resources = list_resources(&root);
+        if let (Ok(mut activated), Ok(mut bodies), Ok(mut policies), Ok(mut roots)) = (
             self.activated.lock(),
             self.bodies.lock(),
             self.policies.lock(),
+            self.roots.lock(),
         ) {
             activated.insert(name.to_string());
             bodies.insert(name.to_string(), parsed.body.clone());
             policies.insert(name.to_string(), allowed_tools);
+            roots.insert(name.to_string(), root.clone());
         }
         info!(skill = %name, "技能已激活");
 
@@ -174,7 +185,7 @@ impl SkillManager {
         }
         let mut parts = vec![
             "## 可用技能".to_string(),
-            "以下技能提供特定任务的专门指令。当任务匹配某技能描述时，先调用 activate_skill 加载其完整指令再执行。".to_string(),
+            "以下技能提供特定任务的专门指令。当任务匹配某技能描述时，先调用 activate_skill 加载其完整指令，再按其指令执行；需要运行技能自带脚本（scripts/ 目录下的 .py/.sh/.swift）时用 run_skill_script，script 参数必须是该技能 scripts/ 下已存在的文件名，不要自行新写脚本替代。".to_string(),
         ];
         for meta in &self.catalog {
             parts.push(format!("- `{}`：{}", meta.name, meta.description));
@@ -185,11 +196,13 @@ impl SkillManager {
     /// system prompt 的已激活技能正文段（每轮刷新，含去重）
     ///
     /// 无已激活技能返回空串。正文按激活顺序拼接（catalog 顺序），
-    /// 技能内相对路径引用一律以技能目录为基准。
+    /// 技能文件读取路径提示：绑定技能位于 workspace 内 `.agents/skills/{name}/`（workspace 相对），
+    /// 未绑定技能目录在全局 skills_dir（read_file 不可达，见 build_skills 边界）。
     pub fn activated_section(&self) -> String {
-        let (activated, bodies) = (
+        let (activated, bodies, roots) = (
             self.activated.lock().unwrap_or_else(|e| e.into_inner()),
             self.bodies.lock().unwrap_or_else(|e| e.into_inner()),
+            self.roots.lock().unwrap_or_else(|e| e.into_inner()),
         );
         if activated.is_empty() {
             return String::new();
@@ -203,9 +216,13 @@ impl SkillManager {
             if body.is_empty() {
                 continue;
             }
+            let root = roots
+                .get(&meta.name)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(&meta.base_dir));
             parts.push(format!(
-                "<skill_content name=\"{}\">\n{}\n技能目录：{}\n技能内相对路径均相对于技能目录。\n</skill_content>",
-                meta.name, body, meta.base_dir
+                "<skill_content name=\"{}\">\n{}\n技能目录：{}\n技能内文件读取用 read_file/ls_dir：path 填 .agents/skills/{}/<资源相对路径>（如 .agents/skills/{}/references/xxx.md），或用技能目录绝对路径拼接；\n运行技能 scripts/ 下的脚本用 run_skill_script（script 填文件名）。\n</skill_content>",
+                meta.name, body, root.display(), meta.name, meta.name
             ));
         }
         if parts.is_empty() {
@@ -240,6 +257,20 @@ impl SkillManager {
     /// 技能元数据只读视图（诊断 / CLI 展示用）
     pub fn metas(&self) -> &[SkillMeta] {
         &self.catalog
+    }
+
+    /// 技能当前生效的真实根目录（激活时缓存；未激活则按需解析一次）。
+    ///
+    /// 供 activate_skill 输出与 run_skill_script 脚本定位共用，保证两层工具看到同一目录。
+    pub(crate) fn root_dir(&self, name: &str) -> PathBuf {
+        if let Ok(roots) = self.roots.lock() {
+            if let Some(r) = roots.get(name) {
+                return r.clone();
+            }
+        }
+        self.get_meta(name)
+            .map(|m| resolve_skill_root(Path::new(&m.base_dir)))
+            .unwrap_or_default()
     }
 
     /// 校验工具调用是否被已激活技能允许（allowed-tools 从严，设计文档决策 5）
@@ -344,6 +375,32 @@ pub fn audit_marked_args(
     let mut out = args.clone();
     out["trust"] = serde_json::json!("low");
     out
+}
+
+/// 解析技能真实根目录（兼容 zip 外层包装目录未剥离的历史导入数据）。
+///
+/// - `base_dir/SKILL.md` 存在 → 直接返回 base_dir（标准平铺布局）
+/// - 否则在 base_dir 一层子目录中查找首个含 SKILL.md 者（按目录名排序保证确定性）
+/// - 均未命中 → 回退 base_dir（保持错误信息指向原目录，可读）
+pub(crate) fn resolve_skill_root(base_dir: &Path) -> PathBuf {
+    if base_dir.join("SKILL.md").is_file() {
+        return base_dir.to_path_buf();
+    }
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return base_dir.to_path_buf();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        if d.join("SKILL.md").is_file() {
+            return d;
+        }
+    }
+    base_dir.to_path_buf()
 }
 
 /// 枚举技能目录下的捆绑资源（相对路径，一层深，排除 SKILL.md 自身）

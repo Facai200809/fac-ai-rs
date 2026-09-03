@@ -39,7 +39,14 @@ impl Tool for ActivateSkillTool {
     }
 
     fn description(&self) -> &str {
-        "加载指定技能的完整指令到当前上下文。当任务匹配技能描述时，先调用本工具再执行任务。"
+        "激活指定技能，把该技能的完整指令与资源清单注入当前上下文。\
+         当「可用技能」清单中的技能与当前任务匹配时，先调用本工具加载指令再执行。\
+         调用后返回：<skill_content> 技能完整指令（必须遵守）、技能目录（技能文件的绝对路径）、\
+         <skill_resources> 技能捆绑的参考文档/脚本等文件的相对路径清单。\
+         后续读取技能文件（参考文档/脚本）用 read_file 或 ls_dir：path 填 workspace 相对路径 \
+         .agents/skills/{技能名}/<资源相对路径>（如 .agents/skills/pptx/references/xxx.md），\
+         或用返回的技能目录绝对路径拼接；运行技能自带脚本用 run_skill_script（script 填 scripts/ 下的文件名）。\
+         已激活的技能重复调用只会返回“已加载”提示，无需重复激活。"
     }
 
     /// 参数 schema：name 枚举全部技能名
@@ -50,7 +57,7 @@ impl Tool for ActivateSkillTool {
                 "name": {
                     "type": "string",
                     "enum": self.names,
-                    "description": "要激活的技能名"
+                    "description": "要激活的技能名（可从「可用技能」清单中选择）"
                 }
             },
             "required": ["name"]
@@ -81,13 +88,12 @@ impl Tool for ActivateSkillTool {
         match manager.activate(&name) {
             Ok(act) if act.newly_activated => {
                 let content = format!(
-                    "<skill_content name=\"{}\">\n{}\n技能目录：{}\n技能内相对路径均相对于技能目录。\n\n<skill_resources>\n{}\n</skill_resources>\n</skill_content>",
+                    "<skill_content name=\"{}\">\n{}\n技能目录：{}\n技能内文件读取用 read_file/ls_dir：path 填 .agents/skills/{}/<资源相对路径>（如 .agents/skills/{}/references/xxx.md），或用技能目录绝对路径拼接。\n\n<skill_resources>\n{}\n</skill_resources>\n</skill_content>",
                     act.name,
                     act.body,
-                    manager
-                        .get_meta(&act.name)
-                        .map(|m| m.base_dir.clone())
-                        .unwrap_or_default(),
+                    manager.root_dir(&act.name).display(),
+                    act.name,
+                    act.name,
                     act.resources
                         .iter()
                         .map(|r| format!("  <file>{r}</file>"))

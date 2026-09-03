@@ -4,11 +4,14 @@
 //! 仅做单值过滤，无法满足；upload 为 multipart，超出 Endpoint 的 `Body: DeserializeOwned` 约束。
 //! enable / disable / visibility 均已回归 Endpoint 框架（独立 axum handler 不再需要）。
 //! 仅 upload 保留为独立 axum handler，在 router.rs 中手动注册路由。
+//!
+//! upload 语义（zip 异步）：接收单个 .zip 压缩包 → 落盘 staging → 入队 `skill_import_jobs`
+//! → 立即返回 `{job_id, status:"accepted"}`；解压/校验/落库在 worker 异步执行，
+//! 前端通过 GET /skill/import/{id} 轮询状态。
 
 // selfcheck:ignore-coverage
 
-use std::collections::HashMap;
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 
 use axum::extract::{Multipart, State};
 use axum::response::Json;
@@ -27,20 +30,19 @@ use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::db::{operator, reader};
 use crate::shared::models::agent::agent_skill::{self, Entity as AgentSkillEntity};
+use crate::shared::models::agent::skill_import_job::{self, Entity as SkillImportJobEntity};
+use crate::shared::models::base;
 use crate::shared::schema::common::{PaginatedResult, Pagination};
 use crate::shared::schema::agent::{Visibility, VisibilityRequest};
-use crate::shared::schema::skill::{SkillApiDTO, UploadSkillResponse};
-
-/// 上传文件扩展名白名单
-const ALLOWED_EXTENSIONS: &[&str] = &[
-    "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html",
-];
+use crate::shared::schema::skill::{
+    SkillApiDTO, SkillImportAcceptResponse, SkillImportStatusDto,
+};
 
 // ── 路由组 ──
 
 /// Skill 资源路由组。
 ///
-/// list / detail / delete / enable / disable / visibility 通过 Endpoint 注册；
+/// list / detail / delete / enable / disable / visibility / import-status 通过 Endpoint 注册；
 /// 仅 upload（multipart）为独立 axum handler，在 router.rs 中手动挂载路由。
 pub fn group() -> Namespace<AppState> {
     Namespace::new("skill", "技能管理接口", "/skill")
@@ -79,6 +81,12 @@ pub fn group() -> Namespace<AppState> {
             "PATCH",
             "设置技能可见性（private | tenant | global）",
             |s, r| Box::pin(set_skill_visibility(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/import/{id}",
+            "GET",
+            "查询技能导入任务状态（zip 异步，轮询用）。配合 POST /skill/upload：先上传 .zip 受理拿到 job_id，再轮询本接口直至终态。status 取值：pending（排队中）/ claimed（worker 解压校验中）/ completed（成功，含 skill_name 与 file_count）/ failed（失败，含 error_message）。",
+            |s, r| Box::pin(get_skill_import_status(s, r)),
         ))
 }
 
@@ -217,17 +225,20 @@ async fn disable_skill(
     set_skill_enabled(&state, path.id, false).await
 }
 
-/// 上传技能（POST /skill/upload, multipart/form-data）
+/// 上传技能（POST /skill/upload, multipart/form-data，zip 异步）
 ///
-/// 字段：files（多个文件，SKILL.md 必须存在）+ 可选 description。
-/// 流程：消费 multipart → 白名单校验 → frontmatter 解析 → 同名检查 → 写文件 → 插入 DB。
+/// 字段：file（单个 .zip 压缩包 + 可选 description）。
+/// 流程：消费 multipart → 校验 .zip → 落盘 staging → 插入 `skill_import_jobs`（pending）
+/// → 立即返回 `{job_id, status:"accepted"}`。解压/校验/落库由 worker 异步完成，
+/// 前端通过 GET /skill/import/{job_id} 轮询最终状态。
 pub async fn upload_skill(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     mut multipart: Multipart,
-) -> Result<Json<UploadSkillResponse>, ApiError> {
-    // 1. 消费 multipart 字段
-    let mut files: Vec<(String, Bytes)> = Vec::new();
+) -> Result<Json<SkillImportAcceptResponse>, ApiError> {
+    // 1. 消费 multipart：单个 .zip 文件 + 可选 description
+    let mut zip_bytes: Option<Bytes> = None;
+    let mut filename_override: Option<String> = None;
     let mut description_override: Option<String> = None;
 
     while let Some(field) = multipart
@@ -236,7 +247,6 @@ pub async fn upload_skill(
         .map_err(|e| ApiError::Validation(format!("multipart 解析失败: {e}")))?
     {
         let field_name = field.name().unwrap_or_default().to_string();
-        let filename = field.file_name().unwrap_or_default().to_string();
 
         if field_name == "description" {
             let text = field
@@ -244,114 +254,91 @@ pub async fn upload_skill(
                 .await
                 .map_err(|e| ApiError::Validation(format!("读取 description 失败: {e}")))?;
             description_override = Some(text);
-        } else if !filename.is_empty() {
-            // 文件扩展名白名单校验
-            if !is_allowed_extension(&filename) {
+        } else {
+            let filename = field.file_name().unwrap_or_default().to_string();
+            if filename.is_empty() {
+                continue;
+            }
+            if !filename.to_ascii_lowercase().ends_with(".zip") {
                 return Err(ApiError::Validation(format!(
-                    "不支持的文件类型: {filename}（允许: {}）",
-                    ALLOWED_EXTENSIONS.join(", ")
+                    "不支持的文件类型: {filename}（请上传 .zip 压缩包）"
                 )));
             }
-            let data = field
-                .bytes()
-                .await
-                .map_err(|e| ApiError::Validation(format!("读取文件 {filename} 失败: {e}")))?;
-            files.push((filename, data));
+            zip_bytes = Some(
+                field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError::Validation(format!("读取文件 {filename} 失败: {e}")))?,
+            );
+            filename_override = Some(filename);
         }
     }
 
-    // 2. 定位 SKILL.md
-    let skill_md = files
-        .iter()
-        .find(|(name, _)| {
-            std::path::Path::new(name)
-                .file_name()
-                .map(|f| f == "SKILL.md")
-                .unwrap_or(false)
-        })
-        .ok_or_else(|| {
-            ApiError::Validation("上传文件中缺少 SKILL.md（技能入口文件必须存在）".into())
-        })?;
+    let zip_bytes = zip_bytes.ok_or_else(|| {
+        ApiError::Validation("缺少技能压缩包（file 字段，须为 .zip）".into())
+    })?;
 
-    // 3. 解析 frontmatter
-    let content = String::from_utf8_lossy(&skill_md.1);
-    let parsed = parse_frontmatter(&content)
-        .map_err(|e| ApiError::Validation(format!("SKILL.md frontmatter 解析失败: {e}")))?;
+    // 2. 落盘到 {staging}/{next_id}.zip（雪花 ID 作文件名，防路径注入）
+    let staging_dir = PathBuf::from(&state.skill_import_staging);
+    tokio::fs::create_dir_all(&staging_dir).await.map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("创建 staging 目录失败: {staging_dir:?}: {e}"))
+    })?;
+    let staging_path = staging_dir.join(format!("{}.zip", base::next_id()));
+    tokio::fs::write(&staging_path, &zip_bytes).await.map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("写入 zip 失败: {staging_path:?}: {e}"))
+    })?;
 
-    // 4. 校验 skill name
-    if let Err(e) = validate_skill_name(&parsed.name) {
-        return Err(ApiError::Validation(format!("skill name 不合法: {e}")));
-    }
-
-    // 5. 同名检查
-    let existing = AgentSkillEntity::find()
-        .filter(agent_skill::Column::TenantId.eq(auth.tenant_id))
-        .filter(agent_skill::Column::Name.eq(&parsed.name))
-        .filter(agent_skill::Column::DeletedAt.is_null())
-        .one(&state.db)
-        .await?;
-
-    if existing.is_some() {
-        return Err(ApiError::Validation(format!(
-            "技能 '{}' 已存在（同租户下 name 唯一）",
-            parsed.name
-        )));
-    }
-
-    // 6. 写文件到 {skills_dir}/{name}/
-    let skill_dir = PathBuf::from(&state.skills_dir).join(&parsed.name);
-    let file_count = files.len();
-
-    for (filename, data) in &files {
-        let rel_path = sanitize_relative_path(filename)?;
-        let target = if std::path::Path::new(filename)
-            .file_name()
-            .map(|f| f == "SKILL.md")
-            .unwrap_or(false)
-        {
-            // SKILL.md 放根目录
-            skill_dir.join("SKILL.md")
-        } else {
-            // 其他文件按上传路径保持相对结构
-            skill_dir.join(&rel_path)
-        };
-
-        // 创建父目录
-        if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                ApiError::Internal(anyhow::anyhow!("创建目录失败: {target:?}: {e}"))
-            })?;
-        }
-
-        tokio::fs::write(&target, data).await.map_err(|e| {
-            ApiError::Internal(anyhow::anyhow!("写入文件失败: {target:?}: {e}"))
-        })?;
-    }
-
-    // 7. 插入 DB 记录
-    let description = description_override
-        .filter(|d| !d.trim().is_empty())
-        .unwrap_or(parsed.description);
-
-    let active = agent_skill::ActiveModel {
+    // 3. 入队 skill_import_jobs（status=pending），立即返回受理
+    let filename = filename_override.unwrap_or_else(|| {
+        format!("{}.zip", staging_path.file_name().unwrap_or_default().to_string_lossy())
+    });
+    let active = skill_import_job::ActiveModel {
         tenant_id: Set(auth.tenant_id),
-        name: Set(parsed.name.clone()),
-        description: Set(description.clone()),
-        base_dir: Set(skill_dir.to_string_lossy().into_owned()),
-        source: Set("tenant".into()),
-        trust_level: Set("medium".into()),
-        version: Set(parsed.version.clone()),
-        author: Set(parsed.author.clone()),
-        enabled: Set(true),
+        user_id: Set(auth.user_id),
+        status: Set("pending".into()),
+        filename: Set(filename),
+        staging_zip_path: Set(staging_path.to_string_lossy().into_owned()),
+        description: Set(description_override),
         ..Default::default()
     };
-    operator::insert(&state.db, active).await?;
+    let job = operator::insert(&state.db, active).await?;
 
-    Ok(Json(UploadSkillResponse {
-        name: parsed.name,
-        description,
-        file_count,
+    tracing::info!(
+        job_id = job.id,
+        tenant_id = job.tenant_id,
+        "skill 导入已入队"
+    );
+
+    Ok(Json(SkillImportAcceptResponse {
+        job_id: job.id.into(),
+        status: "accepted".into(),
     }))
+}
+
+/// 查询技能导入任务状态（GET /skill/import/{id}，轮询用）
+async fn get_skill_import_status(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<SkillImportStatusDto, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+
+    let model = reader::one(
+        &state.db,
+        SkillImportJobEntity::find_by_id(path.id)
+            .filter(skill_import_job::Column::TenantId.eq(auth.tenant_id))
+            .filter(skill_import_job::Column::DeletedAt.is_null()),
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("导入任务 {} 不存在", path.id)))?;
+
+    Ok(SkillImportStatusDto {
+        job_id: model.id.into(),
+        status: model.status,
+        skill_name: model.skill_name,
+        file_count: model.file_count.map(|v| v as u64),
+        error_message: model.error_message,
+    })
 }
 
 // ── 辅助函数 ──
@@ -428,125 +415,4 @@ async fn set_skill_visibility(
     active.visibility = Set(visibility.to_db_str().to_string());
     let updated = operator::update(&state.db, active).await?;
     Ok(model_to_dto(&updated))
-}
-
-// ── frontmatter 解析（gateway 本地，不复用 agent 层）──
-
-/// 解析后的 frontmatter 子集
-struct ParsedFrontmatter {
-    name: String,
-    description: String,
-    version: String,
-    author: String,
-}
-
-/// frontmatter 原始字段（serde_yml 反序列化目标）
-#[derive(Deserialize)]
-struct RawFrontmatter {
-    name: Option<String>,
-    description: Option<String>,
-    #[serde(default)]
-    metadata: Option<HashMap<String, serde_yml::Value>>,
-}
-
-/// 从 SKILL.md 内容解析 frontmatter（提取 name/description/version/author）
-///
-/// gateway 不 import agent 层（依赖方向红线），故在 handler 内提供简化解析。
-fn parse_frontmatter(content: &str) -> anyhow::Result<ParsedFrontmatter> {
-    let trimmed = content.trim_start();
-    let rest = trimmed
-        .strip_prefix("---")
-        .ok_or_else(|| anyhow::anyhow!("SKILL.md 未以 --- 开头"))?;
-
-    let end = rest
-        .find("\n---")
-        .ok_or_else(|| anyhow::anyhow!("SKILL.md frontmatter 未闭合（缺少结束 ---）"))?;
-
-    let yaml_block = &rest[..end];
-    let raw: RawFrontmatter = serde_yml::from_str(yaml_block)?;
-
-    let name = raw
-        .name
-        .ok_or_else(|| anyhow::anyhow!("frontmatter 缺少必需字段 name"))?;
-    let description = raw.description.unwrap_or_default();
-
-    let (version, author) = match &raw.metadata {
-        Some(m) => (
-            m.get("version")
-                .map(|v| v.to_string().trim_matches('"').to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "0.0.0".into()),
-            m.get("author")
-                .map(|v| v.to_string().trim_matches('"').to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "unknown".into()),
-        ),
-        None => ("0.0.0".into(), "unknown".into()),
-    };
-
-    Ok(ParsedFrontmatter {
-        name,
-        description,
-        version,
-        author,
-    })
-}
-
-/// skill name 合法性校验：1-64 字符、小写字母数字+连字符、不首尾/连续连字符
-fn validate_skill_name(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("name 不能为空".into());
-    }
-    if name.len() > 64 {
-        return Err(format!("name 超过 64 字符（当前 {}）", name.len()));
-    }
-    let valid_chars = name
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !valid_chars {
-        return Err("name 仅允许小写字母、数字与连字符".into());
-    }
-    if name.starts_with('-') || name.ends_with('-') {
-        return Err("name 不能以连字符开头或结尾".into());
-    }
-    if name.contains("--") {
-        return Err("name 不能包含连续连字符".into());
-    }
-    Ok(())
-}
-
-/// 文件扩展名白名单校验
-fn is_allowed_extension(filename: &str) -> bool {
-    std::path::Path::new(filename)
-        .extension()
-        .map(|ext| {
-            ALLOWED_EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
-        })
-        .unwrap_or(false)
-}
-
-/// 清理文件相对路径，防止路径穿越（`../` / 绝对路径）
-fn sanitize_relative_path(filename: &str) -> Result<PathBuf, ApiError> {
-    let path = PathBuf::from(filename);
-    if path.is_absolute() {
-        return Err(ApiError::Validation(format!(
-            "不允许绝对路径: {filename}"
-        )));
-    }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(c) => normalized.push(c),
-            Component::CurDir => {}
-            _ => {
-                return Err(ApiError::Validation(format!(
-                    "不安全的文件路径: {filename}"
-                )));
-            }
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return Err(ApiError::Validation(format!("空文件路径: {filename}")));
-    }
-    Ok(normalized)
 }

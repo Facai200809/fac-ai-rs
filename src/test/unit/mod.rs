@@ -77,6 +77,7 @@ pub mod jwt_auth;
 pub mod role_auth;
 pub mod skill;
 pub mod skill_script;
+pub mod skill_import;
 pub mod mcp;
 pub mod mcp_store;
 pub mod agentdef;
