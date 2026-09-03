@@ -48,6 +48,7 @@ pub mod control;
 /// | `run_script` | script | ✗ | | |
 /// | `read_file` | data | ✓ | | |
 /// | `write_file` | data | ✗ | | |
+/// | `edit_file` | data | ✗ | | |
 /// | `ls_dir` | data | ✓ | | |
 /// | `http_request` | http | ✗ | | |
 /// | `web_structure` | web | ✓ | | |
@@ -71,6 +72,7 @@ pub fn register_builtin_tools(
     // 文件读写 + 目录树
     registry.register(Arc::new(data::ReadFileTool));
     registry.register(Arc::new(data::WriteFileTool));
+    registry.register(Arc::new(data::EditFileTool));
     registry.register(Arc::new(data::LsDirTool));
 
     // 网络

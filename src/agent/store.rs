@@ -15,6 +15,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter,
     QueryOrder, Set,
 };
+use std::collections::HashSet;
 
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::db::operator;
@@ -172,6 +173,22 @@ impl ConversationContext {
     /// 供装配层（MCP 首 turn 装配等）取连接查询 / 回写状态。
     pub fn db(&self) -> &DatabaseConnection {
         &self.db
+    }
+
+    /// 读取会话当前已登记产物相对路径集合（conversations.artifacts 的 path 投影，ADR-034 决策 1）
+    ///
+    /// 供 LoopEngine run 启动时初始化"覆盖登记"判定集合：该集合表达"哪些 path 已登记产物"，
+    /// 覆盖 write_file / edit_file 再次写入时据此发 `artifact-updated` 而非新增消息/索引。
+    /// 会话不存在时返回空集合（不报错，调用方按"无历史产物"处理）。
+    pub async fn load_artifact_paths(&self) -> anyhow::Result<HashSet<String>> {
+        let artifacts: Vec<ConversationArtifact> =
+            conversation::Entity::find_by_id(self.conversation_id)
+                .filter(conversation::Column::DeletedAt.is_null())
+                .one(self.db())
+                .await?
+                .map(|c| serde_json::from_value(c.artifacts).unwrap_or_default())
+                .unwrap_or_default();
+        Ok(artifacts.into_iter().map(|a| a.path).collect())
     }
 
     /// 保存消息（使用缓存的 tenant_id + conversation_id）
@@ -393,8 +410,9 @@ impl ConversationContext {
             .exec(&tx)
             .await?;
 
-        // 5. artifacts 追加（同事务，ADR-028 决策 5 + Q4 随 StepEnd 原子落库）
+        // 5. artifacts 追加（同事务，ADR-028 决策 5 + Q4 随 StepEnd 原子落库；合并语义 ADR-034 决策 2）
         //    仅 delta.artifacts 非空时执行：事务内 SELECT 当前 jsonb → 反序列化合并 → Set 整列。
+        //    合并按 path 覆盖去重——同 path 只保留最新 {path,suffix,size}，保证产物列表对该会话唯一。
         //    并发前提：agent 对同一 conversation 串行运行（status=running 拦截），
         //    checkpoint 是该列唯一写者，SELECT→Set 不存在丢失更新。
         if !delta.artifacts.is_empty() {
@@ -405,8 +423,14 @@ impl ConversationContext {
                 .map(|c| serde_json::from_value(c.artifacts).unwrap_or_default())
                 .unwrap_or_default();
             let mut merged = current;
-            // 顺序追加不去重（ADR-028 决策 5：写入事件索引，前端按需去重）
-            merged.extend(delta.artifacts.iter().cloned());
+            // ADR-034 决策 2：按 path 覆盖——delta 中已存在则替换 size（保留首次位置），未存在则追加；
+            // 同一轮 delta 内同 path 多次出现时，后者覆盖前者，最终为该 path 最新值
+            for artifact in &delta.artifacts {
+                match merged.iter_mut().find(|x| x.path == artifact.path) {
+                    Some(existing) => *existing = artifact.clone(),
+                    None => merged.push(artifact.clone()),
+                }
+            }
             let merged_json = serde_json::to_value(&merged)?;
             conversation::Entity::update_many()
                 .col_expr(

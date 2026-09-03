@@ -241,6 +241,197 @@ impl Tool for WriteFileTool {
     }
 }
 
+/// 精准编辑 workspace 内的已有文件（仅支持 md / json / html / ts / tsx / svg）
+///
+/// 支持两种**互斥**编辑模式（ADR-034 决策 3）：
+/// ① **查找替换**：传 `old` + `new`，`old` 必须命中（否则报错），`replace_all` 控制全替换 / 仅首个；
+/// ② **行区间替换**：传 `start_line` + `end_line` + `new`（1-based、含端点），将这几行替换为 `new`（可为多行，空串即删行）。
+///
+/// 完整成功后由 LoopEngine 触发产物登记——写入已登记路径走 `artifact-updated` 覆盖语义
+/// （步骤 2 产物去重），首次写入则走首次登记。声明 `produces_artifact() = true` 复用
+/// `write_file` 同套产物链路（ADR-034 决策 4：以 trait 标记而非工具名字符串比较）。
+pub struct EditFileTool;
+
+#[async_trait::async_trait]
+impl Tool for EditFileTool {
+    fn name(&self) -> &str {
+        "edit_file"
+    }
+
+    fn description(&self) -> &str {
+        "修改 workspace 内的已有文件（md / json / html / ts / tsx / svg）。\
+         支持两种互斥编辑模式：① 查找替换：传 old+new（old 必须命中，replace_all 控制全替换/仅首个）；\
+         ② 行区间替换：传 start_line+end_line+new（1-based 含端点），将这几行替换为 new（可为多行，空串即删行）。"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "workspace 内的相对路径"
+                },
+                "old": {
+                    "type": "string",
+                    "description": "查找替换模式：要查找的旧文本（必须命中，否则报错）"
+                },
+                "new": {
+                    "type": "string",
+                    "description": "替换目标文本（行区间模式可为多行；空串表示删除目标）"
+                },
+                "start_line": {
+                    "type": "integer",
+                    "description": "行区间模式：起始行号（1-based，含）"
+                },
+                "end_line": {
+                    "type": "integer",
+                    "description": "行区间模式：结束行号（1-based，含）"
+                },
+                "replace_all": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "查找替换模式：true 替换全部匹配，false 仅第一处"
+                }
+            },
+            "required": ["path"]
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        false // 有状态，串行
+    }
+
+    /// 产物产出工具标记——完整成功后 LoopEngine 触发产物登记（覆盖走 artifact-updated）
+    fn produces_artifact(&self) -> bool {
+        true
+    }
+
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let path = match args["path"].as_str() {
+            Some(p) => p,
+            None => return ToolResult::error(&ctx.session_id, "缺少 path 参数"),
+        };
+
+        // 路径自动拼接会话工作目录前缀 + 白名单校验（与 write_file 共用同一套）
+        let full = match resolve_workspace_path(&ctx.workspace, path) {
+            Some(p) => p,
+            None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
+        };
+        if !is_allowed_artifact_extension(path) {
+            return ToolResult::error(
+                &ctx.session_id,
+                "文件类型不支持：仅允许编辑 md / json / html / ts / tsx / svg 文件",
+            );
+        }
+
+        // 全量读文件（不存在 / IO 失败 → 报错，不静默新建）
+        let content = match tokio::fs::read_to_string(&full).await {
+            Ok(c) => c,
+            Err(e) => {
+                return ToolResult::error(
+                    &ctx.session_id,
+                    format!("读取失败：文件不存在或不可读（{e}）"),
+                )
+            }
+        };
+
+        // 互斥模式判定与编辑：给定 old → 查找替换；否则 → 行区间替换
+        // 两种模式统一返回 Result<String, String>，以便上层一处收口错误
+        let old_len = content.len();
+        let edited = match args["old"].as_str() {
+            Some(old) => match Self::apply_replace(
+                content,
+                old,
+                args["new"].as_str().unwrap_or(""),
+                args["replace_all"].as_bool().unwrap_or(false),
+            ) {
+                Some(v) => Ok(v),
+                None => Err("未找到目标文本：old 未在文件中命中".into()),
+            },
+            None => {
+                let start = args["start_line"].as_u64();
+                let end = args["end_line"].as_u64();
+                match (start, end) {
+                    (Some(s), Some(e)) => {
+                        Self::apply_line_range(&content, s as usize, e as usize, args["new"].as_str().unwrap_or(""))
+                    }
+                    _ => Err("缺少编辑目标：需提供 old 进行查找替换，或 start_line+end_line 进行行区间替换".into()),
+                }
+            }
+        };
+
+        let edited = match edited {
+            Ok(v) => v,
+            Err(msg) => return ToolResult::error(&ctx.session_id, msg),
+        };
+
+        // 全量写回
+        match tokio::fs::write(&full, &edited).await {
+            Ok(()) => ToolResult::ok(
+                &ctx.session_id,
+                format!("已修改：{path}（{} 字节 → {} 字节）", old_len, edited.len()),
+            ),
+            Err(e) => ToolResult::error(
+                &ctx.session_id,
+                format!("写入失败：{e}"),
+            ),
+        }
+    }
+}
+
+impl EditFileTool {
+    /// 应用查找替换：`old` 必须命中（空串不合法）。
+    /// `replace_all = true` 全替换；`false` 仅首个。
+    /// 返回 `Some(新内容)`；未命中返回 `None`（调用方报错）。
+    pub(crate) fn apply_replace(content: String, old: &str, new: &str, replace_all: bool) -> Option<String> {
+        if old.is_empty() || !content.contains(old) {
+            return None;
+        }
+        Some(if replace_all {
+            content.replace(old, new)
+        } else {
+            content.replacen(old, new, 1)
+        })
+    }
+
+    /// 应用行区间替换：`start_line`/`end_line`（1-based、含端点）。
+    /// 将行 `[start_line, end_line]` 替换为 `new`（可为多行，空串即删行）。
+    pub(crate) fn apply_line_range(content: &str, start_line: usize, end_line: usize, new: &str) -> Result<String, String> {
+        if start_line < 1 {
+            return Err(format!("行号越界：start_line={start_line}（行号从 1 开始）"));
+        }
+        if end_line < start_line {
+            return Err(format!("行号越界：start_line={start_line} 大于 end_line={end_line}"));
+        }
+
+        // split('\n') 天然保留行边界：结尾换行的空元素作为终止符，join 时还原
+        let lines: Vec<&str> = content.split('\n').collect();
+        let line_count = if content.ends_with('\n') && lines.len() > 1 {
+            lines.len() - 1 // 结尾换行产生的空元素不计入真实行数
+        } else {
+            lines.len()
+        };
+        if end_line > line_count {
+            return Err(format!(
+                "行号越界：文件共 {line_count} 行，无法覆盖 [{start_line}..{end_line}]"
+            ));
+        }
+
+        // 空串 new = 删除该行区间（不产生任何替换行）；非空时按换行切分成多行
+        let mut new_lines: Vec<&str> = if new.is_empty() {
+            Vec::new()
+        } else {
+            new.split('\n').collect()
+        };
+        let mut out: Vec<&str> = Vec::with_capacity(lines.len() + new_lines.len());
+        out.extend_from_slice(&lines[..start_line - 1]);
+        out.append(&mut new_lines);
+        out.extend_from_slice(&lines[end_line..]);
+        Ok(out.join("\n"))
+    }
+}
+
 // ── 递归生成目录树（ASCII 树形：├── / └── / │）──
 ///
 /// 递归 async fn 经 `BoxFuture` 装箱（避免无限尺寸 future）。

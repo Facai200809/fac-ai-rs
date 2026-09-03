@@ -6,6 +6,7 @@
 //! - [`loader`]：技能目录扫描
 //! - `SkillManager`（本模块）：catalog 持有 + 激活状态 + system prompt 段落生成
 //! - [`activator`]：activate_skill 工具（Tool trait）
+//! - [`skill_script`]：run_skill_script 工具（Tool trait，ADR-035）——执行技能 scripts/ 下捆绑脚本
 //!
 //! 依赖方向：agent → shared 单向；skill 元数据使用 `shared::schema::skill` 共享类型。
 
@@ -14,6 +15,7 @@ pub mod audit;
 pub mod builtin;
 pub mod loader;
 pub mod parser;
+pub mod skill_script;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -224,6 +226,17 @@ impl SkillManager {
         registry.register(Arc::new(activator::ActivateSkillTool::new(self.clone())));
     }
 
+    /// 注册 run_skill_script 工具（plan 26，ADR-035）；catalog 空则不注册（D7 约定）
+    ///
+    /// `SkillScriptTool` 与 `SkillManager` 同处 `external/skill`，注册与 `call` 的
+    /// `ctx.skills` 取数都在扩展层内完成，`tool/` 层不反向依赖 skill，无双向环。
+    pub fn register_skill_script(self: &Arc<Self>, registry: &mut ToolRegistry) {
+        if self.is_empty() {
+            return;
+        }
+        registry.register(Arc::new(skill_script::SkillScriptTool::new(&self.clone())));
+    }
+
     /// 技能元数据只读视图（诊断 / CLI 展示用）
     pub fn metas(&self) -> &[SkillMeta] {
         &self.catalog
@@ -236,7 +249,7 @@ impl SkillManager {
     /// - `activate_skill` 与控制工具（`finish` / `ask_user`）→ 放行（激活机制与循环控制不受限）
     /// - 每个已激活技能按各自策略校验，**全部**通过才放行（任一技能禁止即拦截）：
     ///   - 声明了 `allowed-tools` → 仅允许清单内工具
-    ///   - 未声明 → 默认策略：全部只读工具 + `run_script`
+    ///   - 未声明 → 默认策略：全部只读工具 + `run_script` + `run_skill_script`（ADR-035）
     ///
     /// `is_read_only` 由调用方从 Tool trait 查询（默认策略依赖只读判定）。
     pub fn check_tool_allowed(&self, tool_name: &str, is_read_only: bool) -> Result<(), String> {
@@ -254,8 +267,8 @@ impl SkillManager {
             }
             let allowed = match policies.get(&meta.name) {
                 Some(Some(list)) => list.iter().any(|t| t == tool_name),
-                // 未声明 → 默认策略：全部只读工具 + run_script
-                _ => is_read_only || tool_name == "run_script",
+                // 未声明 → 默认策略：全部只读工具 + run_script + run_skill_script
+                _ => is_read_only || tool_name == "run_script" || tool_name == "run_skill_script",
             };
             if !allowed {
                 return Err(format!(

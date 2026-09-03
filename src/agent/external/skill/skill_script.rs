@@ -1,0 +1,299 @@
+//! Skill 捆绑脚本执行工具（plan 26，ADR-035）
+//!
+//! [`SkillScriptTool`]：「文件限制更窄、权限给得更宽」的可信脚本执行模型。
+//! 本机直跑技能 `scripts/` 目录下的捆绑脚本（Python / Bash / Swift），
+//! 复用本机 `uv` / `python3` / `bash` / `swift` 工具链。
+//!
+//! 三条 MUST（ADR-035）：
+//! 1. **结构化接口**：只收 `{skill, script, args[], with?}`，执行走 argv 数组，绝不拼 shell。
+//! 2. **文件白名单**：`script` 只接受 `skills/<skill>/scripts/` 一层深内已存在文件。
+//! 3. **skills/ 目录只读**：工具自身不写 skill 目录，CWD 与产物落 workspace。
+//!
+//! 依赖方向：`external/skill → agent::tool`（单向，与 activator 同层），不反向依赖。
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::json;
+use tokio::process::Command;
+
+use crate::agent::external::skill::SkillManager;
+use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::schema::chat::ToolResult;
+
+/// 脚本执行超时上限（与 run_script 对齐，120 秒）
+const SKILL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 输出截断上限（10KB，复用一个公共截断阈值风格）
+const MAX_OUTPUT_BYTES: usize = 10 * 1024;
+
+/// 命令路由白名单（只在本机白名单命令间选择，不接受用户任意命令名）
+const ALLOWED_PROGRAMS: [&str; 4] = ["uv", "python3", "bash", "swift"];
+
+/// 命令 + 结构化 argv（MUST1：以数组形式传给 Command，绝不拼 shell 字符串）
+pub(crate) struct RoutedCommand {
+    pub(crate) program: String,
+    pub(crate) argv: Vec<String>,
+}
+
+/// Skill 捆绑脚本执行工具——`run_skill_script`
+#[derive(Debug, Clone)]
+pub struct SkillScriptTool {
+    /// catalog 技能名快照（构造时取自 SkillManager，用于 schema enum，防幻觉）
+    names: Vec<String>,
+}
+
+impl SkillScriptTool {
+    /// 构造工具；由 SkillManager 在注册时调用（catalog 空时不注册，复用 D7 约定）
+    pub fn new(manager: &Arc<SkillManager>) -> Self {
+        Self {
+            names: manager.names(),
+        }
+    }
+
+    /// 直接以技能名清单构造（单元测试用，规避跨模块私有字段访问）
+    #[cfg(test)]
+    pub fn from_names(names: Vec<String>) -> Self {
+        Self { names }
+    }
+}
+
+#[async_trait]
+impl Tool for SkillScriptTool {
+    fn name(&self) -> &str {
+        "run_skill_script"
+    }
+
+    fn description(&self) -> &str {
+        "执行已激活技能 scripts/ 目录下的捆绑脚本（Python/Bash/Swift）。\
+         用于 skill 定义的数据提取、格式转换、渲染等本机命令。\
+         script 参数必须是该技能 scripts/ 下已存在的文件名；args 为透传的字符串位置参数；with 为 .py 脚本经 uv 附加的依赖包。\
+         执行 CWD 为 workspace，产物请写到 workspace 内路径。"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "skill": {
+                    "type": "string",
+                    "enum": self.names,
+                    "description": "catalog 内技能名（enum 限定，防幻觉）"
+                },
+                "script": {
+                    "type": "string",
+                    "description": "skill/scripts/ 下已存在的脚本文件名，不含路径分隔"
+                },
+                "args": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "透传给脚本的字符串位置参数，按序追加"
+                },
+                "with": {
+                    "type": "string",
+                    "description": "（仅 .py）uv 附加依赖，如 \"python-pptx\""
+                }
+            },
+            "required": ["skill", "script"]
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        // 可能写 workspace 产物，串行调度
+        false
+    }
+
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let skill = match args.get("skill").and_then(|v| v.as_str()) {
+            Some(s) => s,
+            None => return ToolResult::error(&ctx.session_id, "缺少 skill 参数"),
+        };
+        let script = match args.get("script").and_then(|v| v.as_str()) {
+            Some(s) => s,
+            None => return ToolResult::error(&ctx.session_id, "缺少 script 参数"),
+        };
+        let aargs: Vec<String> = args
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let with = args.get("with").and_then(|v| v.as_str());
+
+        // 白名单1：catalog 内技能 → base_dir
+        let manager = match &ctx.skills {
+            Some(m) => m.clone(),
+            None => {
+                return ToolResult::error(&ctx.session_id, "run_skill_script 未接线（缺少技能管理器）");
+            }
+        };
+        let meta = match manager.get_meta(skill) {
+            Some(m) => m,
+            None => return ToolResult::error(&ctx.session_id, format!("未知技能：{skill}")),
+        };
+        let base_dir = Path::new(&meta.base_dir);
+
+        // 白名单2：scripts/ 一层深文件
+        let script_path = match resolve_script(base_dir, script) {
+            Ok(p) => p,
+            Err(e) => return ToolResult::error(&ctx.session_id, e),
+        };
+
+        // MUST1：命令路由 + argv 数组
+        let routed = match command_for(&script_path, &aargs, with) {
+            Ok(c) => c,
+            Err(e) => return ToolResult::error(&ctx.session_id, e),
+        };
+
+        match run_command(&routed, &ctx.workspace).await {
+            Ok(text) => ToolResult::ok(&ctx.session_id, text),
+            Err(e) => ToolResult::error(&ctx.session_id, format!("脚本执行失败：{e}")),
+        }
+    }
+}
+
+/// 解析并校验 skill 脚本路径（MUST2 文件白名单）。
+///
+/// - `script` 必须是简单文件名：不含 `/`、不含 `..`
+/// - 目标 = base_dir/scripts/<script>，必须真实存在此文件
+/// - canonicalize 后必须仍位于 scripts/ 一层深内（拒绝软链逃逸 / 子目录 / 越界）
+pub(crate) fn resolve_script(base_dir: &Path, script: &str) -> Result<PathBuf, String> {
+    let file_name = validate_single_component(script)?;
+
+    let scripts_dir = base_dir.join("scripts");
+    let candidate = scripts_dir.join(file_name);
+    if !candidate.is_file() {
+        return Err(format!(
+            "脚本不存在：{file_name}（须位于 {}/scripts/ 下）",
+            base_dir.display()
+        ));
+    }
+
+    let real = candidate
+        .canonicalize()
+        .map_err(|e| format!("脚本解析失败：{e}"))?;
+    let scripts_real = scripts_dir
+        .canonicalize()
+        .map_err(|e| format!("scripts 目录解析失败：{e}"))?;
+
+    // 双保险：位于 scripts 内且为直接子文件（一层深，拒绝子目录）
+    let parent_matches = real.parent() == Some(&scripts_real);
+    if real.starts_with(&scripts_real) && parent_matches {
+        Ok(real)
+    } else {
+        Err("脚本路径越界：仅允许 skill/scripts/ 一层深内文件".to_string())
+    }
+}
+
+/// 校验简单文件名：仅一个顶层组件，非 "." / ".." / 空
+fn validate_single_component(name: &str) -> Result<&str, String> {
+    let path = Path::new(name);
+    let mut comps = path.components();
+    if comps.next().is_none() {
+        return Err("脚本名为空".to_string());
+    }
+    if comps.next().is_some() {
+        return Err(format!("脚本名含路径分隔，仅允许文件名：{name}"));
+    }
+    let file = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if file.is_empty() || file == "." || file == ".." {
+        return Err(format!("非法脚本名：{name}"));
+    }
+    Ok(file)
+}
+
+/// 按扩展名路由脚本到白名单命令，构造结构化 argv（MUST1）。
+///
+/// - `.py`   → `uv run [--with <with>] <script> <args...>`
+/// - `.sh`   → `bash <script> <args...>`
+/// - `.swift`→ `swift <script> <args...>`
+/// - 其它    → Err
+pub(crate) fn command_for(
+    script_path: &Path,
+    args: &[String],
+    with: Option<&str>,
+) -> Result<RoutedCommand, String> {
+    let ext = script_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let script_arg = script_path.to_string_lossy().into_owned();
+
+    let (program, mut argv) = match ext {
+        "py" => {
+            let mut argv = vec!["run".to_string()];
+            if let Some(w) = with {
+                // with 仅允许单个 uv 包名（字母/数字/'-'/'_'/'.'），拒绝空白与 shell 元字符，防注入
+                if !w
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
+                {
+                    return Err("with 参数含非法字符（仅允许单个包名）".to_string());
+                }
+                argv.push("--with".to_string());
+                argv.push(w.to_string());
+            }
+            argv.push(script_arg);
+            (String::from("uv"), argv)
+        }
+        "sh" => (String::from("bash"), vec![script_arg]),
+        "swift" => (String::from("swift"), vec![script_arg]),
+        _ => return Err(format!("不支持的脚本类型：.{ext}（允许 py/sh/swift）")),
+    };
+
+    debug_assert!(ALLOWED_PROGRAMS.contains(&program.as_str()), "命令路由必须落在白名单内");
+
+    // 透传参数全部作为位置参数追加（从不出现在 shell 拼接中）
+    for a in args {
+        argv.push(a.clone());
+    }
+    Ok(RoutedCommand { program, argv })
+}
+
+/// 执行路由好的命令，返回截断后的合并输出（失败含 stderr）。
+///
+/// - CWD = workspace（产物落 workspace，符合 MUST3）
+/// - CWD 不设在 skill 目录 → 工具自身不写 skill 目录
+/// - 超时 SKILL_TIMEOUT
+pub(crate) async fn run_command(
+    routed: &RoutedCommand,
+    workspace: &Path,
+) -> anyhow::Result<String> {
+    let mut cmd = Command::new(&routed.program);
+    cmd.args(&routed.argv) // 关键：argv 数组，绝不 .shell()
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("无法启动 {}：{e}", routed.program))?;
+
+    let output = tokio::time::timeout(SKILL_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| anyhow::anyhow!("脚本执行超时（{} 秒）", SKILL_TIMEOUT.as_secs()))??;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if output.status.success() {
+        Ok(truncate(&stdout))
+    } else {
+        anyhow::bail!(
+            "{}",
+            truncate(&format!("{}\n--- stderr ---\n{}", stdout, stderr))
+        )
+    }
+}
+
+/// 截断输出（复用 tool/builtin 的公共截断函数，不新造）
+fn truncate(s: &str) -> String {
+    crate::agent::tool::builtin::truncate_text(s, MAX_OUTPUT_BYTES)
+}

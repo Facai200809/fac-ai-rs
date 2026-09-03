@@ -450,6 +450,7 @@ pub(crate) async fn build_skills(
     {
         Ok(manager) => {
             manager.register_activator(registry);
+            manager.register_skill_script(registry);
             Ok(Some(manager))
         }
         Err(e) => {
@@ -476,6 +477,7 @@ pub(crate) async fn build_skills_for_bound(
         cfg.agent.skill_max_catalog,
     ));
     manager.register_activator(registry);
+    manager.register_skill_script(registry);
     Ok(Some(manager))
 }
 
