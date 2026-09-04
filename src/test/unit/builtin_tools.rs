@@ -672,15 +672,6 @@ fn edit_file行区间非法范围报错() {
     assert!(EditFileTool::apply_line_range("l1\nl2\n", 1, 9, "X").is_err());
 }
 
-// ─── EditFileTool 产物标记（ADR-034 决策 4：以 trait 标记而非工具名比较）───
-
-#[test]
-fn edit_file声明产物产出() {
-    let tool = EditFileTool;
-    assert!(!tool.is_terminal());
-    assert!(tool.produces_artifact(), "edit_file 首次写入/覆盖登记都应触发产物登记");
-}
-
 // ════════════════════════════════════════════════════════════════
 // 普通工具 is_terminal 默认值测试
 // ════════════════════════════════════════════════════════════════

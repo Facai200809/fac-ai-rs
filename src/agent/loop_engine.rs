@@ -136,11 +136,25 @@ pub struct LoopEngine {
     /// 协作式停止协调器（持久化模式经 enable_cancel 注入；纯内存模式为 None）
     cancel: Option<Arc<crate::agent::cancel::RunCancel>>,
 
-    // ── 产物覆盖登记去重（ADR-034）──
-    /// 本 run 已登记产物（workspace 相对路径）集合——区分"首次登记 / 覆盖登记"。
-    /// 持久化模式在 run 启动时从会话当前 artifacts 初始化；内存模式为空 → 全部按首次登记。
-    /// 用 StdMutex 保证 `&self` 内可变（register_written_artifact 以 `&self` 被调用）。
-    artifact_seen: StdMutex<std::collections::HashSet<String>>,
+    // ── batch 末 workspace walker 产物比对基线（ADR-028 决策 5 修订）──
+    /// 会话当前已登记产物列表（对 `chat_conversations.artifacts` 的内存镜像）。
+    /// 持久化模式在 `run()` 启动时从 store 加载；内存模式从空开始随 batch 累积。
+    /// 每个 batch 结束后 walker 依据它判定文件「新增 → artifact-file-written」或
+    /// 「更新（size 变化）→ artifact-updated」，合并后写回 store 并更新本镜像。
+    /// 用 StdMutex 保证 `&self` 内可变（walker 以 `&self` 被调用）。
+    artifact_state: StdMutex<Vec<ConversationArtifact>>,
+}
+
+/// batch 末 workspace walker 扫描到的单个产物变更（新增 / 更新，ADR-028 决策 5 修订）
+struct ArtifactChange {
+    /// 是新增（true，发 `artifact-file-written`）还是更新（false，size 变化 → `artifact-updated`）
+    is_new: bool,
+    /// workspace 相对路径
+    path: String,
+    /// 文件扩展名（去点小写）
+    suffix: String,
+    /// 文件大小智能单位字符串
+    size: String,
 }
 
 impl LoopEngine {
@@ -181,7 +195,7 @@ impl LoopEngine {
             mcp_assembled: AtomicBool::new(false),
             mcp_bound: None,
             cancel: None,
-            artifact_seen: StdMutex::new(std::collections::HashSet::new()),
+            artifact_state: StdMutex::new(Vec::new()),
         }
     }
 
@@ -330,11 +344,9 @@ impl LoopEngine {
             // 窗口裁剪已废弃（改为 LLM 摘要压缩），此处加载全部消息供压缩预估
             let restore = store.load_checkpoint(10_000).await?;
             session.restore_from_snapshot(restore);
-            // ADR-034：用会话当前已登记产物路径初始化"覆盖登记"判定集合
-            let paths = store.load_artifact_paths().await?;
-            if !paths.is_empty() {
-                self.artifact_seen.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
-            }
+            // ADR-028 修订：以会话当前已登记产物列表初始化 batch 末 walker 的比对基线
+            let artifacts = store.load_artifacts().await?;
+            *self.artifact_state.lock().unwrap_or_else(|e| e.into_inner()) = artifacts;
         }
 
         // ── 入口安全点（ADR-025 决策 5：原子 DEL 判定 + 清除合一，pending/claimed 窗口闭合）──
@@ -511,6 +523,19 @@ impl LoopEngine {
 
         // seed_messages：首轮 StepEnd checkpoint 纳入用户输入（唯一写入口）
         let outcome = self.run_inner(session, seed_messages).await?;
+
+        // ── batch 末 workspace walker（ADR-028 决策 5 修订）──
+        // 成功路径（Completed / BudgetExhausted）执行：解耦 write_file 绑定，统一递归扫描
+        // workspace（.agents 除外）派发产物事件 / 消息。失败 / 挂起 / 停止不扫描，
+        // 避免为未完成批次生成产物。walker 失败仅 warn（产物可由后续 batch 重扫），不阻断收口。
+        if matches!(
+            outcome,
+            LoopOutcome::Completed { .. } | LoopOutcome::BudgetExhausted { .. }
+        ) {
+            if let Err(e) = self.run_artifact_walker(session).await {
+                tracing::warn!(error = %e, "batch 末 workspace walker 执行失败");
+            }
+        }
 
         // ── 补发终态事件（确保 SSE 连接正常关闭）──
         // 按 outcome 类型分三种终态事件路径：
@@ -762,115 +787,141 @@ impl LoopEngine {
         message_id
     }
 
-    /// 解析单个工具结果是否满足「产物完整成功」并推导 workspace 相对路径（ADR-028 决策 5）
+    /// 迭代式递归扫描 workspace（排除 `.agents` 目录），返回白名单文件清单（按相对路径排序）
     ///
-    /// 完整成功判定：工具声明 `produces_artifact()` && `!is_error` && `!suspended`
-    /// （挂起 = 写未发生，不得登记）。
-    ///
-    /// 返回 `Some(相对路径)` 时调用方执行三动作；返回 `None` 的情形：
-    /// 非产物工具 / 结果错误 / 结果挂起 / 无 path 参数 / 路径无法归一为 workspace 相对路径
-    /// （越界路径——工具层已拒绝，理论上不会到达，仅 warn 不登记，ADR-028 Q3）。
-    fn artifact_rel_path(
-        &self,
-        tool_calls: &[ToolCall],
-        result: &ToolResult,
-        session: &Session,
-    ) -> Option<String> {
-        // 工具名按 tool_use_id 从本轮调用清单关联（ToolResult 不携带名称）
-        let tool_name = tool_calls
-            .iter()
-            .find(|c| c.id == result.tool_use_id)
-            .map(|c| c.name.as_str())
-            .unwrap_or("tool");
-        // trait 标记判定产物工具身份（loop_engine 不硬编码工具名）
-        let is_artifact_producer = self
-            .registry
-            .get(tool_name)
-            .map(|t| t.produces_artifact())
-            .unwrap_or(false);
-        if !is_artifact_producer || result.is_error || result.suspended {
-            return None;
+    /// - 跳过 `.agents/`：绑定技能沙箱等系统文件不计入产物（ADR-028 决策 5 修订）
+    /// - 仅收集 [`is_allowed_artifact_extension`] 白名单类型文件，与 media 读取口径一致
+    /// - 不存在的目录 / 无权限目录静默跳过（不阻断 batch 收口）
+    /// - 用显式栈迭代（避免 async 递归的 Box 未来），结果排序保证遍历顺序确定（测试可断言）
+    async fn collect_artifact_files(root: &std::path::Path) -> Vec<String> {
+        use crate::shared::schema::artifact::is_allowed_artifact_extension;
+        let mut out = Vec::new();
+        let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(e) => e,
+                Err(_) => continue, // 目录不存在 / 无权限 → 静默跳过，不阻断 batch
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                // 跳过 .agents 内部（绑定技能沙箱等系统文件不计产物）
+                if name == ".agents" {
+                    continue;
+                }
+                let path = entry.path();
+                let meta = match entry.metadata().await {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if meta.is_dir() {
+                    stack.push(path);
+                } else if meta.is_file() {
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        let rel = rel.to_string_lossy().into_owned();
+                        if is_allowed_artifact_extension(&rel) {
+                            out.push(rel);
+                        }
+                    }
+                }
+            }
         }
-        let path = tool_calls
-            .iter()
-            .find(|c| c.id == result.tool_use_id)
-            .and_then(|c| c.args.get("path"))
-            .and_then(|v| v.as_str())?;
-        // 相对路径推导（shared 路径工具，write_file/read_file/ls_dir 与 media 路由共用一套）
-        let rel = crate::shared::schema::artifact::workspace_relative_path(&session.workspace, path);
-        if rel.is_none() {
-            tracing::warn!(path, "write_file 产物路径无法归一为 workspace 相对路径，跳过产物登记");
-        }
-        rel
+        out.sort();
+        out
     }
 
-    /// write_file / edit_file 完整成功后的产物登记（ADR-028 决策 5 + ADR-034 覆盖去重）
-    ///
-    /// 完整成功判定与相对路径推导见 [`artifact_rel_path`]——产物工具完整成功后调用本函数。
-    ///
-    /// 按 `artifact_seen` 区分首次登记 / 覆盖登记（ADR-034 决策 1）：
-    /// ① **首次登记**（该 path 此前未登记）：
-    ///    发 `artifact-file-written` 事件（即时，Custom→RAW）+ 追加 assistant artifact 消息
-    ///    + 收集产物索引；
-    /// ② **覆盖登记**（已登记过该 path，再次 write_file / edit_file）：不发消息（消息层无重名），
-    ///    仅发 `artifact-updated` 事件（payload 同构）+ 收集产物索引（落库按 path 去重替换，见 store）。
-    ///
-    /// 事件都复用既有 Custom→RAW 通道，零新 wire 类型（编码规则 §13）；suffix/size 与事件同源。
-    async fn register_written_artifact(
-        &self,
-        session: &mut Session,
-        rel_path: &str,
-        batch: usize,
-        turn: usize,
-        delta_messages: &mut Vec<(Message, Option<i32>, Option<i32>)>,
-        delta_artifacts: &mut Vec<ConversationArtifact>,
-    ) {
-        // 元数据：文件类型后缀 + 文件大小（磁盘实际字节数 → 智能单位字符串）
-        let suffix = crate::shared::schema::artifact::file_suffix(rel_path);
-        let size = match tokio::fs::metadata(session.workspace.join(rel_path)).await {
-            Ok(md) => crate::shared::schema::artifact::format_file_size(md.len()),
-            Err(e) => {
-                // 正常不应发生（write_file 刚完整写入）；仅 warn 并回退 0B，不阻断登记
-                tracing::warn!(path = rel_path, error = %e, "产物文件 stat 失败，size 回退 0B");
-                "0B".into()
+    async fn run_artifact_walker(&self, session: &mut Session) -> anyhow::Result<()> {
+        use crate::shared::schema::artifact::{
+            file_suffix, format_file_size, ARTIFACT_EVENT_SOURCE, ARTIFACT_EVENT_TYPE,
+            ARTIFACT_EVENT_UPDATED_TYPE,
+        };
+
+        // 现有产物基线（对 conversation.artifacts 的内存镜像）+ 按其顺序合并
+        let mut merged =
+            self.artifact_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+        // ① 扫描 → 比对 → 归类（新增 / 更新）
+        let mut changes: Vec<ArtifactChange> = Vec::new();
+        for rel in Self::collect_artifact_files(&session.workspace).await {
+            let suffix = file_suffix(&rel);
+            let size = match tokio::fs::metadata(session.workspace.join(&rel)).await {
+                Ok(md) => format_file_size(md.len()),
+                Err(_) => "0B".into(), // stat 失败回退 0B，不阻断
+            };
+            match merged.iter().position(|a| a.path == rel) {
+                // 未登记 → 新增（首次）
+                None => {
+                    changes.push(ArtifactChange {
+                        is_new: true,
+                        path: rel.clone(),
+                        suffix: suffix.clone(),
+                        size: size.clone(),
+                    });
+                    merged.push(ConversationArtifact {
+                        path: rel,
+                        suffix,
+                        size,
+                    });
+                }
+                // 已登记 → size 变化则更新（覆盖），否则无变化跳过
+                Some(idx) => {
+                    if merged[idx].size != size {
+                        changes.push(ArtifactChange {
+                            is_new: false,
+                            path: rel,
+                            suffix: suffix.clone(),
+                            size: size.clone(),
+                        });
+                        merged[idx] = ConversationArtifact {
+                            path: merged[idx].path.clone(),
+                            suffix,
+                            size,
+                        };
+                    }
+                }
             }
-        };
+        }
 
-        // ADR-034 覆盖判定：insert 返回 true 表示首次出现
-        let is_new = self.artifact_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(rel_path.to_string());
+        if changes.is_empty() {
+            return Ok(());
+        }
 
-        // ① 事件（即时）：复用既有 Custom→RAW 通道。首次发 artifact-file-written，覆盖发 artifact-updated
-        let event_type = if is_new {
-            crate::shared::schema::artifact::ARTIFACT_EVENT_TYPE
-        } else {
-            crate::shared::schema::artifact::ARTIFACT_EVENT_UPDATED_TYPE
-        };
-        self.emit_event(AgentStreamEvent::Custom {
-            source: crate::shared::schema::artifact::ARTIFACT_EVENT_SOURCE.into(),
-            event_type: event_type.into(),
-            payload: serde_json::json!({
-                "path": rel_path,
-                "suffix": suffix,
-                "size": size,
-            }),
-        })
-        .await;
+        let batch = session.budget.batch as i32;
+        let turn = session.budget.turns.saturating_sub(1) as i32;
 
-        // ② 消息：仅首次登记新增 assistant artifact 消息（覆盖登记不新增 → messages 无重名）。
-        //    坐标与轮次一致、与 tool_result 同批落库。
-        if is_new {
+        // ② 每个变更文件：发一条 RAW 事件 + 一条 assistant artifact 消息（同一 (batch, turn) 坐标）
+        let mut delta: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
+        for c in &changes {
+            let event_type = if c.is_new {
+                ARTIFACT_EVENT_TYPE
+            } else {
+                ARTIFACT_EVENT_UPDATED_TYPE
+            };
+            self.emit_event(AgentStreamEvent::Custom {
+                source: ARTIFACT_EVENT_SOURCE.into(),
+                event_type: event_type.into(),
+                payload: serde_json::json!({
+                    "path": c.path,
+                    "suffix": c.suffix,
+                    "size": c.size,
+                }),
+            })
+            .await;
+
             let msg =
-                Message::assistant_artifact(rel_path, &suffix, &size).with_coord(batch as i32, turn as i32);
-            delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
+                Message::assistant_artifact(&c.path, &c.suffix, &c.size).with_coord(batch, turn);
+            delta.push((msg.clone(), Some(batch), Some(turn)));
             session.append(msg);
         }
 
-        // ③ 收集：随本步 StepEnd checkpoint 写入 conversations.artifacts（store 落库按 path 覆盖）
-        delta_artifacts.push(ConversationArtifact {
-            path: rel_path.to_string(),
-            suffix,
-            size,
-        });
+        // ③ 落库（持久化模式）：产物消息 + 会话 artifacts 全量覆盖，与 checkpoint 互不干扰
+        if let Some(ref store) = self.store {
+            store.persist_artifact_batch(&delta, &merged).await?;
+        }
+
+        // ④ 更新内存镜像，供后续 batch 继续比对
+        *self.artifact_state.lock().unwrap_or_else(|e| e.into_inner()) = merged;
+        Ok(())
     }
 
     /// 消费恢复决策并重放挂起调用（演进重构步骤 5）
@@ -900,8 +951,6 @@ impl LoopEngine {
 
         let mut messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         let mut execs: Vec<ToolExecRecord> = Vec::new();
-        // 本轮重放产生的产物（随 persist_step 同事务追加，ADR-028 决策 5 replay 路径）
-        let mut artifact_paths: Vec<ConversationArtifact> = Vec::new();
         let mut remaining: Vec<SuspendedCall> = Vec::new();
 
         // 先克隆挂起清单，避免与 session.append 的可变借用冲突
@@ -922,25 +971,6 @@ impl LoopEngine {
                         messages.push((msg.clone(), Some(batch as i32), Some(turn)));
                         session.append(msg);
                         execs.append(&mut exec_recs);
-
-                        // ADR-028 扩展：replay 重放 write_file 完整成功 → 三动作
-                        // （文件确实被重新完整写入，产物登记语义一致，复用 register_written_artifact）
-                        let call_ref = [ToolCall {
-                            id: call.tool_use_id.clone(),
-                            name: call.tool_name.clone(),
-                            args: call.args.clone(),
-                        }];
-                        if let Some(rel) = self.artifact_rel_path(&call_ref, &result, session) {
-                            self.register_written_artifact(
-                                session,
-                                &rel,
-                                batch,
-                                turn as usize,
-                                &mut messages,
-                                &mut artifact_paths,
-                            )
-                            .await;
-                        }
                     }
                 }
                 Some(ResumePlan::UseResult(value)) => {
@@ -1000,7 +1030,7 @@ impl LoopEngine {
             None
         };
         let status = if still_suspended { "waiting" } else { "running" };
-        self.persist_step(session, messages, execs, artifact_paths, status, state)
+        self.persist_step(session, messages, execs, Vec::new(), status, state)
             .await?;
 
         // 消费决策（软删）
@@ -1190,9 +1220,8 @@ impl LoopEngine {
             let mut delta_messages: Vec<(Message, Option<i32>, Option<i32>)> =
                 std::mem::take(&mut seed_messages);
             let mut delta_execs: Vec<ToolExecRecord> = Vec::new();
-            // 本轮新增产物（write_file 三动作收集，随本步 StepEnd checkpoint 追加，
-            // ADR-028 决策 5；与 delta_messages 同生命周期，每轮新建、StepEnd 消费）
-            let mut delta_artifacts: Vec<ConversationArtifact> = Vec::new();
+            // 本轮产物已不再在此即时登记——统一由 batch 末 workspace walker 扫描派发
+            // （ADR-028 决策 5 修订，解耦 write_file 绑定）。
             delta_messages.push((assistant_msg.clone(), Some(batch as i32), Some(turn as i32)));
 
             session.append(assistant_msg);
@@ -1206,7 +1235,7 @@ impl LoopEngine {
                     session,
                     delta_messages,
                     delta_execs,
-                    std::mem::take(&mut delta_artifacts),
+                    Vec::new(),
                     "running",
                     None,
                 )
@@ -1222,7 +1251,7 @@ impl LoopEngine {
                     session,
                     delta_messages,
                     delta_execs,
-                    std::mem::take(&mut delta_artifacts),
+                    Vec::new(),
                     "running",
                     None,
                 )
@@ -1240,7 +1269,7 @@ impl LoopEngine {
                     session,
                     delta_messages,
                     delta_execs,
-                    std::mem::take(&mut delta_artifacts),
+                    Vec::new(),
                     "running",
                     None,
                 )
@@ -1285,29 +1314,14 @@ impl LoopEngine {
                     .unwrap_or_default();
                 tracing::info!(n = suspended_calls.len(), "工具挂起，run 进入 Waiting");
 
-                // ⚠️ 挂起批次边界（用户决策 Q2 答复，2026-08-16）：return 前先行补登记——
-                // 对已成功完成的非挂起产物结果（write_file 成功 + 同批其他工具挂起）执行三动作：
-                // 事件即时发，artifact 消息 / artifacts 随 waiting checkpoint 落库；
-                // 该轮 tool_result 消息按既有 HITL 语义不注入（artifact 消息与 tool_result 在历史中不对称）。
-                for result in &tool_results {
-                    if let Some(rel) = self.artifact_rel_path(&response.tool_calls, result, session) {
-                        self.register_written_artifact(
-                            session,
-                            &rel,
-                            batch,
-                            turn,
-                            &mut delta_messages,
-                            &mut delta_artifacts,
-                        )
-                        .await;
-                    }
-                }
+                // ⚠️ 挂起批次边界：waiting checkpoint 落库（产物已不再即时登记——
+                // 解耦 write_file 绑定后，产物统一由 batch 末 walker 扫描；挂起批次不扫描）。
 
                 self.persist_step(
                     session,
                     delta_messages,
                     delta_execs,
-                    std::mem::take(&mut delta_artifacts),
+                    Vec::new(),
                     "waiting",
                     Some(serde_json::json!({ "suspended_calls": suspended_calls })),
                 )
@@ -1347,21 +1361,6 @@ impl LoopEngine {
 
                 delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                 session.append(msg);
-
-                // ── ADR-028：write_file 完整成功 → 产物三动作 ──
-                // 完整成功判定：工具声明 produces_artifact() && !is_error && !suspended
-                // （suspended 结果在挂起检测分支提前 return，此处防御性再查一次）
-                if let Some(rel) = self.artifact_rel_path(&response.tool_calls, result, session) {
-                    self.register_written_artifact(
-                        session,
-                        &rel,
-                        batch,
-                        turn,
-                        &mut delta_messages,
-                        &mut delta_artifacts,
-                    )
-                    .await;
-                }
             }
 
             // ── 终止工具检查（ADR-027：落库 + 物化）──
@@ -1419,7 +1418,7 @@ impl LoopEngine {
                             session,
                             delta_messages,
                             delta_execs,
-                            std::mem::take(&mut delta_artifacts),
+                            Vec::new(),
                             "running",
                             None,
                         )
@@ -1439,7 +1438,7 @@ impl LoopEngine {
                 session,
                 delta_messages,
                 delta_execs,
-                std::mem::take(&mut delta_artifacts),
+                Vec::new(),
                 "running",
                 None,
             )

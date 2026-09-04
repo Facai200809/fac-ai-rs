@@ -52,6 +52,7 @@
 | 034 | [产物路径去重与 edit_file 编辑工具](./034-artifact-path-dedup-edit-file.md) | Accepted | 2026-09-02 | 产物按path去重/覆盖+artifact-updated事件+edit_file精准编辑（修订028决策5） |
 | 035 | [Skill 捆绑脚本可信执行工具](./035-skill-script-execution-tool.md) | Accepted | 2026-09-02 | 新增 run_skill_script 本机直跑可信脚本，三 MUST 锁边界 |
 | 036 | [Skill 导入改为 zip 异步队列](./036-skill-zip-async-import.md) | Accepted | 2026-09-03 | skill 上传改 zip+PG队列异步，复用 ADR-014，非阻塞 |
+| 037 | [产物解耦 write_file 改 workspace walker](./037-artifact-workspace-walker.md) | Accepted | 2026-09-04 | 删 produces_artifact，batch 末 walker 扫描派发产物事件/消息/索引 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

@@ -112,9 +112,9 @@ impl Tool for EchoTool {
     }
 }
 
-/// 有状态工具——read_only = false（模拟 write_file：产物工具标记 + path 参数）
+/// 有状态工具——read_only = false（模拟 write_file：path 参数）
 ///
-/// 真实写入 workspace 落盘（对齐 WriteFileTool 行为），让 register_written_artifact
+/// 真实写入 workspace 落盘（对齐 WriteFileTool 行为），让 batch 末 workspace walker
 /// 能 stat 到文件大小（suffix/size 断言才有意义）。
 struct StatefulTool;
 
@@ -128,10 +128,6 @@ impl Tool for StatefulTool {
     }
     fn schema(&self) -> serde_json::Value {
         json!({"type": "object", "properties": {}})
-    }
-    /// 产物产出工具标记——完整成功后 LoopEngine 触发三动作（ADR-028 决策 5）
-    fn produces_artifact(&self) -> bool {
-        true
     }
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         match args["path"].as_str() {
@@ -165,9 +161,6 @@ impl Tool for FailingWriteTool {
     }
     fn schema(&self) -> serde_json::Value {
         json!({"type": "object", "properties": {}})
-    }
-    fn produces_artifact(&self) -> bool {
-        true
     }
     async fn call(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         ToolResult::error("test_call", "写入失败：磁盘错误")
@@ -1935,12 +1928,12 @@ async fn write_file成功触发产物三动作() {
         "事件应携带 suffix/size 元数据"
     );
 
-    // ② session.history 含 assistant artifact 消息，坐标 = (batch=1, turn=0)
+    // ② session.history 含 assistant artifact 消息，坐标 = (batch=1, batch 末 turn)
     let arts = artifact_messages(&session.history);
     assert_eq!(arts.len(), 1, "应恰好一条 artifact 消息");
     assert_eq!(arts[0].0, "data.json");
     assert_eq!(arts[0].1, Some(1), "artifact 消息 batch 坐标应为 1");
-    assert_eq!(arts[0].2, Some(0), "artifact 消息 turn 坐标应为 0");
+    assert_eq!(arts[0].2, Some(1), "walker 坐标取 batch 末轮（turns-1）");
     // 消息块与事件同源：suffix/size 一致
     assert_eq!(
         artifact_message_meta(&session.history),
@@ -2085,6 +2078,157 @@ async fn 一轮多次write_file各自登记() {
             ("a.json".to_string(), "json".to_string(), "1B".to_string()),
             ("sub/b.html".to_string(), "html".to_string(), "1B".to_string()),
         ]
+    );
+}
+
+// ════════════════════════════════════════════════════════════════
+// batch 末 workspace walker（ADR-028 决策 5 修订：解耦 write_file 绑定）
+// ════════════════════════════════════════════════════════════════
+
+/// 非 write_file 的落盘工具——验证 walker 不依赖 write_file 绑定也能发现产物
+struct CustomWriterTool;
+
+#[async_trait::async_trait]
+impl Tool for CustomWriterTool {
+    fn name(&self) -> &str {
+        "custom_writer"
+    }
+    fn description(&self) -> &str {
+        "自定义落盘"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let path = args["path"].as_str().unwrap_or("out.json");
+        let content = args["content"].as_str().unwrap_or("");
+        if let Some(full) = crate::shared::schema::artifact::resolve_workspace_path(&ctx.workspace, path) {
+            let _ = tokio::fs::write(&full, content).await;
+            ToolResult::ok(&ctx.session_id, "写入成功")
+        } else {
+            ToolResult::error(&ctx.session_id, "路径越界")
+        }
+    }
+}
+
+/// 从事件流中筛选覆盖更新产物事件（Custom artifact-updated）
+fn artifact_updated_events(events: &[AgentStreamEvent]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentStreamEvent::Custom {
+                source,
+                event_type,
+                payload,
+            } if source == "artifact" && event_type == "artifact-updated" => {
+                let path = payload.get("path").and_then(|v| v.as_str())?.to_string();
+                let suffix = payload.get("suffix").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let size = payload.get("size").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                Some((path, suffix, size))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn 非write_file工具落盘_walker统一扫描派发() {
+    // custom_writer（无任何产物绑定）写入 report.md → batch 结束 walker 派发产物事件/消息
+    let provider = MockProvider::new(vec![
+        tool_use(vec![ToolCall {
+            id: "call_c".into(),
+            name: "custom_writer".into(),
+            args: json!({ "path": "report.md", "content": "x" }),
+        }]),
+        end_turn("完成"),
+    ]);
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(CustomWriterTool));
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        registry,
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+    session.ensure_workspace().await.unwrap();
+
+    let outcome = engine.run(&mut session, "生成报告").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    // 不依赖 write_file 绑定，walker 扫描到 report.md → 一条 artifact-file-written + 一条消息
+    assert_eq!(
+        artifact_events(&sink.snapshot()),
+        vec!["report.md".to_string()],
+        "非 write_file 工具落盘也应被 walker 捕捉"
+    );
+    assert_eq!(artifact_messages(&session.history).len(), 1);
+}
+
+#[tokio::test]
+async fn walker_文件size变化_发更新事件() {
+    // 同一 engine+session 两批：先登记 rpt.md（5B），再改内容（11B）→ 第二批发 artifact-updated
+    let provider = MockProvider::new(vec![end_turn("批1"), end_turn("批2")]);
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(provider),
+        ToolRegistry::new(),
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+    session.ensure_workspace().await.unwrap();
+    tokio::fs::write(session.workspace.join("rpt.md"), "hello").await.unwrap();
+
+    let o1 = engine.run(&mut session, "批1").await.unwrap();
+    assert!(matches!(o1, LoopOutcome::Completed { .. }));
+    assert_eq!(artifact_events(&sink.snapshot()), vec!["rpt.md".to_string()], "首批登记为新增");
+
+    // 改写同一文件（5B → 11B），第二批 → artifact-updated + 新增一条消息
+    tokio::fs::write(session.workspace.join("rpt.md"), "hello world").await.unwrap();
+    let o2 = engine.run(&mut session, "批2").await.unwrap();
+    assert!(matches!(o2, LoopOutcome::Completed { .. }));
+
+    assert_eq!(
+        artifact_updated_events(&sink.snapshot()),
+        vec![("rpt.md".to_string(), "md".to_string(), "11B".to_string())],
+        "size 变化应发 artifact-updated 覆盖事件"
+    );
+    // 首批 1 条 + 第二批 1 条 = 2 条 artifact 消息（更新也发消息）
+    assert_eq!(artifact_messages(&session.history).len(), 2);
+}
+
+#[tokio::test]
+async fn walker_排除agents与非白名单() {
+    let sink = Arc::new(RecordingSink::new());
+    let engine = LoopEngine::new(
+        Box::new(MockProvider::new(vec![end_turn("完成")])),
+        ToolRegistry::new(),
+        HookEngine::new(),
+        None,
+        sink.clone(),
+        ContextConfig::default(),
+    );
+    let mut session = make_session(50);
+    session.ensure_workspace().await.unwrap();
+    // .agents 内的白名单 md → 排除；非白名单 txt → 排除；白名单 json → 收录
+    tokio::fs::create_dir_all(session.workspace.join(".agents/skills/x")).await.unwrap();
+    tokio::fs::write(session.workspace.join(".agents/skills/x/note.md"), "skill").await.unwrap();
+    tokio::fs::write(session.workspace.join("notes.txt"), "plain").await.unwrap();
+    tokio::fs::write(session.workspace.join("out.json"), "{}").await.unwrap();
+
+    let outcome = engine.run(&mut session, "扫描").await.unwrap();
+    assert!(matches!(outcome, LoopOutcome::Completed { .. }));
+
+    assert_eq!(
+        artifact_events(&sink.snapshot()),
+        vec!["out.json".to_string()],
+        "应排除 .agents 内部与非白名单文件"
     );
 }
 

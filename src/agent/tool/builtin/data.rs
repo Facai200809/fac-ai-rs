@@ -153,8 +153,8 @@ impl Tool for LsDirTool {
 /// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / svg）
 ///
 /// 将内容写入 workspace 内的指定路径。workspace 从 [`ToolContext`] 动态获取。
-/// 完整成功后由 LoopEngine 触发产物三动作（ADR-028 决策 5）——
-/// 本工具声明 `produces_artifact() = true` 并写入白名单类型文件。
+/// 产物事件 / 消息不在此处即时登记——由 LoopEngine 每批 batch 结束后的
+/// workspace walker 统一扫描派发（ADR-028 决策 5 修订，解耦 write_file 绑定）。
 pub struct WriteFileTool;
 
 #[async_trait::async_trait]
@@ -187,11 +187,6 @@ impl Tool for WriteFileTool {
 
     fn read_only(&self) -> bool {
         false // 有状态，串行
-    }
-
-    /// 产物产出工具标记——完整成功后 LoopEngine 触发三动作（ADR-028 决策 5）
-    fn produces_artifact(&self) -> bool {
-        true
     }
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -247,9 +242,9 @@ impl Tool for WriteFileTool {
 /// ① **查找替换**：传 `old` + `new`，`old` 必须命中（否则报错），`replace_all` 控制全替换 / 仅首个；
 /// ② **行区间替换**：传 `start_line` + `end_line` + `new`（1-based、含端点），将这几行替换为 `new`（可为多行，空串即删行）。
 ///
-/// 完整成功后由 LoopEngine 触发产物登记——写入已登记路径走 `artifact-updated` 覆盖语义
-/// （步骤 2 产物去重），首次写入则走首次登记。声明 `produces_artifact() = true` 复用
-/// `write_file` 同套产物链路（ADR-034 决策 4：以 trait 标记而非工具名字符串比较）。
+/// 编辑产生的文件变化同样不在此处即时登记——由 LoopEngine 每批 batch 结束后的
+/// workspace walker 统一扫描派发（与 write_file 解耦产物绑定；文件 size 变化即触发
+/// `artifact-updated` 覆盖语义）。
 pub struct EditFileTool;
 
 #[async_trait::async_trait]
@@ -300,11 +295,6 @@ impl Tool for EditFileTool {
 
     fn read_only(&self) -> bool {
         false // 有状态，串行
-    }
-
-    /// 产物产出工具标记——完整成功后 LoopEngine 触发产物登记（覆盖走 artifact-updated）
-    fn produces_artifact(&self) -> bool {
-        true
     }
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
