@@ -154,7 +154,7 @@ HTTP Request
 > **消息 content 格式**：`content` 字段是结构化的 `Vec<ContentBlock>` 数组（JSONB 存储），
 > 不是扁平字符串。每个 block 有 `type` 标签（`text` / `tool_use` / `tool_result` / `reasoning` / `artifact`），
 > 支持一条消息同时含文本和工具调用。`reasoning` 块存储 DeepSeek thinking mode 的推理内容（多轮对话需回传 API）。
-> `artifact` 块为产物文件展示块（产物工具 write_file / edit_file 首次成功后登记，ADR-028 决策 5 + ADR-034——覆盖登记不新增消息），载荷含
+> `artifact` 块为产物文件展示块（产物工具落盘后由 batch 末 workspace walker 扫描比对统一派发，删除了 write_file 即时登记绑定，ADR-028 决策 5 + ADR-034 + ADR-037；更新也派发一条 artifact 消息），载荷含
 > `path`（workspace 相对路径）+ `suffix`（文件扩展名小写）+ `size`（智能单位大小字符串，如 `50B` / `32K` / `64M`）。
 > 详见 `shared/schema/chat::ContentBlock`。
 >
@@ -184,7 +184,7 @@ HTTP Request
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
-> `artifacts: Array<{ path: string; suffix?: string; size?: string }>`（会话级产物索引，`jsonb` 列映射，元素对齐 artifact 事件字段 `path` / `suffix` / `size`；产物工具（write_file / edit_file）成功后追加，落库按 `path` 去重覆盖——唯一 `path` 不重复，ADR-028 决策 5 修订 + ADR-034）。
+> `artifacts: Array<{ path: string; suffix?: string; size?: string }>`（会话级产物索引，`jsonb` 列映射，元素对齐 artifact 事件字段 `path` / `suffix` / `size`；由 batch 末 workspace walker 全量覆盖落库——每次以合并后全量替换 `conversations.artifacts`，天然按唯一 `path` 不重复，ADR-028 决策 5 修订 + ADR-034 + ADR-037）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
 >
 > **`agent_id` 响应字段**：Conversation 响应体含 `agent_id?: string`（雪花 ID 序列化为 string，ADR-015；`null` = 未绑定 agent）。绑定后该会话后续每轮 `/chat` 均按该 agent 装配（ADR-032 决策 1），不随输入变化。

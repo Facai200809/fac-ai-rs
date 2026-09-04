@@ -467,17 +467,25 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 
 - `whole`：TextEnd 的完整文本，从聚合结果填充。
 
-#### 产物事件约定（ADR-028）
+#### 产物事件约定（ADR-028，ADR-034 修订 + workspace walker 解耦）
 
-- **新机制（生效中，ADR-034 修订）**：产物工具（`write_file` / `edit_file`）完整成功后 LoopEngine 发**单发** `Custom` 事件（非三段式）。按路径是否**首次登记**区分事件类型：
+- **新机制（生效中，ADR-034 修订 + ADR-037 解耦 write_file 绑定）**：产物工具（`write_file` / `edit_file` 等）**不再即时登记产物**（移除 `produces_artifact()` 声明与工具内登记逻辑）。改为 LoopEngine **每批 batch 结束**时执行 **workspace walker**：递归扫描会话工作目录（排除 `.agents` 子目录）下的白名单文件，与当前 `conversation.artifacts` 基线比对后**统一派发**产物事件与消息。按路径是否 **首次登记** 区分事件类型：
 
   - **首次登记**：`event_type = "artifact-file-written"`、`payload = { path, suffix, size }`；
 
-  - **覆盖登记**（该 path 此前已登记，再次 write\_file / edit\_file）：`event_type = "artifact-updated"`，payload 与前者同构（`{ path, suffix, size }`），前端据此**不新增**产物卡片、按 `path` 原地更新。
+  - **覆盖登记**（该 path 此前已登记，本次扫描发现文件 size 变化）：`event_type = "artifact-updated"`，payload 与前者同构（`{ path, suffix, size }`），前端据此**不新增**产物卡片、按 `path` 原地更新。
     （`path` 为 workspace 相对路径，与 artifact 消息 / `conversations.artifacts` 元素同源，不存 URL，前端拼 media URL，ADR-028 决策 3 + Q3 + ADR-034 决策 2；
     `suffix` 取自路径扩展名小写，`size` 取自磁盘实际字节数经智能单位换算）。
     经 Custom → RAW 通道翻译为 `RAW { event: { type: "artifact-file-written"|"artifact-updated", path, suffix, size }, source: "artifact" }`，
     与旧 ArtifactSink DSL 三段式事件在 `event_type` 与载荷上天然区分（前端按 `source + event_type` 路由）。
+
+- **walker 语义（ADR-037）**：
+  - 扫描范围：工作目录全量递归，**排除 `.agents` 子目录**（绑定技能沙箱等系统文件不计产物）。
+  - 类型白名单与 `write_file`/`read_file` 共用 `is_allowed_artifact_extension`（`shared/schema/artifact.rs`）。
+  - 基线加载：从 `conversations.artifacts` 反序列化（`load_artifacts`）作为比对基准；比对按 `path` 精确匹配，`size` 变化即视为「更新」。
+  - 派发粒度：**每个变更文件对应一条产物消息 + 一条 RAW 事件**（坐标为当前 `(batch, turn)`；`turn` 取 batch 内已消耗轮次投影）。
+  - 落盘（持久化模式）经 `store::persist_artifact_batch` **单事务**：产物消息 INSERT + `conversations.artifacts` 全量覆盖，与 checkpoint 相互独立、互不干扰。
+  - 无变更时（文件未新增、size 未变）**MUST NOT** 派发任何事件/消息/落盘。
 
 - **旧机制（已废弃，ADR-028 取代 ADR-013）**：ArtifactSink DSL 三段式产物事件（start/content/end）
   不再发出——agent 启动不再装配 ArtifactSink 装饰器（直连 RedisStreamSink）；代码与
@@ -613,13 +621,13 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
 
-- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、本轮新增产物 `artifacts`（`Vec<{path, suffix, size}>`，对齐 artifact 事件字段，ADR-028 决策 5 修订）、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_usd / state）。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_usd / state）。产物不随 checkpoint 写（ADR-037：产物由 batch 末 workspace walker 单独落盘）。
 
-- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（若 `artifacts` 非空）`chat_conversations.artifacts`（jsonb 数组）追加；任一失败 **MUST** 整体回滚。
+- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态；任一失败 **MUST** 整体回滚。（`chat_conversations.artifacts` 不再由 checkpoint 维护，改由 walker 的 `persist_artifact_batch` 单事务全量覆盖，ADR-037。）
 
 - `chat_conversations.total_turns` **MUST** 始终写会话级累计值（`Budget.total_turns`），语义不随 turn 归零变化。
 
-- `chat_conversations.artifacts` **MUST** 按 `path` 去重合并（ADR-034 决策 1 修订 ADR-028 决策 5 的"顺序追加不去重"）：同一轮 `artifacts` delta 内，相同 `path` 后写覆盖前写；合并后整体替换 `conversations.artifacts` 数组（前端始终按唯一 `path` 渲染产物卡片）。追加实现为事务内 SELECT → 反序列化合并 → Set（agent 对同一 conversation 串行运行，无丢失更新）。
+- `chat_conversations.artifacts` **MUST** 始终按唯一 `path` 组织（前端始终按 `path` 渲染产物卡片）。walker 落盘（`persist_artifact_batch`）为**全量覆盖**语义：以扫描合并后的 `Vec<{path, suffix, size}>` 整体替换 `conversations.artifacts` 数组，天然满足按 `path` 去重、无并发丢失更新（agent 对同一 conversation 串行运行，ADR-037 修订 ADR-034）。
 
 ### 持久化时机（持久化模式）
 
@@ -709,8 +717,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | ------------------ | ------- | :---------: | :-----------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `run_script`       | script  |      ✗      |     <br />    | Deno 沙箱 + 依赖白名单 + 静态校验                                                                                                                                                                                                                   |
 | `read_file`        | data    |      ✓      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型）                                                                                                                                                                                                       |
-| `write_file`       | data    |      ✗      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**完整成功后触发产物登记**（首次走 `artifact-file-written` 事件，覆盖走 `artifact-updated`；ADR-028 决策 5 + ADR-034）                                                                      |
-| `edit_file`        | data    |      ✗      |     <br />    | 精准编辑 workspace 内已有文件（md / json / html / ts / tsx / svg，白名单与 write\_file 同一套）；两种互斥模式：① 查找替换（`old` 必须命中否则报错，`replace_all` 控制全替换/仅首个）；② 行区间替换（`start_line`/`end_line` 1-based 含端点，`new` 可为多行、空串即删行）；**完整成功后触发产物登记**（同一套覆盖语义，ADR-034 决策 3/4） |
+| `write_file`       | data    |      ✗      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**不即时登记产物**——落盘后由 batch 末 workspace walker 统一扫描派发（ADR-037 解耦，移除 `produces_artifact()` 绑定）                                                                      |
+| `edit_file`        | data    |      ✗      |     <br />    | 精准编辑 workspace 内已有文件（md / json / html / ts / tsx / svg，白名单与 write\_file 同一套）；两种互斥模式：① 查找替换（`old` 必须命中否则报错，`replace_all` 控制全替换/仅首个）；② 行区间替换（`start_line`/`end_line` 1-based 含端点，`new` 可为多行、空串即删行）；**不即时登记产物**，size 变化由 batch 末 walker 判定为 `artifact-updated`（ADR-037） |
 | `ls_dir`           | data    |      ✓      |     <br />    | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内                                                                                                                                                                                                       |
 | `http_request`     | http    |      ✗      |     <br />    | 域名白名单（支持子域名后缀匹配）                                                                                                                                                                                                                         |
 | `web_structure`    | web     |      ✓      |     <br />    | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文                                                                                                                                                                                                       |
@@ -746,25 +754,30 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 终止 / 挂起检查 **MUST** 在 FEEDBACK（tool\_result 注入上下文）之后执行。
 
-### 产物登记（ADR-028 决策 5 + ADR-034 覆盖去重）
+### 产物登记（ADR-028 决策 5 + ADR-034 覆盖去重，ADR-037 解耦 write_file 绑定）
 
-- **触发条件**：产物工具（`write_file` / `edit_file`，声明 `produces_artifact()` 且 `!is_error` 且 `!suspended`）**完整调用成功**后 **MUST** 执行产物登记。按该 `path` 是否**首次登记**（`artifact_seen` 会话内集合 + 恢复时从 `conversations.artifacts` 预载）分支：
+- **触发条件（ADR-037 修订）**：工具层不再做产物登记（移除 `produces_artifact()` 声明与即时登记逻辑）。产物登记改由 LoopEngine **每批 batch 结束**的 **workspace walker** 统一完成：
 
-  - **首次登记**执行三动作：
+  - **扫描**：迭代式递归扫描 `session.workspace`（排除 `.agents` 子目录），按 `is_allowed_artifact_extension` 白名单收集全部文件相对路径。
 
-    1. **单发事件（即时）**：`Custom { source: "artifact", event_type: "artifact-file-written", payload: { path, suffix, size } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL；`suffix` 为文件扩展名小写、`size` 为磁盘字节数智能单位字符串）。
-    2. **artifact 消息（随 StepEnd 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path, suffix, size}]`（`suffix` / `size` 与事件同源），坐标与工具所在轮次 `(batch, turn)` 一致；旧数据（仅 `path`）反序列化兼容（缺省空串）。
-    3. **artifacts 收集（随 StepEnd 同事务）**：`conversations.artifacts`（jsonb 数组）追加/合并一条 `{path, suffix, size}`（落库按 `path` 去重覆盖，见 §checkpoint）。
+  - **比对**：以 `load_artifacts()`（从 `conversations.artifacts` 反序列化）结果为基线，按 `path` 精确匹配：
+    - `path` 未登记 → **新增**；
+    - `path` 已登记但 `size` 变化 → **更新**；
+    - 其余（已登记且 size 未变）→ 无变更，跳过。
 
-  - **覆盖登记**（已登记过该 `path`，再次 write\_file / edit\_file）：**不新增消息**（消息层由首次登记的唯一 artifact 消息兜底，无重名），仅发 **`artifact-updated`** **事件**（payload 同构）+ 收集产物索引（落库按 `path` 覆盖）。前端收到 `artifact-updated` 按 `path` 原地更新已有产物卡片，不新增。
+  - **●新增派发三动作**（每个变更文件一次，坐标为当前 `(batch, turn)`）：
 
-- **SSE 事件即时发送，不依赖 DB 事务**；DB 侧消息 + artifacts 随 StepEnd checkpoint 原子落库（Q4）。
+    1. **单发事件（即时）**：`Custom { source: "artifact", event_type: "artifact-file-written", payload: { path, suffix, size } }`（非三段式；`path` 为 workspace 相对路径，与下述落库同源，前端拼 media URL）。
+    2. **artifact 消息（随 `persist_artifact_batch` 同事务）**：`messages` 表插入 `role: assistant, content: [{type: "artifact", path, suffix, size}]`（`suffix` / `size` 与事件同源；旧数据仅 `path` 反序列化兼容，缺省空串）。
+    3. **artifacts 全量覆盖**：`persist_artifact_batch` 以合并后的全量 `Vec<{path, suffix, size}>` 整体替换 `conversations.artifacts`（按 `path` 天然去重）。
 
-- **挂起批次边界（用户决策 Q2）**：产物工具成功 + 同批其他工具挂起时，挂起 return 前对已成功完成的非挂起产物结果**先行补登记**（事件即时发；artifact 消息 / artifacts 随 waiting checkpoint 落库）——同样遵守首次/覆盖分支。
+  - **●更新派发**：已登记 path 的 size 变化 → **发 `artifact-updated` 事件**（payload 同构）+ 一条 artifact 消息 + artifacts 全量覆盖（与新增同一 `persist_artifact_batch` 事务，ADR-037：更新也派发消息，供前端回放留痕）。
 
-- **replay 路径一致**：挂起恢复 Replay 分支重放产物工具完整成功时同样执行登记（`artifact_seen` 恢复后判定首次/覆盖）。
+- **落盘**：产物消息 + `conversations.artifacts` 更新经 `store::persist_artifact_batch` **单事务**原子提交，与 checkpoint **相互独立、互不干扰**（不在 StepEnd checkpoint 内）。
 
-- 失败 / 被 Hook 拦截 / 挂起的产物工具结果 **MUST NOT** 触发登记。
+- **无变更**（无新增且无 size 变化）：**MUST NOT** 派发任何事件 / 消息 / 落盘。
+
+- **失败 / 被 Hook 拦截 / 挂起的产物工具结果** 不再阻塞产物登记——walker 只看磁盘实际落盘结果，非成功落盘的写入不会产生文件、自然不被扫描（ADR-037）。
 
 ### artifact 消息不进 LLM 上下文（ADR-028 决策 6）
 

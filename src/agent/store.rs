@@ -15,7 +15,6 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter,
     QueryOrder, Set,
 };
-use std::collections::HashSet;
 
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::db::operator;
@@ -175,20 +174,18 @@ impl ConversationContext {
         &self.db
     }
 
-    /// 读取会话当前已登记产物相对路径集合（conversations.artifacts 的 path 投影，ADR-034 决策 1）
+    /// 读取会话当前已登记产物列表（conversations.artifacts 解析为 `Vec<ConversationArtifact>`）
     ///
-    /// 供 LoopEngine run 启动时初始化"覆盖登记"判定集合：该集合表达"哪些 path 已登记产物"，
-    /// 覆盖 write_file / edit_file 再次写入时据此发 `artifact-updated` 而非新增消息/索引。
-    /// 会话不存在时返回空集合（不报错，调用方按"无历史产物"处理）。
-    pub async fn load_artifact_paths(&self) -> anyhow::Result<HashSet<String>> {
-        let artifacts: Vec<ConversationArtifact> =
-            conversation::Entity::find_by_id(self.conversation_id)
-                .filter(conversation::Column::DeletedAt.is_null())
-                .one(self.db())
-                .await?
-                .map(|c| serde_json::from_value(c.artifacts).unwrap_or_default())
-                .unwrap_or_default();
-        Ok(artifacts.into_iter().map(|a| a.path).collect())
+    /// 供 LoopEngine `run()` 启动时初始化 batch 末 workspace walker 的比对基线，
+    /// 用于判定每个文件是「新增」还是「更新」（size 变化 → artifact-updated）。
+    /// 会话不存在 / artifacts 为空时返回空列表（不报错，调用方按「无历史产物」处理）。
+    pub async fn load_artifacts(&self) -> anyhow::Result<Vec<ConversationArtifact>> {
+        Ok(conversation::Entity::find_by_id(self.conversation_id)
+            .filter(conversation::Column::DeletedAt.is_null())
+            .one(self.db())
+            .await?
+            .map(|c| serde_json::from_value(c.artifacts).unwrap_or_default())
+            .unwrap_or_default())
     }
 
     /// 保存消息（使用缓存的 tenant_id + conversation_id）
@@ -445,6 +442,55 @@ impl ConversationContext {
                 .exec(&tx)
                 .await?;
         }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// batch 末 workspace walker 的产物落库（单事务：产物消息 + 会话 artifacts 全量覆盖）
+    ///
+    /// 调用前提：walker 已在内存完成「扫描 → 与现有 artifacts 比对 → 合并」，本方法只负责
+    /// 把结果原子落盘——① 逐条插入产物 assistant 消息；② 用合并后的完整产物列表**整体覆盖**
+    /// `chat_conversations.artifacts` jsonb（引擎持有权威基线，避免 select-merge 竞争）。
+    /// 不触碰 run_snapshot / 会话状态（status/total_turns），与既有的 checkpoint 互不干扰。
+    ///
+    /// 并发前提同 [`checkpoint`](Self::checkpoint)：agent 对同一 conversation 串行运行，
+    /// walker 是该字段在 batch 末的唯一写者。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn persist_artifact_batch(
+        &self,
+        messages: &[(Message, Option<i32>, Option<i32>)],
+        artifacts: &[ConversationArtifact],
+    ) -> anyhow::Result<()> {
+        let tx = operator::begin(&self.db).await?;
+
+        for (msg, batch, turn) in messages {
+            let active = message::ActiveModel {
+                tenant_id: Set(self.tenant_id),
+                conversation_id: Set(self.conversation_id),
+                role: Set(role_to_string(&msg.role)),
+                content: Set(serde_json::to_value(&msg.content)?),
+                token_count: Set(None),
+                batch: Set(*batch),
+                turn: Set(*turn),
+                ..Default::default()
+            };
+            message::ActiveModel::insert(active, &tx).await?;
+        }
+
+        let artifacts_json = serde_json::to_value(artifacts)?;
+        conversation::Entity::update_many()
+            .col_expr(
+                conversation::Column::Artifacts,
+                sea_orm::sea_query::Expr::value(artifacts_json),
+            )
+            .col_expr(
+                conversation::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(base::now_millis()),
+            )
+            .filter(conversation::Column::Id.eq(self.conversation_id))
+            .exec(&tx)
+            .await?;
 
         tx.commit().await?;
         Ok(())
