@@ -14,6 +14,10 @@ fn mime_of_白名单扩展名映射正确() {
     assert_eq!(mime_of("script.ts"), "text/plain; charset=utf-8");
     assert_eq!(mime_of("component.tsx"), "text/plain; charset=utf-8");
     assert_eq!(mime_of("logo.svg"), "image/svg+xml");
+    assert_eq!(
+        mime_of("三角形面积-五年级数学课件.pptx"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    );
 }
 
 #[test]

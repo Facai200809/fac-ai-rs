@@ -20,7 +20,7 @@ pub const ARTIFACT_EVENT_UPDATED_TYPE: &str = "artifact-updated";
 pub const ARTIFACT_EVENT_SOURCE: &str = "artifact";
 /// 产物类型白名单（write_file 写入白名单与 media 读取白名单是同一份集合；
 /// 原名 data.rs 私有 `ALLOWED_WRITE_EXTENSIONS`，下沉时统一命名）
-pub const ALLOWED_ARTIFACT_EXTENSIONS: &[&str] = &["md", "json", "html", "ts", "tsx", "svg"];
+pub const ALLOWED_ARTIFACT_EXTENSIONS: &[&str] = &["md", "json", "html", "ts", "tsx", "svg", "pptx"];
 
 /// DSL 规则（对应前端用户填表 → gateway 存库 → agent 加载）
 #[derive(Debug, Clone, Serialize, Deserialize)]
