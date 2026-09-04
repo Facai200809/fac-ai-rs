@@ -96,6 +96,7 @@ pub(crate) fn mime_of(path: &str) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "ts" | "tsx" => "text/plain; charset=utf-8",
         "svg" => "image/svg+xml",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
 }
