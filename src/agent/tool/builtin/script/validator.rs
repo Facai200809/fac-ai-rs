@@ -17,11 +17,12 @@
 // 静态正则构造：Regex::new(...).expect("内置正则不会编译失败")——正则均为字面量，
 // 编译期错误即编程错误，expect 为安全惯用法（运行期不可能失败）
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
 use super::allowlist::DependencyAllowlist;
+use crate::shared::schema::artifact::resolve_workspace_path;
 
 use std::sync::LazyLock;
 
@@ -54,6 +55,9 @@ static RE_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
 static RE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"["']([./][^"']*)["']"#).expect("内置正则不会编译失败")
 });
+
+/// run_script 允许执行的脚本扩展名（仅 .ts / .tsx）
+const ALLOWED_SCRIPT_EXTENSIONS: [&str; 2] = ["ts", "tsx"];
 
 impl ScriptValidator {
     /// 创建校验器，内置默认禁止模式和依赖白名单
@@ -106,6 +110,24 @@ impl ScriptValidator {
         } else {
             Err(violations)
         }
+    }
+
+    /// 校验并解析 run_script 的 `file_path`，返回 workspace 内的绝对路径
+    ///
+    /// 两道约束（与内容静态校验分离，读取文件前执行）：
+    /// - 扩展名仅允许 `.ts` / `.tsx`
+    /// - 路径必须位于 workspace 内（相对路径或 workspace 内绝对路径，拒绝 `..` 穿越与越权绝对路径）
+    pub fn resolve_script_path(&self, file_path: &str, workspace: &Path) -> Result<PathBuf, String> {
+        let ext = Path::new(file_path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ALLOWED_SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!("仅允许运行 .ts / .tsx 脚本文件，收到：{file_path}"));
+        }
+        resolve_workspace_path(workspace, file_path)
+            .ok_or_else(|| format!("脚本路径越界，仅允许 workspace 内文件：{file_path}"))
     }
 
     /// 从代码中提取所有 import 路径
