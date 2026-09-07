@@ -815,7 +815,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 #### 供给与信任
 
-- 三来源供给：内置（`{workspace}/skills/builtin/`，种子常量幂等落盘，trust=High）、租户（`{workspace}/skills/tenant-{id}/` + `agent_skills` 表，trust=Medium）、远程（Git URL 安装，trust=Low）；workspace 内 `.agents/skills/` 经 `skill-trust-workspace` 显式信任后按 trust=Low 加载（默认关闭）。
+- 三来源供给：内置（`{workspace}/skills/builtin/`，种子常量幂等落盘，trust=High）、租户（`{workspace}/skills/{tenant_id}/` + `agent_skills` 表，trust=Medium，落盘 `{skills_dir}/{tenant_id}/{name}`，ADR-039）、远程（Git URL 安装，trust=Low）；workspace 内 `.agents/skills/` 经 `skill-trust-workspace` 显式信任后按 trust=Low 加载（默认关闭）。
 
 - 来源与信任级 **MUST** 由供给方注入（loader 按目录注入），技能文件自身 **MUST NOT** 声明信任（防伪造）。
 

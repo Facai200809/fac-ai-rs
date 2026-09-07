@@ -269,7 +269,7 @@ HTTP Request
 
 > **list 合并 tenant_id=0**：`GET /skill/list` 查询条件为 `tenant_id IN (auth.tenant_id, 0)`，合并平台级内置技能与租户技能（与标准 List View 的单值过滤不同）。
 >
-> **upload 为 zip 异步受理（决策 ADR）**：`POST /skill/upload` 接收 `multipart/form-data`，字段为 `file`（单个 `.zip` 压缩包，必填）+ 可选 `description`。Gateway 仅做轻量受理：校验 `.zip` 后缀 → 落盘到 `skill-import-staging` 目录 → 插入 `skill_import_jobs`（`status=pending`）→ **立即返回** `SkillImportAcceptResponse { job_id, status: "accepted" }`。解压、白名单校验、SKILL.md 校验与 frontmatter `name` 提取、写入 `{skills_dir}/{name}/` 并落库 `agent_skills`，均由后台 worker 异步完成，**不阻塞主进程**。前端通过 `GET /skill/import/{id}` 轮询 `SkillImportStatusDto { job_id, status, skill_name?, file_count?, error_message? }`（`status` ∈ `pending | claimed | completed | failed`；`job_id` 按 ADR-015 序列化为 string）。
+> **upload 为 zip 异步受理（决策 ADR）**：`POST /skill/upload` 接收 `multipart/form-data`，字段为 `file`（单个 `.zip` 压缩包，必填）+ 可选 `description`。Gateway 仅做轻量受理：校验 `.zip` 后缀 → 落盘到 `skill-import-staging` 目录 → 插入 `skill_import_jobs`（`status=pending`）→ **立即返回** `SkillImportAcceptResponse { job_id, status: "accepted" }`。解压、白名单校验、SKILL.md 校验与 frontmatter `name` 提取、写入 `{skills_dir}/{tenant_id}/{name}/` 并落库 `agent_skills`，均由后台 worker 异步完成，**不阻塞主进程**。前端通过 `GET /skill/import/{id}` 轮询 `SkillImportStatusDto { job_id, status, skill_name?, file_count?, error_message? }`（`status` ∈ `pending | claimed | completed | failed`；`job_id` 按 ADR-015 序列化为 string）。
 >
 > **upload 为非标准端点**：仅 `POST /skill/upload` 为 multipart 请求，超出 Endpoint 框架的 `Body: DeserializeOwned` 约束，在 `router.rs` 中手动注册路由（openapi 文档由 `#[utoipa::path]` 存根补齐）。`GET /skill/import/{id}` 等其余 skill 端点均经 `skill` Namespace 的 Endpoint 框架自动注册。
 

@@ -48,12 +48,24 @@ async fn insert_import_job(
     zip_bytes: &[u8],
     description: Option<String>,
 ) -> skill_import_job::Model {
+    insert_import_job_for(db, staging, 1, filename, zip_bytes, description).await
+}
+
+/// 带 tenant_id 的 job 插入（跨租户场景用）
+async fn insert_import_job_for(
+    db: &DatabaseConnection,
+    staging: &PathBuf,
+    tenant_id: i64,
+    filename: &str,
+    zip_bytes: &[u8],
+    description: Option<String>,
+) -> skill_import_job::Model {
     std::fs::create_dir_all(staging).unwrap();
     let zip_path = staging.join(format!("{}.zip", base::next_id()));
     std::fs::write(&zip_path, zip_bytes).unwrap();
 
     let active = skill_import_job::ActiveModel {
-        tenant_id: Set(1),
+        tenant_id: Set(tenant_id),
         user_id: Set(1),
         status: Set("pending".into()),
         filename: Set(filename.into()),
@@ -64,19 +76,24 @@ async fn insert_import_job(
     operator::insert(db, active).await.expect("插入导入 job 失败")
 }
 
+/// 导出技能落盘目录：{skills_dir}/{tenant_id}/{name}（ADR-039）
+fn skill_dir(skills_dir: &str, tenant_id: i64, name: &str) -> PathBuf {
+    PathBuf::from(skills_dir).join(tenant_id.to_string()).join(name)
+}
+
 /// 生成唯一合法 skill name，避免重复运行残留
 fn unique_skill_name(prefix: &str) -> String {
     format!("{prefix}-{}", base::next_id())
 }
 
-/// 清理：删除 agent_skill 行 + 技能目录
-async fn cleanup_skill(db: &DatabaseConnection, skills_dir: &str, name: &str) {
+/// 清理：删除 agent_skill 行 + 技能目录（含租户段）
+async fn cleanup_skill(db: &DatabaseConnection, skills_dir: &str, tenant_id: i64, name: &str) {
     let _ = agent_skill::Entity::delete_many()
         .filter(agent_skill::Column::Name.eq(name))
         .exec(db)
         .await;
-    let dir = PathBuf::from(skills_dir).join(name);
-    if dir.exists() {
+    let dir = skill_dir(skills_dir, tenant_id, name);
+    if dir.parent().is_some_and(|p| p.exists()) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -110,11 +127,11 @@ async fn skill_import_success() {
         .unwrap();
     assert!(sk.is_some(), "agent_skills 应落库");
 
-    let dir = PathBuf::from(&cfg.agent.skills_dir).join(&name);
+    let dir = skill_dir(&cfg.agent.skills_dir, 1, &name);
     assert!(dir.join("SKILL.md").exists(), "技能目录应落盘");
 
     // 清理
-    cleanup_skill(&db, &cfg.agent.skills_dir, &name).await;
+    cleanup_skill(&db, &cfg.agent.skills_dir, 1, &name).await;
     let _ = skill_import_job::Entity::delete_many()
         .filter(skill_import_job::Column::Id.eq(job_id))
         .exec(&db)
@@ -150,7 +167,7 @@ async fn skill_import_wrapper_dir_stripped() {
 
     let row = skill_import_job::Entity::find_by_id(job_id).one(&db).await.unwrap().unwrap();
     assert_eq!(row.status, "completed", "包装目录技能应导入成功");
-    let dir = PathBuf::from(&cfg.agent.skills_dir).join(&name);
+    let dir = skill_dir(&cfg.agent.skills_dir, 1, &name);
     assert!(
         dir.join("SKILL.md").is_file(),
         "包装目录应被剥掉，SKILL.md 应直接位于技能根：{}",
@@ -166,7 +183,7 @@ async fn skill_import_wrapper_dir_stripped() {
     );
 
     // 清理
-    cleanup_skill(&db, &cfg.agent.skills_dir, &name).await;
+    cleanup_skill(&db, &cfg.agent.skills_dir, 1, &name).await;
     let _ = skill_import_job::Entity::delete_many()
         .filter(skill_import_job::Column::Id.eq(job_id))
         .exec(&db)
@@ -229,8 +246,63 @@ async fn skill_import_duplicate_fails() {
     assert!(err.contains("已存在"), "错误信息应指向同名冲突，实际: {err}");
 
     // 清理
-    cleanup_skill(&db, &cfg.agent.skills_dir, &name).await;
+    cleanup_skill(&db, &cfg.agent.skills_dir, 1, &name).await;
     for jid in [first.id, second.id] {
+        let _ = skill_import_job::Entity::delete_many()
+            .filter(skill_import_job::Column::Id.eq(jid))
+            .exec(&db)
+            .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn skill_import_cross_tenant_same_name_coexist() {
+    // 验证 ADR-039：跨租户同名技能落盘到各自租户目录，不再互相顶掉/报"目录已存在"。
+    let db = test_db().await;
+    let cfg = AppConfig::from_file("src/shared/config/config.toml").unwrap();
+    let staging = PathBuf::from(&cfg.agent.skill_import_staging);
+    let name = unique_skill_name("tx-skill");
+    let skill_md = format!("---\nname: {name}\ndescription: 跨租户同名技能\n---\n# Body");
+
+    // 租户 A(1) 与租户 B(2) 上传同名技能
+    let job_a = insert_import_job_for(&db, &staging, 1, "a.zip", &make_zip(&[
+        ("SKILL.md", skill_md.as_bytes()),
+    ]), None).await;
+    let job_b = insert_import_job_for(&db, &staging, 2, "b.zip", &make_zip(&[
+        ("SKILL.md", skill_md.as_bytes()),
+    ]), None).await;
+
+    skill_import::execute_skill_import(&cfg, &db, job_a.clone()).await;
+    skill_import::execute_skill_import(&cfg, &db, job_b.clone()).await;
+
+    let row_a = skill_import_job::Entity::find_by_id(job_a.id).one(&db).await.unwrap().unwrap();
+    let row_b = skill_import_job::Entity::find_by_id(job_b.id).one(&db).await.unwrap().unwrap();
+    assert_eq!(row_a.status, "completed", "租户 A 导入应成功");
+    assert_eq!(row_b.status, "completed", "租户 B 同名导入应成功（租户隔离不冲突）");
+
+    // 各自落盘到租户目录，互不覆盖
+    let dir_a = skill_dir(&cfg.agent.skills_dir, 1, &name);
+    let dir_b = skill_dir(&cfg.agent.skills_dir, 2, &name);
+    assert!(dir_a.join("SKILL.md").is_file(), "租户 A 技能应落盘：{}", dir_a.display());
+    assert!(dir_b.join("SKILL.md").is_file(), "租户 B 技能应落盘：{}", dir_b.display());
+
+    // DB 各租户各一行
+    let rows = agent_skill::Entity::find()
+        .filter(agent_skill::Column::Name.eq(&name))
+        .all(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2, "两个租户各应有独立技能记录");
+    for r in &rows {
+        let expect_dir = skill_dir(&cfg.agent.skills_dir, r.tenant_id, &name);
+        assert_eq!(r.base_dir, expect_dir.to_string_lossy(), "base_dir 应指向各租户目录");
+    }
+
+    // 清理
+    cleanup_skill(&db, &cfg.agent.skills_dir, 1, &name).await;
+    cleanup_skill(&db, &cfg.agent.skills_dir, 2, &name).await;
+    for jid in [job_a.id, job_b.id] {
         let _ = skill_import_job::Entity::delete_many()
             .filter(skill_import_job::Column::Id.eq(jid))
             .exec(&db)

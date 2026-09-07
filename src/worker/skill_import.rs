@@ -211,14 +211,17 @@ async fn execute_skill_import_inner(
         anyhow::bail!("技能 '{}' 已存在（同租户下 name 唯一）", parsed.name);
     }
 
-    // 5. 发布：把 SKILL.md 所在目录（剥掉 zip 外层包装目录）复制到 {skills_dir}/{name}/ 并落库。
+    // 5. 发布：把 SKILL.md 所在目录（剥掉 zip 外层包装目录）复制到 {skills_dir}/{tenant_id}/{name}/ 并落库。
     //    很多技能 zip 顶层带一个与技能同名的包装目录（如 pptx/SKILL.md），若整棵复制会把
-    //    包装目录带进来，导致 {skills_dir}/{name}/SKILL.md 不存在（激活/脚本定位失败）。
+    //    包装目录带进来，导致 {skills_dir}/.../{name}/SKILL.md 不存在（激活/脚本定位失败）。
     //    因此只从 SKILL.md 的父目录起复制：SKILL.md 位于 zip 根时父目录即 staging 工作区，
     //    行为与旧逻辑一致。
+    //    落盘按租户分目录（ADR-039）：租户 skill 存 {skills_dir}/{tenant_id}/{name}，
+    //    跨租户同名互不冲突；base_dir 同步写入该绝对子路径，装配/激活/脚本定位均跟随。
     let skills_dir = PathBuf::from(&cfg.agent.skills_dir);
-    tokio::fs::create_dir_all(&skills_dir).await?;
-    let target = skills_dir.join(&parsed.name);
+    let tenant_scope = skills_dir.join(job.tenant_id.to_string());
+    tokio::fs::create_dir_all(&tenant_scope).await?;
+    let target = tenant_scope.join(&parsed.name);
     if target.exists() {
         anyhow::bail!("目标目录已存在: {}", target.display());
     }
