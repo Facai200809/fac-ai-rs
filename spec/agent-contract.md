@@ -676,7 +676,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 沙箱是 `run_script` 工具的 **固有属性**，**不可选、不可绕过**。
 
-- LLM 调用 `run_script` 时只提供 `code` 参数，脚本执行 **MUST** 走 Deno 沙箱。
+- LLM 调用 `run_script` 时只提供 `file_path`（workspace 内已存在的 `.ts` / `.tsx` 脚本相对路径），脚本执行 **MUST** 走 Deno 沙箱；脚本须先经 `write_file` 落盘，失败可用 `edit_file` 定点修补（ADR-038）。
 
 - 不存在"不开沙箱直接跑"的选项——这是工具内部硬编码行为，不是 LLM 可配置的参数。
 
@@ -703,6 +703,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - `read_file` / `write_file` / `run_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
 
+- `run_script` 的 `file_path` **MUST** 接受 workspace 内的 `.ts` / `.tsx` 脚本（相对路径或 workspace 内绝对路径），**MUST** 拒绝其他扩展名，并在读取文件前完成路径边界校验；文件内容读取后才执行静态安全校验（ADR-038）。
+
 - 路径安全检查 **MUST** 使用词法分析（逐组件跟踪深度），阻止 `../` 目录穿越。
 
 - 符号链接 **SHOULD** 被拒绝或解析后重新验证。
@@ -715,7 +717,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 | 工具                 | 模块      | `read_only` | `is_terminal` | 安全约束                                                                                                                                                                                                                                     |
 | ------------------ | ------- | :---------: | :-----------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_script`       | script  |      ✗      |     <br />    | Deno 沙箱 + 依赖白名单 + 静态校验                                                                                                                                                                                                                   |
+| `run_script`       | script  |      ✗      |     <br />    | Deno 沙箱 + 依赖白名单 + 静态校验；收 `file_path` 运行 workspace 内 `.ts`/`.tsx` 脚本，路径读取前校验、内容读取后校验（ADR-038）                                                                                                                  |
 | `read_file`        | data    |      ✓      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型）                                                                                                                                                                                                       |
 | `write_file`       | data    |      ✗      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**不即时登记产物**——落盘后由 batch 末 workspace walker 统一扫描派发（ADR-037 解耦，移除 `produces_artifact()` 绑定）                                                                      |
 | `edit_file`        | data    |      ✗      |     <br />    | 精准编辑 workspace 内已有文件（md / json / html / ts / tsx / svg，白名单与 write\_file 同一套）；两种互斥模式：① 查找替换（`old` 必须命中否则报错，`replace_all` 控制全替换/仅首个）；② 行区间替换（`start_line`/`end_line` 1-based 含端点，`new` 可为多行、空串即删行）；**不即时登记产物**，size 变化由 batch 末 walker 判定为 `artifact-updated`（ADR-037） |

@@ -17,7 +17,7 @@
 //! 测试覆盖在 `src/test/unit/script_runtime.rs`。
 // selfcheck:ignore-coverage
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -46,35 +46,28 @@ impl DenoRunner {
         }
     }
 
-    /// 执行脚本
+    /// 执行脚本文件
     ///
-    /// workspace 从 `ctx` 动态获取，确保脚本执行在正确的 conversation 隔离目录内。
+    /// 脚本文件须已存在于 workspace 内（`file_path` 由调用方经
+    /// `ScriptValidator::resolve_script_path` 校验后传入的绝对路径）。
+    /// 不再写临时文件——脚本作为 workspace 产物持久存在，失败可用 edit_file 定点修补。
     ///
     /// # 执行流程
-    /// 1. 写脚本到 workspace 内的临时文件
-    /// 2. 用 `tokio::time::timeout` 包裹 Deno 进程（超时从 `ctx` 取）
-    /// 3. 收集 stdout / stderr
-    /// 4. 清理临时文件
-    /// 5. 返回截断后的输出（上限 10KB）
-    pub async fn run(&self, code: &str, ctx: &ToolContext) -> anyhow::Result<String> {
+    /// 1. 用 `tokio::time::timeout` 包裹 Deno 进程（超时从 `ctx` 取）
+    /// 2. 收集 stdout / stderr
+    /// 3. 返回截断后的输出（上限 10KB）
+    pub async fn run(&self, script_path: &Path, ctx: &ToolContext) -> anyhow::Result<String> {
         let workspace = &ctx.workspace;
 
-        // 1. 写脚本到 workspace 内的临时文件
-        let script_path = workspace.join(format!(".script_turn_{}.ts", ctx.turn));
-        tokio::fs::write(&script_path, code).await?;
-
-        // 2. 构造 Deno 命令并执行（带超时）
+        // 构造 Deno 命令并执行（带超时）
         // 爬虫场景可能需要抓取多个页面，给足够宽裕的上限；
         // AI 也可分批抓取（每次写部分数据到文件，多次调用）
         let timeout_secs = Duration::from_secs(120); // TODO: 从 SessionConfig::tool_timeout_secs 取
         let result = tokio::time::timeout(
             timeout_secs,
-            self.exec_deno(&script_path, workspace),
+            self.exec_deno(script_path, workspace),
         )
         .await;
-
-        // 3. 清理临时文件（无论成功失败都清理）
-        let _ = tokio::fs::remove_file(&script_path).await;
 
         match result {
             Ok(Ok(output)) => {

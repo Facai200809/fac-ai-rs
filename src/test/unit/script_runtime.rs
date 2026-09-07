@@ -10,6 +10,20 @@ use crate::agent::tool::builtin::script::{DependencyAllowlist, ScriptTool, Scrip
 use crate::agent::tool::{Tool, ToolContext};
 use std::path::PathBuf;
 
+fn temp_dir(tag: &str) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "facai-script-runtime-test-{}-{}-{}",
+        tag,
+        std::process::id(),
+        n
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 // ── DependencyAllowlist ───────────────────────────────────
 
 #[test]
@@ -153,12 +167,12 @@ fn 工具描述包含关键信息() {
 }
 
 #[test]
-fn 工具schema包含code字段() {
+fn 工具schema包含file_path字段() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
     let schema = tool.schema();
     assert_eq!(schema["type"], "object");
-    assert_eq!(schema["properties"]["code"]["type"], "string");
-    assert!(schema["required"].as_array().unwrap().contains(&serde_json::json!("code")));
+    assert_eq!(schema["properties"]["file_path"]["type"], "string");
+    assert!(schema["required"].as_array().unwrap().contains(&serde_json::json!("file_path")));
 }
 
 #[test]
@@ -169,13 +183,13 @@ fn 工具_read_only为false() {
 
 // ── ScriptTool.call（纯逻辑路径——不触发 Deno） ─────────
 
-fn make_ctx() -> ToolContext {
+fn make_ctx(ws: PathBuf) -> ToolContext {
     ToolContext {
         session_id: "test_session".into(),
         conversation_id: None,
         tenant_id: 1,
         user_id: 1,
-        workspace: PathBuf::from("/tmp/workspace"),
+        workspace: ws,
         batch: 0,
         turn: 0,
         skills: None,
@@ -183,40 +197,62 @@ fn make_ctx() -> ToolContext {
 }
 
 #[tokio::test]
-async fn 空代码返回错误() {
+async fn 缺少file_path返回错误() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
-    let args = serde_json::json!({"code": ""});
-    let result = tool.call(args, &make_ctx()).await;
-    assert!(result.is_error, "空代码应返回 is_error");
-    assert!(result.content.contains("为空"), "错误信息应提到为空，实际：{}", result.content);
+    let result = tool.call(serde_json::json!({}), &make_ctx(temp_dir("missing"))).await;
+    assert!(result.is_error, "缺少 file_path 参数应返回 is_error");
+    assert!(result.content.contains("file_path"), "错误信息应提到 file_path，实际：{}", result.content);
 }
 
 #[tokio::test]
-async fn 含禁止api返回校验错误() {
+async fn 非ts扩展名返回错误() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
-    let args = serde_json::json!({
-        "code": "Deno.Command(['rm', '-rf', '/'])"
-    });
-    let result = tool.call(args, &make_ctx()).await;
+    let args = serde_json::json!({"file_path": "scripts/a.py"});
+    let result = tool.call(args, &make_ctx(temp_dir("bad-ext"))).await;
+    assert!(result.is_error, "非 .ts/.tsx 扩展名应返回 is_error");
+    assert!(result.content.contains("仅允许运行 .ts / .tsx"), "错误信息应提到扩展名限制，实际：{}", result.content);
+}
+
+#[tokio::test]
+async fn 越界路径返回错误() {
+    let tool = ScriptTool::new(PathBuf::from("deno"));
+    let args = serde_json::json!({"file_path": "../../../etc/passwd.ts"});
+    let result = tool.call(args, &make_ctx(temp_dir("escape"))).await;
+    assert!(result.is_error, "越界路径应返回 is_error");
+    assert!(result.content.contains("越界"), "错误信息应提到越界，实际：{}", result.content);
+}
+
+#[tokio::test]
+async fn 文件不存在返回读取错误() {
+    let tool = ScriptTool::new(PathBuf::from("deno"));
+    let args = serde_json::json!({"file_path": "scripts/nope.ts"});
+    let result = tool.call(args, &make_ctx(temp_dir("not-found"))).await;
+    assert!(result.is_error, "文件不存在应返回 is_error");
+    assert!(result.content.contains("读取脚本失败"), "错误信息应提到读取失败，实际：{}", result.content);
+}
+
+#[tokio::test]
+async fn 文件内容含禁止api返回校验错误() {
+    let ws = temp_dir("forbidden");
+    let script = ws.join("bad.ts");
+    std::fs::write(&script, "Deno.Command(['rm', '-rf', '/'])").unwrap();
+
+    let tool = ScriptTool::new(PathBuf::from("deno"));
+    let args = serde_json::json!({"file_path": "bad.ts"});
+    let result = tool.call(args, &make_ctx(ws)).await;
     assert!(result.is_error, "禁止 API 应返回 is_error");
     assert!(result.content.contains("安全校验未通过"), "应提到安全校验，实际：{}", result.content);
 }
 
 #[tokio::test]
-async fn 含未授权依赖返回校验错误() {
+async fn 文件内容含未授权依赖返回校验错误() {
+    let ws = temp_dir("dep");
+    let script = ws.join("bad.ts");
+    std::fs::write(&script, r#"import express from "npm:express";"#).unwrap();
+
     let tool = ScriptTool::new(PathBuf::from("deno"));
-    let args = serde_json::json!({
-        "code": r#"import express from "npm:express";"#
-    });
-    let result = tool.call(args, &make_ctx()).await;
+    let args = serde_json::json!({"file_path": "bad.ts"});
+    let result = tool.call(args, &make_ctx(ws)).await;
     assert!(result.is_error);
     assert!(result.content.contains("未授权"));
-}
-
-#[tokio::test]
-async fn 缺少code参数返回错误() {
-    let tool = ScriptTool::new(PathBuf::from("deno"));
-    let args = serde_json::json!({});
-    let result = tool.call(args, &make_ctx()).await;
-    assert!(result.is_error, "缺少 code 参数应返回 is_error");
 }
