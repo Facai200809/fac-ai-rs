@@ -27,7 +27,9 @@ use crate::shared::schema::chat::{
 };
 use crate::shared::schema::llm::ModelOption;
 use crate::shared::schema::mcp::McpApiDTO;
-use crate::shared::schema::skill::{SkillApiDTO, SkillImportAcceptResponse};
+use crate::shared::schema::skill::{
+    SkillApiDTO, SkillImportAcceptResponse, SkillPreviewResponse,
+};
 
 /// 构建 gateway 主 Router。
 ///
@@ -56,9 +58,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat/stream", axum::routing::get(chat::chat_stream))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
-    // skill 独立路由：仅 upload（multipart/form-data）不走 Endpoint 框架。
-    // enable / disable / visibility 已回归框架，由 /skill Namespace 自动注册。
-    router = router.route("/skill/upload", axum::routing::post(skill::upload_skill));
+    // skill 独立路由：仅 upload / preview（multipart/form-data）不走 Endpoint 框架。
+    // enable / disable / visibility / create / update 均已回归框架，由 /skill Namespace 自动注册。
+    router = router
+        .route("/skill/upload", axum::routing::post(skill::upload_skill))
+        .route("/skill/preview", axum::routing::post(skill::preview_skill));
 
     // agent 独立路由：仅 /agent/{id}/skills 与 /agent/{id}/mcps（返回 Vec 顶层列表，
     // 框架 Res 泛型不直接支持 Vec 顶层返回）。get_def / bind / unbind 均已回归框架。
@@ -290,9 +294,10 @@ fn media_openapi() -> utoipa::openapi::OpenApi {
 
 // ── 框架承载不了的接口 OpenAPI 文档 ──
 //
-// 以下 3 个接口无法接入 Namespace/Endpoint 框架，保留独立 axum handler，这里用
+// 以下接口无法接入 Namespace/Endpoint 框架，保留独立 axum handler，这里用
 // #[utoipa::path] 存根补文档，保证在线 Swagger UI 与离线 gen-doc 输出一致：
 //   * POST /skill/upload：multipart/form-data，超出 Endpoint 的 `Body: DeserializeOwned` 约束
+//   * POST /skill/preview：同上（multipart，zip 预览解析）
 //   * GET  /agent/{id}/skills：返回 Vec 顶层列表，框架 Res 泛型不直接支持
 //   * GET  /agent/{id}/mcps：同上
 
@@ -313,6 +318,24 @@ fn media_openapi() -> utoipa::openapi::OpenApi {
     security(("bearer_jwt" = []))
 )]
 fn skill_upload_doc() {}
+
+// skill::preview_skill 的 OpenAPI 文档存根（multipart：无 JSON 请求体 schema）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    post,
+    path = "/skill/preview",
+    tag = "skill",
+    operation_id = "skill_preview",
+    description = "预览解析技能压缩包（multipart/form-data，zip 只解析不落库）。字段：file（单个 .zip 压缩包）。解压并校验后解析 SKILL.md frontmatter，返回 name / description / version / author / allowed-tools / file_count，供前端回填创建表单；用户二次编辑确认后再调 POST /skill/create 落库。",
+    responses(
+        (status = 200, description = "解析成功，返回可回填字段", body = SkillPreviewResponse, content_type = "application/json"),
+        (status = 422, description = "参数错误：缺 file / 非 .zip / 缺 SKILL.md / frontmatter 缺少 name / 文件类型不在白名单 / 路径穿越"),
+        (status = 401, description = "未登录"),
+        (status = 500, description = "zip 落盘或解析失败"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn skill_preview_doc() {}
 
 // agent::list_agent_skills 的 OpenAPI 文档存根（Vec 顶层列表响应）
 #[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
@@ -376,8 +399,8 @@ fn models_list_doc() {}
 /// `llm` tag 由 /llm Namespace 发出，此处复用不重复声明。
 #[derive(OpenApiDerive)]
 #[openapi(
-    paths(skill_upload_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc),
-    components(schemas(SkillImportAcceptResponse, SkillApiDTO, McpApiDTO, ModelOption))
+    paths(skill_upload_doc, skill_preview_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc),
+    components(schemas(SkillImportAcceptResponse, SkillPreviewResponse, SkillApiDTO, McpApiDTO, ModelOption))
 )]
 struct FallbackOpenApi;
 

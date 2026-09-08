@@ -156,6 +156,7 @@ fn agent_detail_完整绑定集含schema字段与id字符串() {
             enabled: true,
             version: "0.0.0".into(),
             author: "unknown".into(),
+            allowed_tools: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
         }],

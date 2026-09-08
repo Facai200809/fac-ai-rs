@@ -137,6 +137,8 @@ pub mod agent_skill {
         owner_user_id: i64,
         /// 可见性（ADR-031，枚举 snake_case）：private | tenant | global（global 仅 skill 可用）
         visibility: String,
+        /// 激活期间允许使用的工具白名单（JSON 字符串数组；NULL = 未声明，按默认策略）
+        allowed_tools: Option<Json>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

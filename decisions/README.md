@@ -55,6 +55,7 @@
 | 037 | [产物解耦 write_file 改 workspace walker](./037-artifact-workspace-walker.md) | Accepted | 2026-09-04 | 删 produces_artifact，batch 末 walker 扫描派发产物事件/消息/索引 |
 | 038 | [run_script 改按 file_path 执行](./038-run-script-file-path-execution.md) | Accepted | 2026-09-07 | run_script 收 file_path 运行落盘的 .ts/.tsx 脚本，失败可定点修补 |
 | 039 | [技能存租户隔离目录](./039-skill-tenant-scoped-storage.md) | Accepted | 2026-09-07 | skill 落盘改 skills/{tenant_id}/{name}，跨租户同名不互踩 |
+| 040 | [技能表单直填创建/预览/更新 + allowed-tools](./040-skill-form-create-preview-update.md) | Accepted | 2026-09-08 | 补 create/preview/update 三接口，新增 allowed_tools 白名单列 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
