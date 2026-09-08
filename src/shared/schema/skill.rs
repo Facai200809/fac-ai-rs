@@ -108,6 +108,8 @@ pub struct SkillCreateRequest {
     pub name: String,
     /// 描述（1-1024 字符，非空）
     pub description: String,
+    /// 技能目录绝对路径（必传，须来自 POST /skill/preview 返回的 base_dir，落库不再二次解析 zip）
+    pub base_dir: String,
     /// 信任级：high / medium / low（缺省 medium）
     #[serde(default)]
     pub trust_level: Option<String>,
@@ -132,6 +134,9 @@ pub struct SkillUpdateRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// 技能目录绝对路径（可选，须来自 preview 返回的 base_dir；传入时以此为准，改名时清除旧目录）
+    #[serde(default)]
+    pub base_dir: Option<String>,
     #[serde(default)]
     pub trust_level: Option<String>,
     #[serde(default)]
@@ -144,10 +149,12 @@ pub struct SkillUpdateRequest {
     pub allowed_tools: Option<Vec<String>>,
 }
 
-/// skill 预览解析响应（POST /skill/preview，zip 只解析校验、不落库）
+/// skill 预览解析响应（POST /skill/preview，zip 只解析校验、将文件**直接落盘**到技能目录）
 ///
-/// 复用上传 zip 的解析逻辑：解压 → 校验 → 定位 SKILL.md → 解析 frontmatter，
-/// 返回前端可回填输入组件的字段；前端二次编辑确认后再调 POST /skill/create 落库。
+/// 复用上传 zip 的解析逻辑：解压 → 校验 → 定位 SKILL.md → 解析 frontmatter，将 zip 内文件
+/// 直接写入 `{skills_dir}/{tenant_id}/{name}/` 并返回 `base_dir`，供前端回填输入组件并在
+/// 二次编辑确认后把 `base_dir` 原样带回 POST /skill/create 落库（免二次解析）。
+/// 注意：预览落盘不做回收，若用户最终不确认创建，会残留未登记的技能文件（已知缺陷）。
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SkillPreviewResponse {
     /// frontmatter 解析出的 name（已做合法性校验）
@@ -166,6 +173,8 @@ pub struct SkillPreviewResponse {
     pub allowed_tools: Option<Vec<String>>,
     /// zip 中有效文件数
     pub file_count: u64,
+    /// 落盘后的技能根目录绝对路径（传到 POST /skill/create 的 base_dir 落库）
+    pub base_dir: String,
 }
 
 /// Skill 导入受理响应（zip 异步：入队后立即返回 job_id）

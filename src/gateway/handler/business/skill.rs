@@ -5,9 +5,10 @@
 //! enable / disable / visibility / create / update 均已回归 Endpoint 框架
 //! （独立 axum handler 不再需要）。
 //!
-//! 前端创建技能流程（表单直填）：`POST /skill/preview`（multipart zip，只解析校验不落库，
-//! 返回 name/description/version/author/allowed-tools 供回填输入组件）→ 用户二次编辑 →
-//! `POST /skill/create`（JSON 直填 DB 字段落库）。`PUT /skill/{id}` 更新元数据（改名时同步重命名目录）。
+//! 前端创建技能流程（表单直填）：`POST /skill/preview`（multipart zip，解压校验并把文件**直接落盘**
+//! 到 `{skills_dir}/{tenant_id}/{name}/`，返回 name/description/version/author/allowed-tools/base_dir
+//! 供回填输入组件，仅清理 staging 临时 zip）→ 用户二次编辑 → `POST /skill/create`（JSON 直填 DB 字段，
+//! 必传 preview 返回的 base_dir 落库，免二次解析）。`PUT /skill/{id}` 更新元数据（改名时同步重命名目录）。
 
 // selfcheck:ignore-coverage
 
@@ -78,7 +79,7 @@ pub fn group() -> Namespace<AppState> {
         .endpoint(Endpoint::new(
             "/{id}",
             "PUT",
-            "更新技能元数据（改 name 时同步重命名技能目录）。字段缺省则不更新；allowed_tools 为新字段，激活期间允许使用的工具白名单。",
+            "更新技能元数据（改 name 时同步重命名技能目录；可选传入 base_dir，来自 preview 返回的落盘目录，传入时以此为准、改名时清除旧目录）。字段缺省则不更新；allowed_tools 为新字段，激活期间允许使用的工具白名单。",
             |s, r| Box::pin(update_skill(s, r)),
         ))
         .endpoint(Endpoint::new(
@@ -270,18 +271,15 @@ async fn create_skill(
         )));
     }
 
-    // 按租户分目录创建技能根目录（ADR-039）：{skills_dir}/{tenant_id}/{name}
+    // base_dir 校验：须为 preview 落盘的技能目录，落在本租户 skills 作用域内、目录名与 name 一致
     let tenant_scope = PathBuf::from(&state.skills_dir).join(auth.tenant_id.to_string());
-    let target = tenant_scope.join(&body.name);
-    tokio::fs::create_dir_all(&target).await.map_err(|e| {
-        ApiError::Internal(anyhow::anyhow!("创建技能目录失败: {target:?}: {e}"))
-    })?;
+    let base_dir = validate_base_dir(&body.base_dir, &tenant_scope, &body.name)?;
 
     let active = agent_skill::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         name: Set(body.name.clone()),
         description: Set(body.description.clone()),
-        base_dir: Set(target.to_string_lossy().into_owned()),
+        base_dir: Set(base_dir.to_string_lossy().into_owned()),
         source: Set("tenant".into()),
         trust_level: Set(trust_level),
         version: Set(version),
@@ -331,14 +329,15 @@ async fn update_skill(
 
     let mut active: agent_skill::ActiveModel = model.clone().into();
 
-    // name：变更时校验 + 目标同名检查 + 重命名目录
-    if let Some(new_name) = &body.name {
-        let new_name = new_name.trim();
-        if !new_name.is_empty() && new_name != &model.name {
-            validate_skill_name(new_name).map_err(ApiError::Validation)?;
+    // ── name / base_dir 处理 ──
+    // 1) 若 name 变更：校验合法性 + 同租户同名检查，得到最终 name（name_changed=true）
+    let mut name_changed = false;
+    let final_name = match body.name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() && n != model.name => {
+            validate_skill_name(n).map_err(ApiError::Validation)?;
             let clash = AgentSkillEntity::find()
                 .filter(agent_skill::Column::TenantId.eq(model.tenant_id))
-                .filter(agent_skill::Column::Name.eq(new_name))
+                .filter(agent_skill::Column::Name.eq(n))
                 .filter(agent_skill::Column::Id.ne(model.id))
                 .filter(agent_skill::Column::DeletedAt.is_null())
                 .one(&state.db)
@@ -346,24 +345,48 @@ async fn update_skill(
             if clash.is_some() {
                 return Err(ApiError::Validation(format!(
                     "技能 '{}' 已存在（同租户下 name 唯一）",
-                    new_name
+                    n
                 )));
             }
+            name_changed = true;
+            n.to_string()
+        }
+        _ => model.name.clone(),
+    };
+
+    // 2) 目录定向：
+    //    - 若前端传入 base_dir（来自 preview 的落盘目录，preview 已把文件写到该处）：则以传入值为准，
+    //      改名时清除旧的 stale 目录；base_dir 既可复用 create/update 同款校验，保证"按要求传值就能保 base_dir 不乱"。
+    //    - 否则（纯元数据变更）：按既有逻辑，改名时重命名目录。
+    if let Some(bd) = &body.base_dir {
+        let tenant_scope = PathBuf::from(&state.skills_dir).join(model.tenant_id.to_string());
+        let base_dir = validate_base_dir(bd, &tenant_scope, &final_name)?;
+        if name_changed {
             let old_dir = PathBuf::from(&model.base_dir);
-            let tenant_scope = PathBuf::from(&state.skills_dir).join(model.tenant_id.to_string());
-            let new_dir = tenant_scope.join(new_name);
-            if old_dir.exists() {
-                tokio::fs::rename(&old_dir, &new_dir).await.map_err(|e| {
-                    ApiError::Internal(anyhow::anyhow!("技能目录重命名失败: {old_dir:?} → {new_dir:?}: {e}"))
-                })?;
-            } else {
-                tokio::fs::create_dir_all(&new_dir).await.map_err(|e| {
-                    ApiError::Internal(anyhow::anyhow!("创建技能目录失败: {new_dir:?}: {e}"))
+            if old_dir.is_dir() && old_dir != base_dir {
+                tokio::fs::remove_dir_all(&old_dir).await.map_err(|e| {
+                    ApiError::Internal(anyhow::anyhow!("清除旧技能目录失败: {old_dir:?}: {e}"))
                 })?;
             }
-            active.name = Set(new_name.to_string());
-            active.base_dir = Set(new_dir.to_string_lossy().into_owned());
         }
+        active.base_dir = Set(base_dir.to_string_lossy().into_owned());
+    } else if name_changed {
+        let old_dir = PathBuf::from(&model.base_dir);
+        let tenant_scope = PathBuf::from(&state.skills_dir).join(model.tenant_id.to_string());
+        let new_dir = tenant_scope.join(&final_name);
+        if old_dir.exists() {
+            tokio::fs::rename(&old_dir, &new_dir).await.map_err(|e| {
+                ApiError::Internal(anyhow::anyhow!("技能目录重命名失败: {old_dir:?} → {new_dir:?}: {e}"))
+            })?;
+        } else {
+            tokio::fs::create_dir_all(&new_dir).await.map_err(|e| {
+                ApiError::Internal(anyhow::anyhow!("创建技能目录失败: {new_dir:?}: {e}"))
+            })?;
+        }
+        active.base_dir = Set(new_dir.to_string_lossy().into_owned());
+    }
+    if name_changed {
+        active.name = Set(final_name);
     }
 
     if let Some(d) = &body.description {
@@ -516,28 +539,39 @@ pub async fn upload_skill(
     }))
 }
 
-/// 预览解析技能（POST /skill/preview, multipart/form-data，zip 只解析不落库）
+/// 预览解析技能（POST /skill/preview, multipart/form-data）
 ///
 /// 复用上传 zip 的解析流程：解压 → 校验（尺寸/条目/路径穿越/扩展名白名单）→ 定位 SKILL.md
-/// → 解析 frontmatter（name/description/version/author/allowed-tools）→ 立即清理临时文件。
-/// 不写 DB、不入队、不落盘技能目录。返回 [`SkillPreviewResponse`] 供前端回填输入组件，
-/// 用户二次编辑确认后调 POST /skill/create 落库。
+/// → 解析 frontmatter（name/description/version/author/allowed-tools）→ 将 zip 内文件
+/// **直接落盘**到 `{skills_dir}/{tenant_id}/{name}/`。不写 DB、不入队；仅清理 staging 临时 zip，
+/// 保留落盘的技能文件。返回 [`SkillPreviewResponse`]（含 `base_dir`）供前端回填输入组件，
+/// 用户二次编辑确认后把 `base_dir` 带回 POST /skill/create 落库（免二次解析）。
 pub async fn preview_skill(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthUser>,
+    Extension(auth): Extension<AuthUser>,
     mut multipart: Multipart,
 ) -> Result<Json<SkillPreviewResponse>, ApiError> {
-    // 1. 消费 multipart：单个 .zip 文件
+    // 1. 消费 multipart：zip 文件 + 可选 update_skill_id 文本字段
     let mut zip_bytes: Option<Bytes> = None;
+    let mut update_skill_id: Option<String> = None;
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::Validation(format!("multipart 解析失败: {e}")))?
     {
-        let filename = field.file_name().unwrap_or_default().to_string();
-        if filename.is_empty() {
+        if field.file_name().unwrap_or_default().is_empty() {
+            // 无文件名的字段视为表单文本字段
+            if field.name() == Some("update_skill_id") {
+                let v = field.text().await.map_err(|e| {
+                    ApiError::Validation(format!("读取 update_skill_id 失败: {e}"))
+                })?;
+                if !v.trim().is_empty() {
+                    update_skill_id = Some(v.trim().to_string());
+                }
+            }
             continue;
         }
+        let filename = field.file_name().unwrap_or_default().to_string();
         if !filename.to_ascii_lowercase().ends_with(".zip") {
             return Err(ApiError::Validation(format!(
                 "不支持的文件类型: {filename}（请上传 .zip 压缩包）"
@@ -554,16 +588,20 @@ pub async fn preview_skill(
         ApiError::Validation("缺少技能压缩包（file 字段，须为 .zip）".into())
     })?;
 
-    let preview = parse_zip_preview(&state, zip_bytes).await?;
+    let preview = parse_zip_preview(&state, auth.tenant_id, zip_bytes, update_skill_id.is_some()).await?;
     Ok(Json(preview))
 }
 
-/// 在 staging 下解析 zip 预览：解压 → 定位 SKILL.md → 解析 frontmatter → 清理临时文件。
+/// 在 staging 中转解析 zip → 将文件直接落盘到 `{skills_dir}/{tenant_id}/{name}/` 并返回 base_dir。
 ///
-/// 落盘到 `{staging}/preview-{id}.zip` 与 `{staging}/preview-{id}.x/`，解析完无论成败都清理。
+/// 上传 zip 先落盘 staging（zip 文件需文件句柄解压），解析出的技能文件直接写技能目录；
+/// 解析完成后仅清理 staging 临时 zip，**保留**落盘到技能目录的文件，供 create 以 base_dir 落库（免二次解析）。
+/// 已知缺陷：若用户最终不确认创建，会残留未登记的技能文件在 skills 目录（见 api-contract 技能节）。
 async fn parse_zip_preview(
     state: &AppState,
+    tenant_id: i64,
     zip_bytes: Bytes,
+    overwrite: bool,
 ) -> Result<SkillPreviewResponse, ApiError> {
     let staging_dir = PathBuf::from(&state.skill_import_staging);
     tokio::fs::create_dir_all(&staging_dir).await.map_err(|e| {
@@ -571,32 +609,33 @@ async fn parse_zip_preview(
     })?;
     let job_id = base::next_id();
     let zip_path = staging_dir.join(format!("preview-{job_id}.zip"));
-    let workspace = staging_dir.join(format!("preview-{job_id}.x"));
     if let Err(e) = tokio::fs::write(&zip_path, &zip_bytes).await {
         return Err(ApiError::Internal(anyhow::anyhow!("写入 zip 失败: {zip_path:?}: {e}")));
     }
 
-    let (zip_path_c, workspace_c) = (zip_path.clone(), workspace.clone());
+    let query_scope = PathBuf::from(&state.skills_dir).join(tenant_id.to_string());
+    let zip_path_c = zip_path.clone();
     let result = tokio::task::spawn_blocking(move || {
-        extract_zip_preview(&zip_path_c, &workspace_c)
+        extract_zip_to_skill(&zip_path_c, &query_scope, overwrite)
     })
     .await
     .map_err(|e| ApiError::Internal(anyhow::anyhow!("预览解析任务被取消: {e}")));
 
-    // 无论成败都清理临时文件（best effort）
+    // 清理 staging 临时 zip（保留已落盘到技能目录的文件）
     let _ = tokio::fs::remove_file(&zip_path).await;
-    if workspace.exists() {
-        let _ = tokio::fs::remove_dir_all(&workspace).await;
-    }
 
     result?.map_err(|e| ApiError::Validation(format!("zip 解析失败: {e}")))
 }
 
 /// zip 解压预览（阻塞执行，spawn_blocking 内调用）：遍历条目 → 安全校验 → 读取 SKILL.md →
-/// 解析 frontmatter，返回回填字段与有效文件数。
-pub(crate) fn extract_zip_preview(
+/// 解析 frontmatter → 将 zip 内文件**直接写入** `{skills_dir}/{tenant_id}/{name}/`，返回回填字段与 base_dir。
+///
+/// 目标目录已存在（冲突）时：`overwrite=true`（预览携带 update_skill_id）则先删后写覆盖，
+/// 否则报错提示先更新或删除旧技能。校验失败时已创建的目标目录不做回收（"预览不回收"已知缺陷）。
+pub(crate) fn extract_zip_to_skill(
     zip_path: &Path,
-    workspace: &Path,
+    tenant_scope: &Path,
+    overwrite: bool,
 ) -> anyhow::Result<SkillPreviewResponse> {
     let file = std::fs::File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
@@ -605,10 +644,43 @@ pub(crate) fn extract_zip_preview(
         anyhow::bail!("zip 条目数超限（{}/{}）", archive.len(), PREVIEW_MAX_ENTRIES);
     }
 
-    std::fs::create_dir_all(workspace)?;
-    let mut file_count: u64 = 0;
-    let mut skill_md_content: Option<Vec<u8>> = None;
+    // 先定位 SKILL.md 并解析 frontmatter，拿到合法 name 作为目录名
+    let mut skill_md_size = 0u64;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let raw_name = entry.name().to_string();
+        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+            continue;
+        }
+        let is_skill_md = std::path::Path::new(&raw_name)
+            .file_name()
+            .map(|f| f == "SKILL.md")
+            .unwrap_or(false);
+        if is_skill_md {
+            skill_md_size = entry.size();
+        }
+    }
+    if skill_md_size == 0 {
+        anyhow::bail!("压缩包中缺少 SKILL.md（技能入口文件必须存在）");
+    }
+    let skill_md = read_zip_entry(&mut archive, "SKILL.md")?;
+    let text = String::from_utf8_lossy(&skill_md).into_owned();
+    let parsed = parse_preview_frontmatter(&text)?; // 含 name 合法性校验
 
+    let base_dir = tenant_scope.join(&parsed.name);
+    // 目标目录冲突处理：overwrite 则先删后写；否则报错提示先更新或删除旧技能
+    if base_dir.exists() {
+        if overwrite {
+            std::fs::remove_dir_all(&base_dir)?;
+        } else {
+            anyhow::bail!(
+                "技能目录已存在: {base_dir:?}；如需覆盖请携带 update_skill_id（更新），或将旧技能删除后再创建"
+            );
+        }
+    }
+    std::fs::create_dir_all(&base_dir)?;
+
+    let mut file_count: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let raw_name = entry.name().to_string();
@@ -625,23 +697,15 @@ pub(crate) fn extract_zip_preview(
         if entry.size() > PREVIEW_MAX_ENTRY_SIZE {
             anyhow::bail!("单文件过大: {raw_name}（>{PREVIEW_MAX_ENTRY_SIZE} 字节）");
         }
-        // 定位 SKILL.md 并读取正文（只读，不落盘）
-        let is_skill_md = std::path::Path::new(&raw_name)
-            .file_name()
-            .map(|f| f == "SKILL.md")
-            .unwrap_or(false);
-        if is_skill_md {
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            std::io::copy(&mut entry, &mut buf)?;
-            skill_md_content = Some(buf);
+        let out = base_dir.join(raw_name);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        let mut reader = std::io::BufReader::new(&mut entry);
+        let mut writer = std::io::BufWriter::new(std::fs::File::create(&out)?);
+        std::io::copy(&mut reader, &mut writer)?;
         file_count += 1;
     }
-
-    let skill_md = skill_md_content
-        .ok_or_else(|| anyhow::anyhow!("压缩包中缺少 SKILL.md（技能入口文件必须存在）"))?;
-    let text = String::from_utf8_lossy(&skill_md).into_owned();
-    let parsed = parse_preview_frontmatter(&text)?;
 
     Ok(SkillPreviewResponse {
         name: parsed.name,
@@ -652,7 +716,30 @@ pub(crate) fn extract_zip_preview(
         visibility: "tenant".into(),
         allowed_tools: parsed.allowed_tools,
         file_count,
+        base_dir: base_dir.to_string_lossy().into_owned(),
     })
+}
+
+/// 从 zip 中按文件名读取单个条目内容（用于 SKILL.md 前置解析，只读不落盘）
+fn read_zip_entry(archive: &mut zip::ZipArchive<std::fs::File>, file_name: &str) -> std::io::Result<Vec<u8>> {
+    let mut found: Option<Vec<u8>> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let raw_name = entry.name().to_string();
+        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+            continue;
+        }
+        let is_skill_md = std::path::Path::new(&raw_name)
+            .file_name()
+            .map(|f| f == file_name)
+            .unwrap_or(false);
+        if is_skill_md && entry.size() <= PREVIEW_MAX_ENTRY_SIZE {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            std::io::copy(&mut entry, &mut buf)?;
+            found = Some(buf);
+        }
+    }
+    found.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing file"))
 }
 
 /// zip 元数据垃圾判定（与 worker/skill_import::should_skip 同规则）
@@ -819,6 +906,35 @@ pub(crate) fn resolve_trust_level(v: Option<&str>) -> Result<String, ApiError> {
             "无效的信任级: {other}（可选 high / medium / low）"
         ))),
     }
+}
+
+/// 校验并归一化技能 base_dir：须为绝对路径、位于租户 skills 作用域内（不得越权/穿越）、
+/// 目录名与技能 name 一致、且有实际文件（preview/upload 已落盘）。
+/// create 与 update 共用，保证前端按要求传入 preview 返回的 base_dir 即可保持一致。
+pub(crate) fn validate_base_dir(
+    base_dir: &str,
+    tenant_scope: &Path,
+    name: &str,
+) -> Result<PathBuf, ApiError> {
+    let base_dir = PathBuf::from(base_dir);
+    if !base_dir.is_absolute() {
+        return Err(ApiError::Validation("base_dir 必须为绝对路径".into()));
+    }
+    let safe = base_dir
+        .strip_prefix(tenant_scope)
+        .map_err(|_| ApiError::Validation("base_dir 不在本租户技能目录下".into()))?;
+    if safe.as_os_str().is_empty() {
+        return Err(ApiError::Validation("base_dir 不能是技能根目录本身".into()));
+    }
+    if base_dir.file_name().map(|f| f.to_string_lossy()) != Some(name.into()) {
+        return Err(ApiError::Validation("base_dir 目录名必须与技能 name 一致".into()));
+    }
+    if !base_dir.is_dir() {
+        return Err(ApiError::Validation(
+            "base_dir 指向的目录不存在（请先调用技能预览/上传以落盘文件）".into(),
+        ));
+    }
+    Ok(base_dir)
 }
 
 /// 解析可见性：仅接受 private / tenant / global，缺省 tenant。

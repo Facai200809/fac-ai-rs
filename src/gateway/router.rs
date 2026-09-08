@@ -326,7 +326,7 @@ fn skill_upload_doc() {}
     path = "/skill/preview",
     tag = "skill",
     operation_id = "skill_preview",
-    description = "预览解析技能压缩包（multipart/form-data，zip 只解析不落库）。字段：file（单个 .zip 压缩包）。解压并校验后解析 SKILL.md frontmatter，返回 name / description / version / author / allowed-tools / file_count，供前端回填创建表单；用户二次编辑确认后再调 POST /skill/create 落库。",
+    description = "预览解析技能压缩包（multipart/form-data）。字段：file（单个 .zip 压缩包，必传）；update_skill_id（可选，目标目录冲突时的覆盖开关，仅作为存在性信号使用）。解压并校验后将 zip 内文件直接落盘到 {skills_dir}/{tenant_id}/{name}/，解析 SKILL.md frontmatter 返回 name / description / version / author / allowed-tools / file_count / base_dir，供前端回填创建表单；用户二次编辑确认后调 POST /skill/create（携带 base_dir）落库，免二次解析。目标目录已存在（冲突）时：携带 update_skill_id 则先删后写覆盖（避免残留旧版本文件）；未携带则 422 报错提示先更新或删除旧技能。注意：预览落盘不回收，未确认创建会残留技能文件（已知缺陷）。",
     responses(
         (status = 200, description = "解析成功，返回可回填字段", body = SkillPreviewResponse, content_type = "application/json"),
         (status = 422, description = "参数错误：缺 file / 非 .zip / 缺 SKILL.md / frontmatter 缺少 name / 文件类型不在白名单 / 路径穿越"),

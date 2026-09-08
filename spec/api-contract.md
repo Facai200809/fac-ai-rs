@@ -272,11 +272,17 @@ HTTP Request
 
 > **list 合并 tenant_id=0**：`GET /skill/list` 查询条件为 `tenant_id IN (auth.tenant_id, 0)`，合并平台级内置技能与租户技能（与标准 List View 的单值过滤不同）。
 >
-> **create 为 JSON 直填（前端表单创建流程）**：`POST /skill/create` 请求体 `SkillCreateRequest { name, description, trust_level?, version?, author?, visibility?, allowed_tools? }`。其中 `trust_level` / `version` / `author` / `visibility` 缺省取默认值；`allowed_tools: Option<Vec<String>>` 为激活期间允许使用的工具白名单（`None` = 未声明，按默认只读策略）。校验：`name` 必须合法（非空、长度限制、不能只含空格）、`description` 不能为空；同租户下重名返回 422。成功创建技能目录 `{skills_dir}/{tenant_id}/{name}/` 并插入 `agent_skills`（`source="tenant"`，`enabled=true`，归属 `owner_user_id` 取 JWT），返回 `SkillApiDTO`。
+> **create 为 JSON 直填（前端表单创建流程）**：`POST /skill/create` 请求体 `SkillCreateRequest { name, description, base_dir(MUST), trust_level?, version?, author?, visibility?, allowed_tools? }`。`base_dir` 为 **MUST**，须携带 `POST /skill/preview` 返回的技能目录绝对路径（须为绝对路径、位于本租户 `{skills_dir}/{tenant_id}/` 内、目录名与 `name` 一致、目录已存在），落库时不再二次解析 zip。校验：`name` 必须合法（非空、长度限制、不能只含空格）、`description` 不能为空；同租户下重名返回 422。成功插入 `agent_skills`（`source="tenant"`，`enabled=true`，`base_dir` 取请求字段，归属 `owner_user_id` 取 JWT），返回 `SkillApiDTO`。
 >
-> **preview 为 zip 解析预览（不落库）**：前端创建流程第一步为 `POST /skill/preview`（multipart/form-data，字段 `file` = 单个 `.zip`），服务端解压并做完整校验（`.zip` 后缀、zip-bomb 条目数上限 1000、单文件读取上限 50MB、缺 `SKILL.md` 拒绝、frontmatter 缺 `name` 拒绝、文件扩展名白名单、路径穿越防护），但 **MUST NOT** 落库/写盘。返回 `SkillPreviewResponse { name, description, version?, author?, allowed_tools?, file_count }`（`allowed_tools` 从 SKILL.md frontmatter 提取）。前端用返回值回填输入组件，允许二次编辑后调 `POST /skill/create` 落库。校验失败返回 422。
+> **preview 为 zip 解析预览（文件直接落盘，仅经 create 登记）**：前端创建流程第一步为 `POST /skill/preview`（multipart/form-data，字段 `file` = 单个 `.zip` 必传；`update_skill_id` = 可选文本字段，作为"更新已存在技能"的存在性信号）；服务端解压并做完整校验（`.zip` 后缀、zip-bomb 条目数上限 1000、单文件读取上限 50MB、缺 `SKILL.md` 拒绝、frontmatter 缺 `name` 拒绝、文件扩展名白名单、路径穿越防护），将 zip 内文件**直接落盘**到 `{skills_dir}/{tenant_id}/{name}/`，仅清理 staging 临时 zip。返回 `SkillPreviewResponse { name, description, version?, author?, trust_level, visibility, allowed_tools?, file_count, base_dir }`（`allowed_tools` 从 SKILL.md frontmatter 提取，`base_dir` 为落盘目录绝对路径）。前端用返回值回填输入组件，二次编辑后把 `base_dir` 原样带回 `POST /skill/create` 落库（免二次解析）。校验失败返回 422。
 >
-> **update 为元数据更新**：`PUT /skill/{id}` 请求体 `SkillUpdateRequest { id, name?, description?, version?, author?, visibility?, allowed_tools? }`，`id` 与路径一致（雪花 ID string，ADR-015）。字段缺省则不更新（Option 部分更新）；改 `name` 时同步重命名技能目录 `{skills_dir}/{tenant_id}/{old_name}/` → `{name}/`。返回更新后的 `SkillApiDTO`。
+> - **目录冲突语义**：目标目录 `{skills_dir}/{tenant_id}/{name}/` 已存在时——携带 `update_skill_id` 则**先删后写覆盖**（`remove_dir_all` 后再解压，避免残留旧版本文件）；未携带则该名称为新创建冲突，返回 422 提示先更新或删除旧技能。`update_skill_id` 仅作为覆盖开关信号，不校验其指向的 DB 记录。
+>
+> - **已知缺陷（待解决）**：
+>   1. preview 将 zip 文件落盘到技能目录但**不做回收**；若用户预览后未确认创建（未调 create），会残留未登记的技能文件在 `{skills_dir}/{tenant_id}/{name}/`（`agent_skills` 无对应记录）。后续需补充孤儿技能文件的清理/重扫机制。
+>   2. 携带 `update_skill_id` 时，预览即**先删后写**了新版本文件，但此时用户尚未确认提交（未调 create），出现"未确认就先覆盖了新版本"的情况，易让人感觉模块不可控。该缺陷现属可接受，后续需引入确认后原子提交/回滚机制。
+>
+> **update 为元数据更新**：`PUT /skill/{id}` 请求体 `SkillUpdateRequest { id, name?, description?, base_dir?, trust_level?, version?, author?, visibility?, allowed_tools? }`，`id` 与路径一致（雪花 ID string，ADR-015）。字段缺省则不更新（Option 部分更新）。目录定向两分支：①传入 `base_dir`（须来自 preview 返回的落盘目录，走与 create 同款校验：绝对路径、位于本租户 `{skills_dir}/{tenant_id}/` 内、目录名与最终 `name` 一致、目录已存在）→ 以传入值为准写入 `base_dir`，若同时改名则清除旧的 stale 目录；②仅元数据变更（改 `name`、未传 base_dir）→ 同步重命名技能目录 `{skills_dir}/{tenant_id}/{old_name}/` → `{name}/`。返回更新后的 `SkillApiDTO`。
 >
 > **upload 为 zip 异步受理（决策 ADR）**：`POST /skill/upload` 接收 `multipart/form-data`，字段为 `file`（单个 `.zip` 压缩包，必填）+ 可选 `description`。Gateway 仅做轻量受理：校验 `.zip` 后缀 → 落盘到 `skill-import-staging` 目录 → 插入 `skill_import_jobs`（`status=pending`）→ **立即返回** `SkillImportAcceptResponse { job_id, status: "accepted" }`。解压、白名单校验、SKILL.md 校验与 frontmatter `name` 提取、写入 `{skills_dir}/{tenant_id}/{name}/` 并落库 `agent_skills`，均由后台 worker 异步完成，**不阻塞主进程**。前端通过 `GET /skill/import/{id}` 轮询 `SkillImportStatusDto { job_id, status, skill_name?, file_count?, error_message? }`（`status` ∈ `pending | claimed | completed | failed`；`job_id` 按 ADR-015 序列化为 string）。
 >
