@@ -402,6 +402,7 @@ fn skill_api_dto_id序列化为string() {
         enabled: true,
         version: "0.1.0".into(),
         author: "alice".into(),
+        allowed_tools: None,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
     };

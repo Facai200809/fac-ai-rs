@@ -261,6 +261,9 @@ HTTP Request
 |------|------|------|------|
 | GET | `/skill/list` | 需要 | 分页查询技能列表（合并 tenant_id=0 平台级） |
 | GET | `/skill/{id}` | 需要 | 查询单条技能详情 |
+| POST | `/skill/create` | 需要 | 创建技能（JSON 直填 DB 字段，前端表单提交） |
+| POST | `/skill/preview` | 需要 | 预览解析技能压缩包（multipart/form-data，zip 只解析校验不落库） |
+| PUT | `/skill/{id}` | 需要 | 更新技能元数据（改 name 时同步重命名技能目录） |
 | POST | `/skill/upload` | 需要 | 上传技能压缩包（multipart/form-data，zip 异步受理） |
 | GET | `/skill/import/{id}` | 需要 | 查询技能导入任务状态（轮询，accepted 后可查最终结果） |
 | DELETE | `/skill/{id}` | 需要 | 删除技能（软删 + 删文件目录） |
@@ -269,9 +272,15 @@ HTTP Request
 
 > **list 合并 tenant_id=0**：`GET /skill/list` 查询条件为 `tenant_id IN (auth.tenant_id, 0)`，合并平台级内置技能与租户技能（与标准 List View 的单值过滤不同）。
 >
+> **create 为 JSON 直填（前端表单创建流程）**：`POST /skill/create` 请求体 `SkillCreateRequest { name, description, trust_level?, version?, author?, visibility?, allowed_tools? }`。其中 `trust_level` / `version` / `author` / `visibility` 缺省取默认值；`allowed_tools: Option<Vec<String>>` 为激活期间允许使用的工具白名单（`None` = 未声明，按默认只读策略）。校验：`name` 必须合法（非空、长度限制、不能只含空格）、`description` 不能为空；同租户下重名返回 422。成功创建技能目录 `{skills_dir}/{tenant_id}/{name}/` 并插入 `agent_skills`（`source="tenant"`，`enabled=true`，归属 `owner_user_id` 取 JWT），返回 `SkillApiDTO`。
+>
+> **preview 为 zip 解析预览（不落库）**：前端创建流程第一步为 `POST /skill/preview`（multipart/form-data，字段 `file` = 单个 `.zip`），服务端解压并做完整校验（`.zip` 后缀、zip-bomb 条目数上限 1000、单文件读取上限 50MB、缺 `SKILL.md` 拒绝、frontmatter 缺 `name` 拒绝、文件扩展名白名单、路径穿越防护），但 **MUST NOT** 落库/写盘。返回 `SkillPreviewResponse { name, description, version?, author?, allowed_tools?, file_count }`（`allowed_tools` 从 SKILL.md frontmatter 提取）。前端用返回值回填输入组件，允许二次编辑后调 `POST /skill/create` 落库。校验失败返回 422。
+>
+> **update 为元数据更新**：`PUT /skill/{id}` 请求体 `SkillUpdateRequest { id, name?, description?, version?, author?, visibility?, allowed_tools? }`，`id` 与路径一致（雪花 ID string，ADR-015）。字段缺省则不更新（Option 部分更新）；改 `name` 时同步重命名技能目录 `{skills_dir}/{tenant_id}/{old_name}/` → `{name}/`。返回更新后的 `SkillApiDTO`。
+>
 > **upload 为 zip 异步受理（决策 ADR）**：`POST /skill/upload` 接收 `multipart/form-data`，字段为 `file`（单个 `.zip` 压缩包，必填）+ 可选 `description`。Gateway 仅做轻量受理：校验 `.zip` 后缀 → 落盘到 `skill-import-staging` 目录 → 插入 `skill_import_jobs`（`status=pending`）→ **立即返回** `SkillImportAcceptResponse { job_id, status: "accepted" }`。解压、白名单校验、SKILL.md 校验与 frontmatter `name` 提取、写入 `{skills_dir}/{tenant_id}/{name}/` 并落库 `agent_skills`，均由后台 worker 异步完成，**不阻塞主进程**。前端通过 `GET /skill/import/{id}` 轮询 `SkillImportStatusDto { job_id, status, skill_name?, file_count?, error_message? }`（`status` ∈ `pending | claimed | completed | failed`；`job_id` 按 ADR-015 序列化为 string）。
 >
-> **upload 为非标准端点**：仅 `POST /skill/upload` 为 multipart 请求，超出 Endpoint 框架的 `Body: DeserializeOwned` 约束，在 `router.rs` 中手动注册路由（openapi 文档由 `#[utoipa::path]` 存根补齐）。`GET /skill/import/{id}` 等其余 skill 端点均经 `skill` Namespace 的 Endpoint 框架自动注册。
+> **preview / upload 为非标准端点**：仅 `POST /skill/preview` 与 `POST /skill/upload` 为 multipart 请求，超出 Endpoint 框架的 `Body: DeserializeOwned` 约束，在 `router.rs` 中手动注册路由（openapi 文档由 `#[utoipa::path]` 存根补齐）。`/skill/create` / `/skill/{id}`（PUT）等其余 skill 端点均经 `skill` Namespace 的 Endpoint 框架自动注册。`openapi.yaml` 由 `gen-doc` 统一生成，上述新增端点与 `allowed_tools` 字段会自动体现。
 
 ### MCP server 管理（`/mcp`）
 
@@ -453,7 +462,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 - `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `conversation.artifacts` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifacts`（元素含 `path` / `suffix` / `size`）拿到路径后拼 `GET /media/{threadId}/{path}`。
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
-- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
+- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / js / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
 
 ### `/chat/stop` 停止语义（ADR-025）

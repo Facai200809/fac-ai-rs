@@ -37,6 +37,7 @@
 //! - [`agent_runtime_cfg`]：resolve_runtime_cfg 装配决策（模型优先级 / 归属降级 / 空 model 强约束，plan 23 步骤 3）。
 //! - [`rsa_crypto`]：shared/auth RSA-OAEP 非对称加密（加解密往返 / 随机性 / 错误密钥，plan 24 步骤 1）。
 //! - [`llm_endpoint`]：运行时端点装配 endpoint_from_env（env 齐备 / 缺失 panic，plan 24 步骤 2）。
+//! - [`skill_handler`]：gateway skill handler 纯逻辑（name/信任级/可见性校验、allowed_tools 归一、zip 预览解析，ADR-040）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -91,3 +92,4 @@ pub mod title;
 pub mod cancel;
 pub mod rsa_crypto;
 pub mod llm_endpoint;
+pub mod skill_handler;

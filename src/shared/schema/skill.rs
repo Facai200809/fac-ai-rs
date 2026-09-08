@@ -95,8 +95,77 @@ pub struct SkillApiDTO {
     pub enabled: bool,
     pub version: String,
     pub author: String,
+    /// 激活期间允许使用的工具白名单（nil = 未声明，按默认策略）
+    pub allowed_tools: Option<Vec<String>>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// 创建 skill 请求体（POST /skill/create，前端表单直填 DB 字段）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkillCreateRequest {
+    /// 技能名（1-64 字符，小写字母数字+连字符，须与目录名一致）
+    pub name: String,
+    /// 描述（1-1024 字符，非空）
+    pub description: String,
+    /// 信任级：high / medium / low（缺省 medium）
+    #[serde(default)]
+    pub trust_level: Option<String>,
+    /// 版本（缺省 "0.0.0"）
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 作者（缺省 "unknown"）
+    #[serde(default)]
+    pub author: Option<String>,
+    /// 可见性：private | tenant | global（缺省 tenant）
+    #[serde(default)]
+    pub visibility: Option<String>,
+    /// 激活期间允许使用的工具白名单
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+/// 更新 skill 请求体（PUT /skill/{id}，字段缺省则不更新）
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkillUpdateRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub trust_level: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+/// skill 预览解析响应（POST /skill/preview，zip 只解析校验、不落库）
+///
+/// 复用上传 zip 的解析逻辑：解压 → 校验 → 定位 SKILL.md → 解析 frontmatter，
+/// 返回前端可回填输入组件的字段；前端二次编辑确认后再调 POST /skill/create 落库。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SkillPreviewResponse {
+    /// frontmatter 解析出的 name（已做合法性校验）
+    pub name: String,
+    /// frontmatter description
+    pub description: String,
+    /// frontmatter metadata.version（缺省 "0.0.0"）
+    pub version: String,
+    /// frontmatter metadata.author（缺省 "unknown"）
+    pub author: String,
+    /// 前端二次编辑的信任级默认值（tenant 来源，固定 "medium"）
+    pub trust_level: String,
+    /// 前端二次编辑的可见性默认值（固定 "tenant"）
+    pub visibility: String,
+    /// frontmatter allowed-tools 白名单（空格分隔还原为数组；nil = 未声明）
+    pub allowed_tools: Option<Vec<String>>,
+    /// zip 中有效文件数
+    pub file_count: u64,
 }
 
 /// Skill 导入受理响应（zip 异步：入队后立即返回 job_id）

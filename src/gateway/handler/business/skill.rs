@@ -1,17 +1,17 @@
-//! Skill 管理 handler：技能的列表 / 详情 / 上传 / 删除 / 启停 / 可见性。
+//! Skill 管理 handler：技能的列表 / 详情 / 创建 / 预览 / 更新 / 上传 / 删除 / 启停 / 可见性。
 //!
 //! list 需合并平台级记录（`tenant_id IN (auth.tenant_id, 0)`），声明式 List View
-//! 仅做单值过滤，无法满足；upload 为 multipart，超出 Endpoint 的 `Body: DeserializeOwned` 约束。
-//! enable / disable / visibility 均已回归 Endpoint 框架（独立 axum handler 不再需要）。
-//! 仅 upload 保留为独立 axum handler，在 router.rs 中手动注册路由。
+//! 仅做单值过滤，无法满足；upload / preview 为 multipart，超出 Endpoint 的 `Body: DeserializeOwned` 约束。
+//! enable / disable / visibility / create / update 均已回归 Endpoint 框架
+//! （独立 axum handler 不再需要）。
 //!
-//! upload 语义（zip 异步）：接收单个 .zip 压缩包 → 落盘 staging → 入队 `skill_import_jobs`
-//! → 立即返回 `{job_id, status:"accepted"}`；解压/校验/落库在 worker 异步执行，
-//! 前端通过 GET /skill/import/{id} 轮询状态。
+//! 前端创建技能流程（表单直填）：`POST /skill/preview`（multipart zip，只解析校验不落库，
+//! 返回 name/description/version/author/allowed-tools 供回填输入组件）→ 用户二次编辑 →
+//! `POST /skill/create`（JSON 直填 DB 字段落库）。`PUT /skill/{id}` 更新元数据（改名时同步重命名目录）。
 
 // selfcheck:ignore-coverage
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use axum::extract::{Multipart, State};
 use axum::response::Json;
@@ -35,15 +35,26 @@ use crate::shared::models::base;
 use crate::shared::schema::common::{PaginatedResult, Pagination};
 use crate::shared::schema::agent::{Visibility, VisibilityRequest};
 use crate::shared::schema::skill::{
-    SkillApiDTO, SkillImportAcceptResponse, SkillImportStatusDto,
+    SkillApiDTO, SkillCreateRequest, SkillImportAcceptResponse, SkillImportStatusDto,
+    SkillPreviewResponse, SkillUpdateRequest,
 };
+
+/// 预览解析 zip 的条目数上限（zip-bomb 防护）
+const PREVIEW_MAX_ENTRIES: usize = 1000;
+/// 预览解析单文件（SKILL.md）读取大小上限
+const PREVIEW_MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
+/// 上传文件扩展名白名单（与 worker/skill_import 一致）
+const ALLOWED_EXTENSIONS: &[&str] = &[
+    "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html", "py",
+    "sh", "swift", "tsx",
+];
 
 // ── 路由组 ──
 
 /// Skill 资源路由组。
 ///
-/// list / detail / delete / enable / disable / visibility / import-status 通过 Endpoint 注册；
-/// 仅 upload（multipart）为独立 axum handler，在 router.rs 中手动挂载路由。
+/// list / detail / create / update / delete / enable / disable / visibility / import-status
+/// 通过 Endpoint 注册；仅 upload / preview（multipart）为独立 axum handler，在 router.rs 中手动挂载路由。
 pub fn group() -> Namespace<AppState> {
     Namespace::new("skill", "技能管理接口", "/skill")
         .endpoint(Endpoint::new(
@@ -57,6 +68,18 @@ pub fn group() -> Namespace<AppState> {
             "GET",
             "查询单条技能详情",
             |s, r| Box::pin(get_skill_detail(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/create",
+            "POST",
+            "创建技能（JSON 直填 DB 字段，前端表单提交）。配合 POST /skill/preview：先解析 zip 回填字段、用户二次编辑后再调本接口落库。字段：name / description / trust_level / version / author / visibility / allowed_tools（新字段，激活期间允许使用的工具白名单）。",
+            |s, r| Box::pin(create_skill(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}",
+            "PUT",
+            "更新技能元数据（改 name 时同步重命名技能目录）。字段缺省则不更新；allowed_tools 为新字段，激活期间允许使用的工具白名单。",
+            |s, r| Box::pin(update_skill(s, r)),
         ))
         .endpoint(Endpoint::new(
             "/{id}",
@@ -201,11 +224,189 @@ async fn delete_skill(
     Ok(dto)
 }
 
+// ── Endpoint handler（create / update）──
+
+/// 创建技能（POST /skill/create，JSON 直填 DB 字段）
+///
+/// 前端流程：先 POST /skill/preview 解析 zip 回填字段 → 用户二次编辑 → 调本接口落库。
+/// 字段：name / description 必填；trust_level / version / author / visibility / allowed_tools
+/// 缺省采用合理默认（medium / 0.0.0 / unknown / tenant / 未声明）。
+/// 落库同时创建 `{skills_dir}/{tenant_id}/{name}/` 目录作为 base_dir（ADR-039 租户分目录）。
+async fn create_skill(
+    state: AppState,
+    req: Req<SkillCreateRequest, NoQuery>,
+) -> Result<SkillApiDTO, ApiError> {
+    let auth = req.auth()?;
+    let body = req.body();
+
+    validate_skill_name(&body.name).map_err(ApiError::Validation)?;
+    if body.description.trim().is_empty() {
+        return Err(ApiError::Validation("description 不能为空".into()));
+    }
+    if body.description.len() > 1024 {
+        return Err(ApiError::Validation(format!(
+            "description 超过 1024 字符（{}）",
+            body.description.len()
+        )));
+    }
+
+    let trust_level = resolve_trust_level(body.trust_level.as_deref())?;
+    let visibility = resolve_visibility(body.visibility.as_deref())?;
+    let version = non_empty_or(body.version.as_deref(), "0.0.0");
+    let author = non_empty_or(body.author.as_deref(), "unknown");
+    let allowed_tools = tools_to_json(&body.allowed_tools);
+
+    // 同名检查（同租户下 name 唯一）
+    let existing = AgentSkillEntity::find()
+        .filter(agent_skill::Column::TenantId.eq(auth.tenant_id))
+        .filter(agent_skill::Column::Name.eq(&body.name))
+        .filter(agent_skill::Column::DeletedAt.is_null())
+        .one(&state.db)
+        .await?;
+    if existing.is_some() {
+        return Err(ApiError::Validation(format!(
+            "技能 '{}' 已存在（同租户下 name 唯一）",
+            body.name
+        )));
+    }
+
+    // 按租户分目录创建技能根目录（ADR-039）：{skills_dir}/{tenant_id}/{name}
+    let tenant_scope = PathBuf::from(&state.skills_dir).join(auth.tenant_id.to_string());
+    let target = tenant_scope.join(&body.name);
+    tokio::fs::create_dir_all(&target).await.map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("创建技能目录失败: {target:?}: {e}"))
+    })?;
+
+    let active = agent_skill::ActiveModel {
+        tenant_id: Set(auth.tenant_id),
+        name: Set(body.name.clone()),
+        description: Set(body.description.clone()),
+        base_dir: Set(target.to_string_lossy().into_owned()),
+        source: Set("tenant".into()),
+        trust_level: Set(trust_level),
+        version: Set(version),
+        author: Set(author),
+        enabled: Set(true),
+        owner_user_id: Set(auth.user_id),
+        visibility: Set(visibility),
+        allowed_tools: Set(allowed_tools),
+        ..Default::default()
+    };
+    let model = operator::insert(&state.db, active).await?;
+    tracing::info!(
+        skill = %body.name,
+        tenant = auth.tenant_id,
+        "技能创建成功"
+    );
+    Ok(model_to_dto(&model))
+}
+
+/// 更新技能元数据（PUT /skill/{id}；改 name 时同步重命名技能目录）
+async fn update_skill(
+    state: AppState,
+    req: Req<SkillUpdateRequest, NoQuery>,
+) -> Result<SkillApiDTO, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let body = req.body();
+    let id = path.id;
+
+    let model = reader::one(
+        &state.db,
+        AgentSkillEntity::find_by_id(id).filter(agent_skill::Column::DeletedAt.is_null()),
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("技能 {} 不存在", id)))?;
+
+    // 租户 + owner 隔离（对齐 set_skill_visibility）
+    if model.tenant_id != auth.tenant_id && model.tenant_id != 0 {
+        return Err(ApiError::Forbidden(format!("技能 {} 不属于当前租户", id)));
+    }
+    if model.owner_user_id != 0 && model.owner_user_id != auth.user_id {
+        return Err(ApiError::Forbidden(format!(
+            "技能 {} 非本人所有，无权修改",
+            id
+        )));
+    }
+
+    let mut active: agent_skill::ActiveModel = model.clone().into();
+
+    // name：变更时校验 + 目标同名检查 + 重命名目录
+    if let Some(new_name) = &body.name {
+        let new_name = new_name.trim();
+        if !new_name.is_empty() && new_name != &model.name {
+            validate_skill_name(new_name).map_err(ApiError::Validation)?;
+            let clash = AgentSkillEntity::find()
+                .filter(agent_skill::Column::TenantId.eq(model.tenant_id))
+                .filter(agent_skill::Column::Name.eq(new_name))
+                .filter(agent_skill::Column::Id.ne(model.id))
+                .filter(agent_skill::Column::DeletedAt.is_null())
+                .one(&state.db)
+                .await?;
+            if clash.is_some() {
+                return Err(ApiError::Validation(format!(
+                    "技能 '{}' 已存在（同租户下 name 唯一）",
+                    new_name
+                )));
+            }
+            let old_dir = PathBuf::from(&model.base_dir);
+            let tenant_scope = PathBuf::from(&state.skills_dir).join(model.tenant_id.to_string());
+            let new_dir = tenant_scope.join(new_name);
+            if old_dir.exists() {
+                tokio::fs::rename(&old_dir, &new_dir).await.map_err(|e| {
+                    ApiError::Internal(anyhow::anyhow!("技能目录重命名失败: {old_dir:?} → {new_dir:?}: {e}"))
+                })?;
+            } else {
+                tokio::fs::create_dir_all(&new_dir).await.map_err(|e| {
+                    ApiError::Internal(anyhow::anyhow!("创建技能目录失败: {new_dir:?}: {e}"))
+                })?;
+            }
+            active.name = Set(new_name.to_string());
+            active.base_dir = Set(new_dir.to_string_lossy().into_owned());
+        }
+    }
+
+    if let Some(d) = &body.description {
+        if d.trim().is_empty() {
+            return Err(ApiError::Validation("description 不能为空".into()));
+        }
+        if d.len() > 1024 {
+            return Err(ApiError::Validation(format!(
+                "description 超过 1024 字符（{}）",
+                d.len()
+            )));
+        }
+        active.description = Set(d.clone());
+    }
+    if let Some(t) = &body.trust_level {
+        active.trust_level = Set(resolve_trust_level(Some(t))?);
+    }
+    if let Some(v) = body.version.as_deref() {
+        if !v.trim().is_empty() {
+            active.version = Set(v.trim().to_string());
+        }
+    }
+    if let Some(v) = body.author.as_deref() {
+        if !v.trim().is_empty() {
+            active.author = Set(v.trim().to_string());
+        }
+    }
+    if let Some(v) = &body.visibility {
+        active.visibility = Set(resolve_visibility(Some(v))?);
+    }
+    if let Some(tools) = &body.allowed_tools {
+        active.allowed_tools = Set(tools_to_json(&Some(tools.clone())));
+    }
+
+    let updated = operator::update(&state.db, active).await?;
+    Ok(model_to_dto(&updated))
+}
+
 // ── 独立 axum handler（上传）──
 //
 // upload 为 multipart/form-data，超出 Endpoint 的 `Body: DeserializeOwned` 约束，
 // 故保留独立 axum handler，在 router.rs 中手动注册路由。
-// enable / disable / visibility 均已回归 Endpoint 框架。
+// enable / disable / visibility / create / update 均已回归 Endpoint 框架。
 
 /// 启用技能（PUT /skill/{id}/enable）
 async fn enable_skill(
@@ -315,6 +516,249 @@ pub async fn upload_skill(
     }))
 }
 
+/// 预览解析技能（POST /skill/preview, multipart/form-data，zip 只解析不落库）
+///
+/// 复用上传 zip 的解析流程：解压 → 校验（尺寸/条目/路径穿越/扩展名白名单）→ 定位 SKILL.md
+/// → 解析 frontmatter（name/description/version/author/allowed-tools）→ 立即清理临时文件。
+/// 不写 DB、不入队、不落盘技能目录。返回 [`SkillPreviewResponse`] 供前端回填输入组件，
+/// 用户二次编辑确认后调 POST /skill/create 落库。
+pub async fn preview_skill(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthUser>,
+    mut multipart: Multipart,
+) -> Result<Json<SkillPreviewResponse>, ApiError> {
+    // 1. 消费 multipart：单个 .zip 文件
+    let mut zip_bytes: Option<Bytes> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::Validation(format!("multipart 解析失败: {e}")))?
+    {
+        let filename = field.file_name().unwrap_or_default().to_string();
+        if filename.is_empty() {
+            continue;
+        }
+        if !filename.to_ascii_lowercase().ends_with(".zip") {
+            return Err(ApiError::Validation(format!(
+                "不支持的文件类型: {filename}（请上传 .zip 压缩包）"
+            )));
+        }
+        zip_bytes = Some(
+            field
+                .bytes()
+                .await
+                .map_err(|e| ApiError::Validation(format!("读取文件 {filename} 失败: {e}")))?,
+        );
+    }
+    let zip_bytes = zip_bytes.ok_or_else(|| {
+        ApiError::Validation("缺少技能压缩包（file 字段，须为 .zip）".into())
+    })?;
+
+    let preview = parse_zip_preview(&state, zip_bytes).await?;
+    Ok(Json(preview))
+}
+
+/// 在 staging 下解析 zip 预览：解压 → 定位 SKILL.md → 解析 frontmatter → 清理临时文件。
+///
+/// 落盘到 `{staging}/preview-{id}.zip` 与 `{staging}/preview-{id}.x/`，解析完无论成败都清理。
+async fn parse_zip_preview(
+    state: &AppState,
+    zip_bytes: Bytes,
+) -> Result<SkillPreviewResponse, ApiError> {
+    let staging_dir = PathBuf::from(&state.skill_import_staging);
+    tokio::fs::create_dir_all(&staging_dir).await.map_err(|e| {
+        ApiError::Internal(anyhow::anyhow!("创建 staging 目录失败: {staging_dir:?}: {e}"))
+    })?;
+    let job_id = base::next_id();
+    let zip_path = staging_dir.join(format!("preview-{job_id}.zip"));
+    let workspace = staging_dir.join(format!("preview-{job_id}.x"));
+    if let Err(e) = tokio::fs::write(&zip_path, &zip_bytes).await {
+        return Err(ApiError::Internal(anyhow::anyhow!("写入 zip 失败: {zip_path:?}: {e}")));
+    }
+
+    let (zip_path_c, workspace_c) = (zip_path.clone(), workspace.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        extract_zip_preview(&zip_path_c, &workspace_c)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(anyhow::anyhow!("预览解析任务被取消: {e}")));
+
+    // 无论成败都清理临时文件（best effort）
+    let _ = tokio::fs::remove_file(&zip_path).await;
+    if workspace.exists() {
+        let _ = tokio::fs::remove_dir_all(&workspace).await;
+    }
+
+    result?.map_err(|e| ApiError::Validation(format!("zip 解析失败: {e}")))
+}
+
+/// zip 解压预览（阻塞执行，spawn_blocking 内调用）：遍历条目 → 安全校验 → 读取 SKILL.md →
+/// 解析 frontmatter，返回回填字段与有效文件数。
+pub(crate) fn extract_zip_preview(
+    zip_path: &Path,
+    workspace: &Path,
+) -> anyhow::Result<SkillPreviewResponse> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    if archive.len() > PREVIEW_MAX_ENTRIES {
+        anyhow::bail!("zip 条目数超限（{}/{}）", archive.len(), PREVIEW_MAX_ENTRIES);
+    }
+
+    std::fs::create_dir_all(workspace)?;
+    let mut file_count: u64 = 0;
+    let mut skill_md_content: Option<Vec<u8>> = None;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let raw_name = entry.name().to_string();
+        // 目录项 / 元数据垃圾静默跳过
+        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+            continue;
+        }
+        // 路径穿越清洗
+        sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
+        // 扩展名白名单
+        if !is_allowed_extension(raw_name.rsplit('.').next().unwrap_or("")) {
+            anyhow::bail!("不支持的文件类型: {raw_name}");
+        }
+        if entry.size() > PREVIEW_MAX_ENTRY_SIZE {
+            anyhow::bail!("单文件过大: {raw_name}（>{PREVIEW_MAX_ENTRY_SIZE} 字节）");
+        }
+        // 定位 SKILL.md 并读取正文（只读，不落盘）
+        let is_skill_md = std::path::Path::new(&raw_name)
+            .file_name()
+            .map(|f| f == "SKILL.md")
+            .unwrap_or(false);
+        if is_skill_md {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            std::io::copy(&mut entry, &mut buf)?;
+            skill_md_content = Some(buf);
+        }
+        file_count += 1;
+    }
+
+    let skill_md = skill_md_content
+        .ok_or_else(|| anyhow::anyhow!("压缩包中缺少 SKILL.md（技能入口文件必须存在）"))?;
+    let text = String::from_utf8_lossy(&skill_md).into_owned();
+    let parsed = parse_preview_frontmatter(&text)?;
+
+    Ok(SkillPreviewResponse {
+        name: parsed.name,
+        description: parsed.description,
+        version: parsed.version,
+        author: parsed.author,
+        trust_level: "medium".into(),
+        visibility: "tenant".into(),
+        allowed_tools: parsed.allowed_tools,
+        file_count,
+    })
+}
+
+/// zip 元数据垃圾判定（与 worker/skill_import::should_skip 同规则）
+fn should_skip_junk(raw_name: &str) -> bool {
+    if raw_name.starts_with("__MACOSX/") {
+        return true;
+    }
+    if let Some(f) = std::path::Path::new(raw_name).file_name() {
+        if f.to_string_lossy().starts_with("._") {
+            return true;
+        }
+    }
+    false
+}
+
+/// 清理文件相对路径，防止路径穿越（`../` / 绝对路径）
+fn sanitize_rel_path(filename: &str) -> Result<(), String> {
+    let path = Path::new(filename);
+    if path.is_absolute() {
+        return Err(format!("不允许绝对路径: {filename}"));
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return Err(format!("不安全的文件路径: {filename}")),
+        }
+    }
+    Ok(())
+}
+
+/// 扩展名是否在白名单内
+fn is_allowed_extension(ext: &str) -> bool {
+    ALLOWED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// frontmatter 原始字段（预览解析用，仅取回填所需子集）
+#[derive(Deserialize)]
+struct PreviewFrontmatter {
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    metadata: Option<std::collections::HashMap<String, serde_yml::Value>>,
+    #[serde(default, rename = "allowed-tools")]
+    allowed_tools: Option<String>,
+}
+
+/// SKILL.md 预览解析结果
+pub(crate) struct ParsedPreview {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) version: String,
+    pub(crate) author: String,
+    pub(crate) allowed_tools: Option<Vec<String>>,
+}
+
+/// 从 SKILL.md 内容解析 frontmatter（name/description/version/author/allowed-tools）
+pub(crate) fn parse_preview_frontmatter(content: &str) -> anyhow::Result<ParsedPreview> {
+    let trimmed = content.trim_start();
+    let rest = trimmed
+        .strip_prefix("---")
+        .ok_or_else(|| anyhow::anyhow!("SKILL.md 未以 --- 开头"))?;
+    let end = rest
+        .find("\n---")
+        .ok_or_else(|| anyhow::anyhow!("SKILL.md frontmatter 未闭合（缺少结束 ---）"))?;
+    let yaml_block = &rest[..end];
+    let raw: PreviewFrontmatter = serde_yml::from_str(yaml_block)?;
+
+    let name = raw
+        .name
+        .ok_or_else(|| anyhow::anyhow!("frontmatter 缺少必需字段 name"))?;
+    validate_skill_name(&name).map_err(|e| anyhow::anyhow!(e))?;
+    let description = raw.description.unwrap_or_default();
+
+    let (version, author) = match &raw.metadata {
+        Some(m) => (
+            m.get("version")
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "0.0.0".into()),
+            m.get("author")
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".into()),
+        ),
+        None => ("0.0.0".into(), "unknown".into()),
+    };
+
+    let allowed_tools = raw
+        .allowed_tools
+        .as_deref()
+        .map(|s| {
+            s.split_whitespace()
+                .map(|t| t.trim_matches('"').to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+
+    Ok(ParsedPreview {
+        name,
+        description,
+        version,
+        author,
+        allowed_tools,
+    })
+}
+
 /// 查询技能导入任务状态（GET /skill/import/{id}，轮询用）
 async fn get_skill_import_status(
     state: AppState,
@@ -343,6 +787,64 @@ async fn get_skill_import_status(
 
 // ── 辅助函数 ──
 
+/// skill 名称合法性校验（对齐 agentskills.io 规范：1-64、小写字母数字+连字符、
+/// 不首尾/连续连字符）——gateway 层自包含，避免跨层引用 worker/agent 的解析逻辑。
+pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("name 不能为空".into());
+    }
+    if name.len() > 64 {
+        return Err(format!("name 超过 64 字符（{}）", name.len()));
+    }
+    let ok = name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        return Err("name 仅允许小写字母、数字与连字符".into());
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Err("name 不能以连字符开头或结尾".into());
+    }
+    if name.contains("--") {
+        return Err("name 不能包含连续连字符".into());
+    }
+    Ok(())
+}
+
+/// 解析信任级：仅接受 high / medium / low，缺省 medium（tenant 来源）。
+pub(crate) fn resolve_trust_level(v: Option<&str>) -> Result<String, ApiError> {
+    match v.unwrap_or("medium") {
+        "high" | "medium" | "low" => Ok(v.unwrap_or("medium").to_string()),
+        other => Err(ApiError::Validation(format!(
+            "无效的信任级: {other}（可选 high / medium / low）"
+        ))),
+    }
+}
+
+/// 解析可见性：仅接受 private / tenant / global，缺省 tenant。
+pub(crate) fn resolve_visibility(v: Option<&str>) -> Result<String, ApiError> {
+    let sv = v.unwrap_or("tenant");
+    Visibility::from_db_str(sv)
+        .map(|_| sv.to_string())
+        .ok_or_else(|| ApiError::Validation(format!("无效的可见性: {sv}（可选 private / tenant / global）")))
+}
+
+/// 取非空字符串，否则回退默认值
+fn non_empty_or(v: Option<&str>, default: &str) -> String {
+    v.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(default).to_string()
+}
+
+/// Vec<String> → Option<JSON 数组>（空列表归一为 None，即未声明白名单）
+pub(crate) fn tools_to_json(tools: &Option<Vec<String>>) -> Option<serde_json::Value> {
+    let v = tools.as_ref()?;
+    if v.is_empty() {
+        return None;
+    }
+    Some(serde_json::Value::Array(
+        v.iter().map(|s| serde_json::Value::String(s.clone())).collect(),
+    ))
+}
+
 /// Model → DTO 转换
 pub(crate) fn model_to_dto(m: &agent_skill::Model) -> SkillApiDTO {
     SkillApiDTO {
@@ -354,6 +856,15 @@ pub(crate) fn model_to_dto(m: &agent_skill::Model) -> SkillApiDTO {
         enabled: m.enabled,
         version: m.version.clone(),
         author: m.author.clone(),
+        allowed_tools: m
+            .allowed_tools
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            }),
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
