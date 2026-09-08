@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::gateway::handler::business::skill::{
-    extract_zip_preview, parse_preview_frontmatter, resolve_trust_level, resolve_visibility,
+    extract_zip_to_skill, parse_preview_frontmatter, resolve_trust_level, resolve_visibility,
     tools_to_json, validate_skill_name,
 };
 
@@ -88,23 +88,67 @@ fn preview_zip_extract_success() {
             ("scripts/tool.ts", b"// tool"),
         ],
     );
-    let workspace = std::env::temp_dir().join("skill-handler-success-ws");
-    let r = extract_zip_preview(&zip_path, &workspace);
+    let tenant_scope = std::env::temp_dir().join("skill-handler-success-scope");
+    let base_dir = tenant_scope.join("demo-skill");
+    let r = extract_zip_to_skill(&zip_path, &tenant_scope, false);
     let _ = std::fs::remove_file(&zip_path);
-    let _ = std::fs::remove_dir_all(&workspace);
     let resp = r.unwrap();
     assert_eq!(resp.name, "demo-skill");
     assert_eq!(resp.file_count, 2);
     assert_eq!(resp.allowed_tools, Some(vec!["read_file".into()]));
+    assert_eq!(resp.base_dir, base_dir.to_string_lossy());
+    // 文件确实落盘到 base_dir
+    assert!(base_dir.join("SKILL.md").exists());
+    assert!(base_dir.join("scripts/tool.ts").exists());
+    let _ = std::fs::remove_dir_all(&tenant_scope);
+}
+
+#[test]
+fn preview_zip_directory_conflict_without_overwrite_rejected() {
+    let zip_path = write_zip(
+        "conflict",
+        &[(
+            "SKILL.md",
+            b"---\nname: conflict-skill\ndescription: d\n---\nBody",
+        )],
+    );
+    let tenant_scope = std::env::temp_dir().join("skill-handler-conflict-scope");
+    let base_dir = tenant_scope.join("conflict-skill");
+    std::fs::create_dir_all(&base_dir).unwrap();
+    // 目标目录已存在且未携带 update_skill_id → 报错
+    let r = extract_zip_to_skill(&zip_path, &tenant_scope, false);
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_dir_all(&tenant_scope);
+    assert!(r.is_err());
+    assert!(r.err().unwrap().to_string().contains("技能目录已存在"));
+}
+
+#[test]
+fn preview_zip_overwrite_clears_stale_files() {
+    let zip_path = write_zip(
+        "overwrite",
+        &[(
+            "SKILL.md",
+            b"---\nname: overwrite-skill\ndescription: d\n---\nBody",
+        )],
+    );
+    let tenant_scope = std::env::temp_dir().join("skill-handler-overwrite-scope");
+    let base_dir = tenant_scope.join("overwrite-skill");
+    std::fs::create_dir_all(&base_dir).unwrap();
+    std::fs::write(base_dir.join("stale.ts"), b"old").unwrap();
+    // 携带 update_skill_id（overwrite=true）→ 先删后写，清掉旧文件
+    let r = extract_zip_to_skill(&zip_path, &tenant_scope, true);
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = r.unwrap(); // 覆盖成功
+    assert!(base_dir.join("SKILL.md").exists());
+    assert!(!base_dir.join("stale.ts").exists(), "覆盖应先删旧文件");
+    let _ = std::fs::remove_dir_all(&tenant_scope);
 }
 
 #[test]
 fn preview_zip_missing_skill_md_rejected() {
     let zip_path = write_zip("missing", &[("readme.md", b"# no skill")]);
-    let workspace = std::env::temp_dir().join("skill-handler-missing-ws");
-    let r = extract_zip_preview(&zip_path, &workspace);
-    let _ = std::fs::remove_file(&zip_path);
-    let _ = std::fs::remove_dir_all(&workspace);
-    assert!(r.is_err());
+    let tenant_scope = std::env::temp_dir().join("skill-handler-missing-scope");
+    let r = extract_zip_to_skill(&zip_path, &tenant_scope, false);
     assert!(r.err().unwrap().to_string().contains("缺少 SKILL.md"));
 }
