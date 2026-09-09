@@ -47,7 +47,7 @@ const PREVIEW_MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
 /// 上传文件扩展名白名单（与 worker/skill_import 一致）
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html", "py",
-    "sh", "swift", "tsx",
+    "sh", "swift", "tsx", "xsd",
 ];
 
 // ── 路由组 ──
@@ -631,7 +631,8 @@ async fn parse_zip_preview(
 /// 解析 frontmatter → 将 zip 内文件**直接写入** `{skills_dir}/{tenant_id}/{name}/`，返回回填字段与 base_dir。
 ///
 /// 目标目录已存在（冲突）时：`overwrite=true`（预览携带 update_skill_id）则先删后写覆盖，
-/// 否则报错提示先更新或删除旧技能。校验失败时已创建的目标目录不做回收（"预览不回收"已知缺陷）。
+/// 否则报错提示先更新或删除旧技能。解压/校验失败时会回收（删除）本次已创建的目标目录，
+/// 避免残留半成品文件；解析成功则保留文件并返回 base_dir。
 pub(crate) fn extract_zip_to_skill(
     zip_path: &Path,
     tenant_scope: &Path,
@@ -644,20 +645,21 @@ pub(crate) fn extract_zip_to_skill(
         anyhow::bail!("zip 条目数超限（{}/{}）", archive.len(), PREVIEW_MAX_ENTRIES);
     }
 
-    // 先定位 SKILL.md 并解析 frontmatter，拿到合法 name 作为目录名
+    // 先定位 SKILL.md 并解析 frontmatter，拿到合法 name 作为目录名；
+    // 记录 SKILL.md 的清洗后相对路径，用于剥离顶层与技能同名的包装目录（ADR-039 / worker 同款约定）。
     let mut skill_md_size = 0u64;
+    let mut skill_md_rel: Option<String> = None;
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
         let raw_name = entry.name().to_string();
         if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
             continue;
         }
-        let is_skill_md = std::path::Path::new(&raw_name)
-            .file_name()
-            .map(|f| f == "SKILL.md")
-            .unwrap_or(false);
-        if is_skill_md {
+        sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let rel = PathBuf::from(raw_name.replace('\\', "/"));
+        if rel.file_name().map(|f| f == "SKILL.md").unwrap_or(false) {
             skill_md_size = entry.size();
+            skill_md_rel = Some(rel.to_string_lossy().into_owned());
         }
     }
     if skill_md_size == 0 {
@@ -666,6 +668,14 @@ pub(crate) fn extract_zip_to_skill(
     let skill_md = read_zip_entry(&mut archive, "SKILL.md")?;
     let text = String::from_utf8_lossy(&skill_md).into_owned();
     let parsed = parse_preview_frontmatter(&text)?; // 含 name 合法性校验
+
+    // 包装目录根：SKILL.md 的父目录（如 `xlsx/SKILL.md` → `xlsx`）。SKILL.md 位于 zip 根时父目录为空，
+    // 表示无包装目录，所有条目均为相对根（与 worker skill_root_from 行为一致）。
+    let strip_root = skill_md_rel
+        .as_deref()
+        .and_then(|r| std::path::Path::new(r).parent())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
 
     let base_dir = tenant_scope.join(&parsed.name);
     // 目标目录冲突处理：overwrite 则先删后写；否则报错提示先更新或删除旧技能
@@ -680,32 +690,55 @@ pub(crate) fn extract_zip_to_skill(
     }
     std::fs::create_dir_all(&base_dir)?;
 
-    let mut file_count: u64 = 0;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let raw_name = entry.name().to_string();
-        // 目录项 / 元数据垃圾静默跳过
-        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
-            continue;
+    // 解压条目；失败时回收（删除）已创建的目标目录，避免残留半成品文件。
+    // 每个条目的落盘位置 = base_dir 拼接（剥离包装目录前缀后的相对路径）。
+    let extract_result = (|| -> anyhow::Result<u64> {
+        let mut file_count: u64 = 0;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let raw_name = entry.name().to_string();
+            // 目录项 / 元数据垃圾静默跳过
+            if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+                continue;
+            }
+            // 路径穿越清洗 + 归一化相对路径
+            sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let rel = PathBuf::from(raw_name.replace('\\', "/"));
+            // 扩展名白名单
+            if !is_allowed_extension(raw_name.rsplit('.').next().unwrap_or("")) {
+                anyhow::bail!("不支持的文件类型: {raw_name}");
+            }
+            if entry.size() > PREVIEW_MAX_ENTRY_SIZE {
+                anyhow::bail!("单文件过大: {raw_name}（>{PREVIEW_MAX_ENTRY_SIZE} 字节）");
+            }
+            // 剥离顶层包装目录前缀；不在包装目录内的条目不落盘（与 worker copy_tree 行为一致）
+            let local = if strip_root.as_os_str().is_empty() {
+                rel.clone()
+            } else {
+                match rel.strip_prefix(&strip_root) {
+                    Ok(stripped) => stripped.to_path_buf(),
+                    Err(_) => continue,
+                }
+            };
+            let out = base_dir.join(&local);
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut reader = std::io::BufReader::new(&mut entry);
+            let mut writer = std::io::BufWriter::new(std::fs::File::create(&out)?);
+            std::io::copy(&mut reader, &mut writer)?;
+            file_count += 1;
         }
-        // 路径穿越清洗
-        sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
-        // 扩展名白名单
-        if !is_allowed_extension(raw_name.rsplit('.').next().unwrap_or("")) {
-            anyhow::bail!("不支持的文件类型: {raw_name}");
+        Ok(file_count)
+    })();
+
+    let file_count = match extract_result {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&base_dir);
+            return Err(e);
         }
-        if entry.size() > PREVIEW_MAX_ENTRY_SIZE {
-            anyhow::bail!("单文件过大: {raw_name}（>{PREVIEW_MAX_ENTRY_SIZE} 字节）");
-        }
-        let out = base_dir.join(raw_name);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut reader = std::io::BufReader::new(&mut entry);
-        let mut writer = std::io::BufWriter::new(std::fs::File::create(&out)?);
-        std::io::copy(&mut reader, &mut writer)?;
-        file_count += 1;
-    }
+    };
 
     Ok(SkillPreviewResponse {
         name: parsed.name,
@@ -908,33 +941,39 @@ pub(crate) fn resolve_trust_level(v: Option<&str>) -> Result<String, ApiError> {
     }
 }
 
-/// 校验并归一化技能 base_dir：须为绝对路径、位于租户 skills 作用域内（不得越权/穿越）、
-/// 目录名与技能 name 一致、且有实际文件（preview/upload 已落盘）。
-/// create 与 update 共用，保证前端按要求传入 preview 返回的 base_dir 即可保持一致。
+/// 校验并归一化技能 base_dir（create / update 共用）。
+///
+/// base_dir 的既有约定为**相对路径** `{skills_dir}/{tenant_id}/{name}`（ADR-039 / worker 落库，
+/// 运行时 `activate_skill`/`resolve_skill_root` 将其解释为「相对进程 cwd」，
+/// `skills_dir` 默认是相对路径，preview 返回的即为该相对路径）。
+/// 因此**不做绝对路径要求**（前端按 preview 返回值原样传即自洽）；仅要求：
+/// 位于本租户 skills 作用域内、恰好为 `{skills_dir}/{tenant_id}/{name}`（杜绝嵌套/穿越）、目录已存在。
 pub(crate) fn validate_base_dir(
     base_dir: &str,
     tenant_scope: &Path,
     name: &str,
 ) -> Result<PathBuf, ApiError> {
-    let base_dir = PathBuf::from(base_dir);
-    if !base_dir.is_absolute() {
-        return Err(ApiError::Validation("base_dir 必须为绝对路径".into()));
+    let raw = Path::new(base_dir);
+    if base_dir.is_empty() {
+        return Err(ApiError::Validation("base_dir 不能为空".into()));
     }
-    let safe = base_dir
-        .strip_prefix(tenant_scope)
-        .map_err(|_| ApiError::Validation("base_dir 不在本租户技能目录下".into()))?;
-    if safe.as_os_str().is_empty() {
-        return Err(ApiError::Validation("base_dir 不能是技能根目录本身".into()));
+    let rel = raw.strip_prefix(tenant_scope).map_err(|_| {
+        ApiError::Validation("base_dir 不在本租户技能目录下".into())
+    })?;
+    // rel 必须恰好为 `{name}` 单层（既非更深嵌套，也不含 . / .. 穿越）
+    let rel_ok = rel.components().count() == 1
+        && rel.file_name().map(|f| f.to_string_lossy()) == Some(name.into());
+    if !rel_ok {
+        return Err(ApiError::Validation(
+            "base_dir 目录名必须与技能 name 一致（形如 skills/{tenant_id}/{name}）".into(),
+        ));
     }
-    if base_dir.file_name().map(|f| f.to_string_lossy()) != Some(name.into()) {
-        return Err(ApiError::Validation("base_dir 目录名必须与技能 name 一致".into()));
-    }
-    if !base_dir.is_dir() {
+    if !raw.is_dir() {
         return Err(ApiError::Validation(
             "base_dir 指向的目录不存在（请先调用技能预览/上传以落盘文件）".into(),
         ));
     }
-    Ok(base_dir)
+    Ok(raw.to_path_buf())
 }
 
 /// 解析可见性：仅接受 private / tenant / global，缺省 tenant。

@@ -24,7 +24,7 @@
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
 | 007 | [流式输出切换 AG-UI wire 格式](./007-ag-ui-wire-format.md) | Accepted | 2026-08-07 | 流式载荷切换 AG-UI 事件 JSON；Phase 2 范围已明确（4 项纳入/12 项不做） |
 | 008 | [Skill 扩展层方案](./008-skill-extension-layer.md) | Superseded by 031 | 2026-08-07 | Skill 开放标准/激活/渐进披露/信任分级（供给来源与所有权由 031 承接） |
-| 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具，仅 Streamable HTTP |
+| 009 | [MCP 扩展层方案](./009-mcp-extension-layer.md) | Accepted | 2026-08-07 | MCP 对齐 skill 建表 CRUD 管理，首 turn 动态装配工具（传输边界由 041 扩展） |
 | 010 | [数据库连接池僵尸连接防护](./010-connection-pool-zombie-guard.md) | Accepted | 2026-08-08 | 三层防护消除远程网络僵尸连接池超时 |
 | 011 | [ag-console 排除代码治理与 review 范围](./011-ag-console-governance-exclusion.md) | Accepted | 2026-08-09 | ag-console 不纳入治理，双向改动仅校验 Rust 且分批提交 |
 | 012 | [AG-UI 协议合规强制要求](./012-ag-ui-protocol-compliance.md) | Accepted | 2026-08-09 | 事件扩展 MUST 遵循 AG-UI 标准；Phase 2 总纲为唯一范围索引 |

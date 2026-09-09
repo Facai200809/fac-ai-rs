@@ -303,7 +303,7 @@ async fn write_file允许的文件类型全部放行() {
     let ctx = make_ctx(ws.clone());
     let tool = WriteFileTool;
 
-    for ext in ["md", "json", "html", "ts", "tsx", "svg"] {
+    for ext in ["md", "json", "html", "ts", "tsx", "js", "svg"] {
         let path = format!("out.{ext}");
         let result = tool.call(json!({"path": path, "content": "x"}), &ctx).await;
         assert!(!result.is_error, "{ext} 应被允许，实际：{}", result.content);

@@ -176,6 +176,9 @@ async fn create_server(
         )));
     }
 
+    // 传输形式（缺省 auto = 运行时探测）
+    let transport = parse_transport(body.transport.as_deref().unwrap_or("auto"))?;
+
     // 认证密钥校验
     let needs_secret = matches!(auth_type, "bearer" | "api_key");
     let plain_secret = body.auth_secret.as_deref();
@@ -192,7 +195,7 @@ async fn create_server(
 
     // 连接测试（握手 + tools/list，拉到工具清单供落库）
     let timeout = Duration::from_secs(state.tool_timeout_secs);
-    let tools = test_mcp_connection(&body.endpoint, plain_secret, timeout)
+    let tools = test_mcp_connection(&body.name, &body.endpoint, transport, plain_secret, timeout)
         .await
         .map_err(|e| ApiError::Validation(format!("连接测试失败: {e}")))?;
 
@@ -230,7 +233,7 @@ async fn create_server(
         name: Set(body.name.clone()),
         description: Set(description),
         endpoint: Set(body.endpoint.clone()),
-        transport: Set("streamable_http".into()),
+        transport: Set(transport.to_db_str().into()),
         auth_type: Set(auth_type.into()),
         auth_secret: Set(encrypted_secret),
         enabled: Set(true),
@@ -325,8 +328,9 @@ async fn inspect_server(
     };
 
     let timeout = Duration::from_secs(state.tool_timeout_secs);
+    let transport = crate::shared::schema::mcp::McpTransport::from_db_str(&model.transport);
 
-    match test_mcp_connection(&endpoint, secret.as_deref(), timeout).await {
+    match test_mcp_connection(&server_name, &endpoint, transport, secret.as_deref(), timeout).await {
         Ok(tools) => {
             // 回写成功状态 + 工具清单缓存
             let now = base::now_millis();
@@ -461,56 +465,42 @@ async fn set_server_enabled(
 
 // ── MCP 连接测试（一次性握手，不保持连接）──
 
-/// 一次性连接测试（握手 + tools/list），不保持连接
+/// 解析传输形式：auto / streamable_http / sse（非法值返回校验错误）
+pub(crate) fn parse_transport(s: &str) -> Result<crate::shared::schema::mcp::McpTransport, ApiError> {
+    use crate::shared::schema::mcp::McpTransport;
+    match s.to_lowercase().as_str() {
+        "auto" => Ok(McpTransport::Auto),
+        "streamable_http" | "streamable-http" => Ok(McpTransport::StreamableHttp),
+        "sse" => Ok(McpTransport::Sse),
+        _ => Err(ApiError::Validation(format!(
+            "不支持的传输形式: {s}（可选 auto / streamable_http / sse）"
+        ))),
+    }
+}
+
+/// 一次性连接测试（握手 + tools/list），复用 agent 层统一入口，connection 用后即弃
 ///
-/// gateway 不调 agent 层 `connect_and_list_tools`（返回 McpConnection 持有 rmcp service，
-/// 属运行时适配器）。此处直接用 rmcp StreamableHttpClientTransport 做测试性握手。
+/// 收敛了 gateway 侧自研的 StreamableHttpClientTransport 构造，行为与 agent 运行时
+/// `client::connect_and_list_tools` 完全一致（按 transport 多传输分派 + 错误分类）。
 async fn test_mcp_connection(
+    name: &str,
     endpoint: &str,
+    transport: crate::shared::schema::mcp::McpTransport,
     auth_secret: Option<&str>,
     timeout: Duration,
 ) -> anyhow::Result<Vec<McpToolInfo>> {
-    use rmcp::transport::StreamableHttpClientTransport;
-    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-    use rmcp::ServiceExt;
+    let (_connection, remote_tools) =
+        crate::shared::mcp::client::connect_and_list_tools(
+            name, endpoint, transport, auth_secret, timeout,
+        )
+        .await?;
 
-    // 构造 transport config
-    let mut config = StreamableHttpClientTransportConfig::with_uri(endpoint);
-    if let Some(token) = auth_secret {
-        config = config.auth_header(token);
-    }
-    let transport = StreamableHttpClientTransport::from_config(config);
-
-    // 握手（initialize + initialized）
-    let service = tokio::time::timeout(timeout, ().serve(transport))
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("MCP server 握手超时（endpoint={endpoint}）")
-        })?
-        .map_err(|e| {
-            anyhow::anyhow!("MCP server 握手失败（endpoint={endpoint}）：{e}")
-        })?;
-
-    // 拉取工具清单
-    let tools = tokio::time::timeout(timeout, service.peer().list_all_tools())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("MCP server 工具拉取超时（endpoint={endpoint}）")
-        })?
-        .map_err(|e| {
-            anyhow::anyhow!("MCP server 工具拉取失败（endpoint={endpoint}）：{e}")
-        })?;
-
-    let result: Vec<McpToolInfo> = tools
+    let result: Vec<McpToolInfo> = remote_tools
         .into_iter()
         .map(|t| McpToolInfo {
-            name: t.name.to_string(),
-            description: t
-                .description
-                .as_ref()
-                .map(|d| d.to_string())
-                .unwrap_or_default(),
-            input_schema: Some(t.schema_as_json_value()),
+            name: t.name,
+            description: t.description,
+            input_schema: Some(t.schema),
         })
         .collect();
 

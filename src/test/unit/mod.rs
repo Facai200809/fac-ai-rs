@@ -93,3 +93,8 @@ pub mod cancel;
 pub mod rsa_crypto;
 pub mod llm_endpoint;
 pub mod skill_handler;
+pub mod mcp_transport;
+pub mod mcp_probe;
+pub mod mcp_sse_event;
+pub mod mcp_cli_transport;
+pub mod mcp_assembly;

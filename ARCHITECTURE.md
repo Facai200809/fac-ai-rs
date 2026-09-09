@@ -83,6 +83,7 @@ migration          → （无内部依赖，仅 sea-orm-migration）
 shared::db         → shared::config, shared::schema
 shared::models     → shared::models::base（仅内部）
 shared::redis      → shared::config
+shared::mcp        → shared::schema::mcp（+ 外部运行时 crates：rmcp/eventsource-stream/reqwest）
 shared::config     → （无）
 shared::schema     → （无）
 shared::logger     → （无）

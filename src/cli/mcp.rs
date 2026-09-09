@@ -16,12 +16,12 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
-use crate::agent::external::mcp::client::connect_and_list_tools;
+use crate::shared::mcp::client::connect_and_list_tools;
 use crate::agent::external::mcp::store::{
     self, delete_server, list_servers, set_server_enabled, set_server_status, upsert_server,
 };
 use crate::shared::config::loader::AppConfig;
-use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
+use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus, McpTransport};
 
 /// 顶层 `mas mcp` 参数
 #[derive(Parser, Debug)]
@@ -58,6 +58,9 @@ pub enum McpSubCommand {
         /// 跳过工具清单确认（审计留痕"未经确认注册"）
         #[arg(long)]
         yes: bool,
+        /// 传输形式：auto | streamable_http | sse（默认 auto = 运行时探测）
+        #[arg(long, default_value = "auto")]
+        transport: String,
         /// 目标租户（默认 0 = 平台级）
         #[arg(long, default_value = "0")]
         tenant_id: i64,
@@ -113,6 +116,7 @@ async fn run_inner(cfg: &AppConfig, args: McpArgs) -> anyhow::Result<()> {
             auth_type,
             auth_secret,
             yes,
+            transport,
             tenant_id,
         } => {
             let auth = parse_auth_type(&auth_type)?;
@@ -133,11 +137,13 @@ async fn run_inner(cfg: &AppConfig, args: McpArgs) -> anyhow::Result<()> {
                 },
             };
 
+            let transport_kind = parse_transport(&transport)?;
+
             let meta = McpServerMeta {
                 name: name.clone(),
                 description: description.clone(),
                 endpoint: endpoint.clone(),
-                transport: "streamable_http".to_string(),
+                transport: transport_kind,
                 auth_type: auth,
                 enabled: true,
                 status: McpServerStatus::Unknown,
@@ -198,7 +204,7 @@ async fn run_inner(cfg: &AppConfig, args: McpArgs) -> anyhow::Result<()> {
 
             let timeout = Duration::from_secs(cfg.agent.tool_timeout_secs);
             println!("正在连接 {name}（{}）…", meta.endpoint);
-            match connect_and_list_tools(&name, &meta.endpoint, secret.as_deref(), timeout).await {
+            match connect_and_list_tools(&name, &meta.endpoint, meta.transport, secret.as_deref(), timeout).await {
                 Ok((_conn, tools)) => {
                     print_tools(&name, &tools);
                     let now = crate::shared::models::base::now_millis();
@@ -246,7 +252,8 @@ async fn confirm_and_add(
     // 1. 连接测试（握手 + 工具拉取）
     println!("正在连接 {}（{}）…", meta.name, meta.endpoint);
     let (_conn, tools) =
-        connect_and_list_tools(&meta.name, &meta.endpoint, auth_secret, timeout).await?;
+        connect_and_list_tools(&meta.name, &meta.endpoint, meta.transport, auth_secret, timeout)
+            .await?;
 
     // 2. 展示工具清单
     print_tools(&meta.name, &tools);
@@ -287,6 +294,16 @@ fn parse_auth_type(s: &str) -> anyhow::Result<McpAuthType> {
         "bearer" => Ok(McpAuthType::Bearer),
         "api_key" | "apikey" => Ok(McpAuthType::ApiKey),
         _ => anyhow::bail!("不支持的认证方式：{s}（可选 none / bearer / api_key）"),
+    }
+}
+
+/// 解析传输形式：auto / streamable_http / sse → McpTransport（读宽写严，非法值直接报错）
+pub(crate) fn parse_transport(s: &str) -> anyhow::Result<McpTransport> {
+    match s.to_lowercase().as_str() {
+        "auto" => Ok(McpTransport::Auto),
+        "streamable_http" | "streamable-http" => Ok(McpTransport::StreamableHttp),
+        "sse" => Ok(McpTransport::Sse),
+        _ => anyhow::bail!("不支持的传输形式：{s}（可选 auto / streamable_http / sse）"),
     }
 }
 
@@ -339,7 +356,7 @@ fn print_servers(metas: &[McpServerMeta]) {
 }
 
 /// 打印工具清单
-fn print_tools(server_name: &str, tools: &[crate::agent::external::mcp::client::RemoteTool]) {
+fn print_tools(server_name: &str, tools: &[crate::shared::mcp::client::RemoteTool]) {
     println!("═══ {server_name} 工具清单（{} 个）═══", tools.len());
     for (i, t) in tools.iter().take(20).enumerate() {
         println!(

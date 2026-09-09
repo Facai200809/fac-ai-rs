@@ -279,6 +279,10 @@ impl LoopEngine {
             max_servers: cfg.agent.mcp_max_servers,
             timeout_secs: cfg.agent.tool_timeout_secs,
             secret_key: cfg.agent.mcp_secret_key.clone(),
+            // ADR-041 装配加固三字段（kebab-case；enable_mcp 复制点）
+            assemble_concurrency: cfg.agent.mcp_assemble_concurrency,
+            connect_max_retries: cfg.agent.mcp_connect_max_retries,
+            connect_retry_backoff_ms: cfg.agent.mcp_connect_retry_backoff_ms,
         });
         self.mcp_bound = bound;
     }

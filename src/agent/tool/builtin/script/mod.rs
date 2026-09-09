@@ -28,7 +28,7 @@ use crate::shared::schema::chat::ToolResult;
 
 /// 脚本执行工具——agent 的核心通用能力
 ///
-/// LLM 调用 `run_script` 时提供 `file_path`（workspace 内已存在的 `.ts` / `.tsx`
+/// LLM 调用 `run_script` 时提供 `file_path`（workspace 内已存在的 `.ts` / `.tsx` / `.js`
 /// 脚本），脚本执行必然走 Deno 沙箱。脚本须先经 `write_file` 落盘，失败可用
 /// `edit_file` 定点修补后重跑，无需整段重新生成。
 /// 不存在"不开沙箱直接跑"的选项——这是工具内部硬编码行为。
@@ -67,6 +67,7 @@ impl Tool for ScriptTool {
          失败后请用 edit_file 定点修补脚本再重跑，不要整段重新生成。\
          示例（脚本 scripts/parse.ts 中）：import PptxGenJS from \"npm:pptxgenjs\"; const p = new PptxGenJS(); ... await p.writeFile({ fileName: \"out.pptx\" });\
          可直接使用：jsr:@std/*（标准库）、npm:pptxgenjs（PPTX 生成）、npm:csv-parse、npm:csv-stringify、npm:date-fns、npm:node-forge、npm:linkedom、npm:cheerio、node:fs 等 Node 内置模块。\
+         也允许 import ./本地文件（workspace 内相互引用，如 import X from \"./slides/slide-01.ts\"），无需把代码合并成单文件。\
          内置 fetch 与 DOMParser 可编写网页爬虫。文件读写限 workspace 目录（相对路径 = workspace 内）。\
          禁止：动态 import()、创建子进程（Deno.Command）、监听端口（Deno.listen）、读取环境变量（Deno.env）。"
     }
@@ -94,11 +95,11 @@ impl Tool for ScriptTool {
         if file_path.is_empty() {
             return ToolResult::error(
                 &ctx.session_id,
-                "缺少 file_path 参数，请提供 workspace 内已存在的 .ts/.tsx 脚本文件路径",
+                "缺少 file_path 参数，请提供 workspace 内已存在的 .ts/.tsx/.js 脚本文件路径",
             );
         }
 
-        // 防线 1：file_path 校验（workspace 内 + .ts/.tsx 扩展名），读取前执行
+        // 防线 1：file_path 校验（workspace 内 + .ts/.tsx/.js 扩展名），读取前执行
         let full = match self.validator.resolve_script_path(file_path, &ctx.workspace) {
             Ok(p) => p,
             Err(msg) => return ToolResult::error(&ctx.session_id, msg),

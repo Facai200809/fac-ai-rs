@@ -3,7 +3,7 @@
 //! workspace 内的文件读写。`read_file` / `ls_dir` 是只读工具（可并行），
 //! `write_file` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
 //! 并做路径边界检查，防止 `../` 穿越。
-//! `write_file` 仅允许写入 md / json / html / ts / tsx / svg 文件。
+//! `write_file` 仅允许写入 md / json / html / ts / tsx / js / svg 文件。
 //!
 //! 路径校验工具已下沉 `shared/schema/artifact.rs`（方案 A，用户已确认）——
 //! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验与类型白名单。
@@ -150,7 +150,7 @@ impl Tool for LsDirTool {
     }
 }
 
-/// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / svg）
+/// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / js / svg）
 ///
 /// 将内容写入 workspace 内的指定路径。workspace 从 [`ToolContext`] 动态获取。
 /// 产物事件 / 消息不在此处即时登记——由 LoopEngine 每批 batch 结束后的
@@ -164,7 +164,7 @@ impl Tool for WriteFileTool {
     }
 
     fn description(&self) -> &str {
-        "写入文件到 workspace。仅支持 md / json / html / ts / tsx / svg 文件类型。\
+        "写入文件到 workspace。仅支持 md / json / html / ts / tsx / js / svg 文件类型。\
          用于在工具间传递中间结果或保存处理后的数据。"
     }
 
@@ -205,11 +205,11 @@ impl Tool for WriteFileTool {
             None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
         };
 
-        // 文件类型限制：仅允许 md / json / html / ts / tsx / svg（与 media 读取白名单同一份集合）
+        // 文件类型限制：仅允许 md / json / html / ts / tsx / js / svg（与 media 读取白名单同一份集合）
         if !is_allowed_artifact_extension(path) {
             return ToolResult::error(
                 &ctx.session_id,
-                "文件类型不支持：仅允许写入 md / json / html / ts / tsx / svg 文件",
+                "文件类型不支持：仅允许写入 md / json / html / ts / tsx / js / svg 文件",
             );
         }
 
@@ -236,7 +236,7 @@ impl Tool for WriteFileTool {
     }
 }
 
-/// 精准编辑 workspace 内的已有文件（仅支持 md / json / html / ts / tsx / svg）
+/// 精准编辑 workspace 内的已有文件（仅支持 md / json / html / ts / tsx / js / svg）
 ///
 /// 支持两种**互斥**编辑模式（ADR-034 决策 3）：
 /// ① **查找替换**：传 `old` + `new`，`old` 必须命中（否则报错），`replace_all` 控制全替换 / 仅首个；
@@ -254,7 +254,7 @@ impl Tool for EditFileTool {
     }
 
     fn description(&self) -> &str {
-        "修改 workspace 内的已有文件（md / json / html / ts / tsx / svg）。\
+        "修改 workspace 内的已有文件（md / json / html / ts / tsx / js / svg）。\
          支持两种互斥编辑模式：① 查找替换：传 old+new（old 必须命中，replace_all 控制全替换/仅首个）；\
          ② 行区间替换：传 start_line+end_line+new（1-based 含端点），将这几行替换为 new（可为多行，空串即删行）。"
     }
@@ -311,7 +311,7 @@ impl Tool for EditFileTool {
         if !is_allowed_artifact_extension(path) {
             return ToolResult::error(
                 &ctx.session_id,
-                "文件类型不支持：仅允许编辑 md / json / html / ts / tsx / svg 文件",
+                "文件类型不支持：仅允许编辑 md / json / html / ts / tsx / js / svg 文件",
             );
         }
 
