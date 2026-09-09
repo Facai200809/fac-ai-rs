@@ -20,7 +20,7 @@
 |------|------|
 | 1. 管理方式 | 对齐 Skill 扩展层（ADR-008）范式：`agent_mcp_servers` 建表 + CLI `mas mcp` 增删改查（list / add / remove / enable / disable / inspect），DB 为真相源，不读配置文件 |
 | 2. 装配时机 | 运行时动态装配：会话**首 turn**（LoopEngine INIT 阶段）从 DB 拉启用 server → 握手 + tools/list → 每个工具包装为 `McpTool`（实现 Tool trait）动态注册进 ToolRegistry；失败仅跳过该 server 不阻断 loop |
-| 3. 传输形式 | ~~**仅支持 Streamable HTTP**（2025-06-18 稳定版）一种传输~~（**已由 [ADR-041](./041-mcp-transport-robustness.md) 取代**：扩展为 Streamable HTTP + legacy SSE 多传输 + 自动探测）；不做 stdio、不启本地子进程 server 的约束不变 |
+| 3. 传输形式 | ~~**仅支持 Streamable HTTP**（2025-06-18 稳定版）一种传输~~（**已由 [ADR-042](./042-mcp-transport-robustness.md) 取代**：扩展为 Streamable HTTP + legacy SSE 多传输 + 自动探测）；不做 stdio、不启本地子进程 server 的约束不变 |
 | 4. 安全策略 | add 时连接测试 + 工具清单展示后确认；认证密钥加密存储（禁明文）；工具调用自动纳入既有 hook 审计管线 |
 
 备选方案对比：

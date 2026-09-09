@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::allowlist::DependencyAllowlist;
+use super::DependencyAllowlist;
+use crate::shared::policy::script::DENO_ALLOWED_SCRIPT_EXTENSIONS;
 use crate::shared::schema::artifact::resolve_workspace_path;
 
 use std::sync::LazyLock;
@@ -55,9 +56,6 @@ static RE_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
 static RE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"["']([./][^"']*)["']"#).expect("内置正则不会编译失败")
 });
-
-/// run_script 允许执行的脚本扩展名（.ts / .tsx / .js，Deno 三种均可运行）
-const ALLOWED_SCRIPT_EXTENSIONS: [&str; 3] = ["ts", "tsx", "js"];
 
 impl ScriptValidator {
     /// 创建校验器，内置默认禁止模式和依赖白名单
@@ -112,7 +110,7 @@ impl ScriptValidator {
         }
     }
 
-    /// 校验并解析 run_script 的 `file_path`，返回 workspace 内的绝对路径
+    /// 校验并解析 run_script_by_deno 的 `file_path`，返回 workspace 内的绝对路径
     ///
     /// 两道约束（与内容静态校验分离，读取文件前执行）：
     /// - 扩展名仅允许 `.ts` / `.tsx` / `.js`
@@ -123,7 +121,7 @@ impl ScriptValidator {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        if !ALLOWED_SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
+        if !DENO_ALLOWED_SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
             return Err(format!("仅允许运行 .ts / .tsx / .js 脚本文件，收到：{file_path}"));
         }
         resolve_workspace_path(workspace, file_path)

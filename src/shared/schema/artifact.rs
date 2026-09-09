@@ -1,8 +1,9 @@
 //! 产物域：DSL 规则 DTO（ArtifactRule，ADR-013 数据契约，保留）+ 产物常量 + 路径工具。
 //!
 //! 路径工具自 `agent/tool/builtin/data.rs` 下沉（方案 A，用户已确认）——
-//! write_file/read_file/ls_dir 与 gateway media 路由（步骤 5）共用同一套
-//! 越界校验与类型白名单，避免两处规则漂移。
+//! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验与类型白名单。
+//! 产物类型白名单（`ALLOWED_ARTIFACT_EXTENSIONS` / `is_allowed_artifact_extension`）
+//! 已于 ADR-043 迁入 `shared/policy/artifact.rs`，本文件不再持有。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -18,9 +19,6 @@ pub const ARTIFACT_EVENT_TYPE: &str = "artifact-file-written";
 pub const ARTIFACT_EVENT_UPDATED_TYPE: &str = "artifact-updated";
 /// 产物事件产出方 source（ADR-028 决策 3，Custom → RAW 通道的 source 固定值）
 pub const ARTIFACT_EVENT_SOURCE: &str = "artifact";
-/// 产物类型白名单（write_file 写入白名单与 media 读取白名单是同一份集合；
-/// 原名 data.rs 私有 `ALLOWED_WRITE_EXTENSIONS`，下沉时统一命名）
-pub const ALLOWED_ARTIFACT_EXTENSIONS: &[&str] = &["md", "json", "html", "ts", "tsx", "js", "svg", "pptx"];
 
 /// DSL 规则（对应前端用户填表 → gateway 存库 → agent 加载）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,15 +104,6 @@ pub fn is_safe_relative_path(rel: &str) -> bool {
     true
 }
 
-/// 扩展名是否在 ALLOWED_ARTIFACT_EXTENSIONS 白名单内（write_file 写入校验 + media 读取校验共用）
-pub fn is_allowed_artifact_extension(path: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    let ext = ext.to_ascii_lowercase();
-    ALLOWED_ARTIFACT_EXTENSIONS.contains(&ext.as_str())
-}
-
 /// 由工具调用参数推导 workspace 相对路径（新增，ADR-028 Q3 相对路径形态）：
 /// - 相对路径 → 原样（与工具参数一致，如 `data.json`）
 /// - workspace 内绝对路径 → strip_prefix(workspace)
@@ -138,7 +127,7 @@ pub fn workspace_relative_path(workspace: &Path, path: &str) -> Option<String> {
 
 /// 文件扩展名（去点、小写；无扩展名返回空串）——如 `data.json` → `"json"`、`sub/Report.HTML` → `"html"`
 ///
-/// 产物事件 / artifact 消息的 `suffix` 字段来源（与 `is_allowed_artifact_extension`
+/// 产物事件 / artifact 消息的 `suffix` 字段来源（与 `shared::policy::artifact::is_allowed_artifact_extension`
 /// 同一份扩展名解析逻辑，仅做归一化不参与白名单判定）。
 pub fn file_suffix(path: &str) -> String {
     Path::new(path)

@@ -30,27 +30,8 @@ const MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
 /// stale 判定阈值（秒）——超过此长时的 claimed 视为僵尸
 const STALE_THRESHOLD_SECS: i64 = 1800;
 
-/// 上传文件扩展名白名单
-const ALLOWED_EXTENSIONS: &[&str] = &[
-    "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html",
-    "py", "sh", "swift", "tsx", "xsd",
-];
-
-/// 静默跳过条目（元数据垃圾，不拒绝，不写入）
-/// 匹配规则：
-/// - 全路径以 `__MACOSX/` 开头 → 全目录静默跳过
-/// - 文件名以 `._` 开头 → AppleDouble 资源分支，静默跳过
-pub(crate) fn should_skip(raw_name: &str) -> bool {
-    if raw_name.starts_with("__MACOSX/") {
-        return true;
-    }
-    if let Some(file_name) = std::path::Path::new(raw_name).file_name() {
-        if file_name.to_string_lossy().starts_with("._") {
-            return true;
-        }
-    }
-    false
-}
+/// 上传文件扩展名白名单（ADR-043 迁入 shared/policy/skill_import，此处重导出）与元数据跳过
+pub(crate) use crate::shared::policy::skill_import::should_skip;
 
 // ════════════════════════════════════════════════════════════════
 // PG 队列操作（镜像 agent_run_jobs 范式）
@@ -466,12 +447,14 @@ pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 文件扩展名白名单校验
+/// 文件扩展名白名单校验（ADR-043 集中到 shared/policy/skill_import）
 pub(crate) fn is_allowed_extension(filename: &str) -> bool {
     std::path::Path::new(filename)
         .extension()
         .map(|ext| {
-            ALLOWED_EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
+            crate::shared::policy::skill_import::is_allowed_import_extension(
+                &ext.to_string_lossy().to_ascii_lowercase(),
+            )
         })
         .unwrap_or(false)
 }

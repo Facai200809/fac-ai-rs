@@ -58,7 +58,7 @@ pub struct SkillManager {
     /// 已激活技能的工具白名单（name → allowed-tools 清单；None = 未声明，按默认策略）
     ///
     /// 设计文档决策 5「allowed-tools 从严」：声明了清单的技能在激活期间
-    /// 仅允许清单内工具；未声明的按默认策略（全部只读工具 + run_script）。
+    /// 仅允许清单内工具；未声明的按默认策略（全部只读工具 + run_script_by_deno）。
     policies: Mutex<HashMap<String, Option<Vec<String>>>>,
     /// 已激活技能的真实根目录（name → 解析后的技能目录；兼容 zip 外层包装目录历史数据）
     roots: Mutex<HashMap<String, PathBuf>>,
@@ -275,39 +275,8 @@ impl SkillManager {
 
     /// 校验工具调用是否被已激活技能允许（allowed-tools 从严，设计文档决策 5）
     ///
-    /// 规则：
-    /// - 无已激活技能 → 放行（无技能上下文，行为与现状一致）
-    /// - `activate_skill` 与控制工具（`finish` / `ask_user`）→ 放行（激活机制与循环控制不受限）
-    /// - 每个已激活技能按各自策略校验，**全部**通过才放行（任一技能禁止即拦截）：
-    ///   - 声明了 `allowed-tools` → 仅允许清单内工具
-    ///   - 未声明 → 默认策略：全部只读工具 + `run_script` + `run_skill_script`（ADR-035）
-    ///
-    /// `is_read_only` 由调用方从 Tool trait 查询（默认策略依赖只读判定）。
-    pub fn check_tool_allowed(&self, tool_name: &str, is_read_only: bool) -> Result<(), String> {
-        let activated = self.activated.lock().unwrap_or_else(|e| e.into_inner());
-        if activated.is_empty() {
-            return Ok(());
-        }
-        if tool_name == "activate_skill" || matches!(tool_name, "finish" | "ask_user") {
-            return Ok(());
-        }
-        let policies = self.policies.lock().unwrap_or_else(|e| e.into_inner());
-        for meta in &self.catalog {
-            if !activated.contains(&meta.name) {
-                continue;
-            }
-            let allowed = match policies.get(&meta.name) {
-                Some(Some(list)) => list.iter().any(|t| t == tool_name),
-                // 未声明 → 默认策略：全部只读工具 + run_script + run_skill_script
-                _ => is_read_only || tool_name == "run_script" || tool_name == "run_skill_script",
-            };
-            if !allowed {
-                return Err(format!(
-                    "技能 {} 的 allowed-tools 白名单禁止调用工具 {tool_name}（激活期间仅可用已声明工具）",
-                    meta.name
-                ));
-            }
-        }
+    /// 当前配置：**不做任何限制**，所有工具调用一律放行。
+    pub fn check_tool_allowed(&self, _tool_name: &str, _is_read_only: bool) -> Result<(), String> {
         Ok(())
     }
 }

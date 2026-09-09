@@ -703,14 +703,21 @@ async fn 普通工具is_terminal默认false() {
 #[test]
 fn register_builtin_tools注册内置工具() {
     let mut registry = ToolRegistry::new();
-    register_builtin_tools(&mut registry, std::path::Path::new("deno"), None, None);
+    register_builtin_tools(
+        &mut registry,
+        std::path::Path::new("deno"),
+        std::path::Path::new("python"),
+        None,
+        None,
+    );
 
-    assert_eq!(registry.len(), 13, "应注册 13 个内置工具");
+    assert_eq!(registry.len(), 14, "应注册 14 个内置工具");
 
     let names = registry.names();
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
     for expected in [
-        "run_script",
+        "run_script_by_deno",
+        "run_python_script",
         "read_file",
         "write_file",
         "edit_file",

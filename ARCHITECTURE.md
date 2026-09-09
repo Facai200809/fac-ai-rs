@@ -19,7 +19,7 @@
 ├─────────────────────────────────────────────┤
 │  共享层    shared/                           │
 │            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
-│            ├─ auth/                          │  ← 叶子（密码哈希，无内部依赖）
+│            ├─ auth/     policy/              │  ← 叶子（无内部依赖/策略清单）
 │            ├─ models/                        │  ← 自包含（仅内部 base）
 │            ├─ db/                            │  ← 依赖 config + schema
 │            └─ redis/                         │  ← 依赖 config
@@ -59,6 +59,7 @@
 | `schema/` | 纯数据结构（DTO / 分页 `common.rs` / 请求响应体），无 IO | **叶子** |
 | `logger/` | 日志初始化 | **叶子** |
 | `auth/` | 密码哈希工具（argon2），无 IO | **叶子** |
+| `policy/` | 策略清单（白名单 / 黑名单）唯一事实源（ADR-043），零跨模块依赖 | **叶子** |
 | `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`agent`/`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
 | `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`）+ **事务辅助（checkpoint 单事务提交）** | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
 | `redis/` | Redis 连接池管理（deadpool-redis） | 依赖 `config`（连接参数） |
@@ -88,6 +89,7 @@ shared::config     → （无）
 shared::schema     → （无）
 shared::logger     → （无）
 shared::auth       → （无）
+shared::policy     → （无）
 ```
 
 ### 3.2 禁止的反向 / 跨层依赖（红线）
@@ -97,7 +99,7 @@ shared::auth       → （无）
 1. **共享层不得依赖应用层或入口层**
    - `shared::*` 中出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli` → 禁止。
 2. **叶子模块不得依赖同层其他模块**
-   - `config` / `schema` / `logger` / `auth` 之间不得互相 `use crate::shared::xxx`。
+   - `config` / `schema` / `logger` / `auth` / `policy` 之间不得互相 `use crate::shared::xxx`。
    - 例如 `config` 不许 `use crate::shared::schema::*`。（`redis` 非叶子，允许依赖 `config`。）
 3. **models 不得依赖 db**
    - Entity 定义（`models/`）只描述结构，不含查询逻辑；`use crate::shared::db::*` 在 `models/` 中 → 禁止。
@@ -118,13 +120,21 @@ shared::auth       → （无）
 grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
 
 # 叶子模块是否互相依赖（应无输出）
-grep -rn -E "use crate::shared::(config|schema|logger|auth)::" src/shared/config/ src/shared/schema/ src/shared/logger/ src/shared/auth/
+grep -rn -E "use crate::shared::(config|schema|logger|auth|policy)::" src/shared/config/ src/shared/schema/ src/shared/logger/ src/shared/auth/ src/shared/policy/
 
 # models 是否依赖 db（应无输出）
 grep -rn "use crate::shared::db" src/shared/models/
 
 # db 是否依赖具体 models（应无输出）
 grep -rn "use crate::shared::models" src/shared/db/
+
+# 导出的策略清单无本地重复副本（除 policy 定义处外应无输出）：
+#   产物扩展名白名单：仅 shared/policy/artifact.rs 一处
+grep -rn "ALLOWED_ARTIFACT_EXTENSIONS" src/ --include=*.rs | grep -v "src/shared/policy/artifact.rs" || true
+#   Python 禁模块黑名单：仅 shared/policy/python.rs
+grep -rn "forbidden_imports\|forbidden_patterns" src/ --include=*.rs | grep -v "src/shared/policy/python.rs" || true
+#   技能上传扩展名 & 命令路由：仅 shared/policy/{skill_import,skill_script}.rs
+grep -rn "SKILL_IMPORT_EXTENSIONS\|EXTENSION_ROUTE" src/ --include=*.rs | grep -v "src/shared/policy/" || true
 ```
 
 ---
@@ -154,4 +164,5 @@ grep -rn "use crate::shared::models" src/shared/db/
 
 | 日期 | 变更摘要 |
 |------|---------|
+| 2026-09-09 | 登记 shared/policy 叶子模块（ADR-043）：策略清单（白名单/黑名单）集中托管，§2 表格 / §3.1 白名单 / §3.3 自检命令同步补充 |
 | 2026-08-16 | 登记 mcp_server 模块（ADR-029）：应用层表新增行、cli 允许依赖补充、§3.1 白名单新增 `cli → mcp_server` 与 `mcp_server → shared(config)` |

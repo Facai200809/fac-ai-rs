@@ -6,14 +6,14 @@
 //! `write_file` 仅允许写入 md / json / html / ts / tsx / js / svg 文件。
 //!
 //! 路径校验工具已下沉 `shared/schema/artifact.rs`（方案 A，用户已确认）——
-//! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验与类型白名单。
+//! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验；
+//! 类型白名单自 ADR-043 迁入 `shared/policy/artifact.rs`。
 
 use std::path::Path;
 
 use crate::agent::tool::{Tool, ToolContext};
-use crate::shared::schema::artifact::{
-    is_allowed_artifact_extension, resolve_workspace_path,
-};
+use crate::shared::policy::artifact::is_allowed_artifact_extension;
+use crate::shared::schema::artifact::resolve_workspace_path;
 use crate::shared::schema::chat::ToolResult;
 
 use serde_json::json;

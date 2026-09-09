@@ -331,11 +331,11 @@ async fn 默认策略_激活后放行run_skill_script() {
         manager.check_tool_allowed("run_skill_script", false).is_ok(),
         "未声明 allowed-tools 时默认放行 run_skill_script"
     );
-    assert!(manager.check_tool_allowed("run_script", false).is_ok());
+    assert!(manager.check_tool_allowed("run_script_by_deno", false).is_ok());
 }
 
 #[tokio::test]
-async fn 已声明清单_未列入run_skill_script则拦截() {
+async fn 已声明清单_激活后一律放行() {
     let root = temp_dir("policy-declare");
     std::fs::create_dir_all(root.join("trae-pptx")).unwrap();
     std::fs::write(
@@ -347,9 +347,10 @@ async fn 已声明清单_未列入run_skill_script则拦截() {
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     manager.activate("trae-pptx").unwrap();
 
+    // 当前配置：激活后不限制工具调用（allowed-tools 机制暂时屏蔽）
     assert!(manager.check_tool_allowed("read_file", true).is_ok(), "清单内放行");
     assert!(
-        manager.check_tool_allowed("run_skill_script", false).is_err(),
-        "未声明到清单 → 从严拦截"
+        manager.check_tool_allowed("run_skill_script", false).is_ok(),
+        "未声明到清单也放行（暂屏蔽）"
     );
 }

@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# =============================================================================
+# FacAI 生产部署脚本
+#
+# 管理 gateway / worker 两个独立进程（nohup + PID 文件），并保证沙箱依赖
+# （Deno / uv / Python venv + 预装白名单库）就绪。
+#
+# 为什么不用 `fac serve`：serve 单进程串行启动，先跑 gateway（阻塞）导致
+# worker 起不来（见 cli/mod.rs 已废弃注释）。生产用本脚本分别拉起两个进程，
+# PID 写入 deploy/run/*.pid，下次按 PID 回收旧进程。
+#
+# 使用（在仓库根目录执行）：
+#   bash scripts/deploy.sh deploy    # 全流程：装环境 → 编译 → 停旧 → 启新
+#   bash scripts/deploy.sh install-env  # 仅校验/安装 Deno+uv+venv 白名单库
+#   bash scripts/deploy.sh build     # 仅编译 release
+#   bash scripts/deploy.sh stop      # 停旧进程（按 PID）
+#   bash scripts/deploy.sh start     # 启新进程
+#   bash scripts/deploy.sh status    # 查看进程状态
+#   bash scripts/deploy.sh restart   # stop + start
+#
+# 配置项（可用环境变量覆盖默认值）：
+#   FACAI_RELEASE_LEVEL  cargo 编译级别，默认 release
+#   DEPLOY_GATEWAY_HOST  网关监听地址，默认取 deploy/config.toml
+#   FACAI_CONFIG         生产配置路径，默认 ${DEPLOY_DIR}/config.toml
+# =============================================================================
+set -euo pipefail
+
+# ────────────────────────────── 路径常量 ──────────────────────────────
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEPLOY_DIR="${REPO_ROOT}/deploy"
+RUN_DIR="${DEPLOY_DIR}/run"
+LOG_DIR="${DEPLOY_DIR}/logs"
+CONFIG_PATH="${FACAI_CONFIG:-${DEPLOY_DIR}/config.toml}"
+BIN_PATH="${REPO_ROOT}/target/release/fac_ai"
+
+# 沙箱依赖安装位置（版本自管理，便于多版本并存在同一服务器）
+DENO_DIR="${HOME}/.facai/bin"
+UV_BIN="${HOME}/.facai/bin/uv"
+VENV_DIR="${HOME}/.facai/venvs/facai-py"
+
+# Python venv 预装白名单库（与 ADR-041 / config python-path 语义一致）
+PY_WHITELIST_PKGS="pandas numpy openpyxl python-docx pypdf requests"
+
+# deno-allowlist / config 中引用的 deno 路径；部署后写回配置用的占位
+DENO_PATH="${DENO_DIR}/deno"
+
+# ────────────────────────────── 工具函数 ──────────────────────────────
+info()  { echo -e "\033[0;32m[deploy]\033[0m $*"; }
+warn()  { echo -e "\033[0;33m[deploy][warn]\033[0m $*" >&2; }
+err()   { echo -e "\033[0;31m[deploy][error]\033[0m $*" >&2; exit 1; }
+
+ensure_dirs() {
+    mkdir -p "${RUN_DIR}" "${LOG_DIR}" "${DEPLOY_DIR}" "${DENO_DIR}" "${VENV_DIR}"
+}
+
+# 检查给定命令是否存在（任一缺失则报错并退出）；存在则输出 0
+need_cmd() {
+    command -v "$1" >/dev/null 2>&1 || err "缺少命令: $1，请手动安装或先运行 install-env"
+}
+
+# ────────────────────────────── 环境安装 ──────────────────────────────
+install_deno() {
+    if [ -x "${DENO_PATH}" ]; then
+        info "Deno 已安装: ${DENO_PATH} ($("${DENO_PATH}" --version 2>/dev/null | head -1))"
+        return 0
+    fi
+    info "未检测到 Deno，开始下载安装到 ${DENO_DIR} ..."
+    # 优先用官方 install.sh（安装到 ~/.deno/bin）；成功后再软链到统一管理目录
+    if ! curl -fsSL https://deno.land/install.sh | sh; then
+        err "Deno 安装失败（官方 install.sh）。请手动访问 https://deno.land 安装到 ${DENO_DIR}/deno"
+    fi
+    # 软链到统一管理目录，便于多账号/路径一致
+    if [ -f "${HOME}/.deno/bin/deno" ]; then
+        mkdir -p "${DENO_DIR}"
+        ln -sf "${HOME}/.deno/bin/deno" "${DENO_PATH}"
+    fi
+    command -v deno >/dev/null 2>&1 || warn "deno 未加入 PATH，脚本内用绝对路径 ${DENO_PATH} 调用"
+    info "Deno 安装完成: ${DENO_PATH} ($("${DENO_PATH}" --version 2>/dev/null | head -1))"
+}
+
+install_uv() {
+    if [ -x "${UV_BIN}" ] || command -v uv >/dev/null 2>&1; then
+        info "uv 已安装: ${UV_BIN:-$(command -v uv)}"
+        return 0
+    fi
+    info "未检测到 uv，开始安装（官方 install.sh，装到 ${HOME}/.local/bin） ..."
+    if ! curl -LsSf https://astral.sh/uv/install.sh | sh; then
+        err "uv 安装失败（官方 install.sh）。请手动安装 https://docs.astral.sh/uv/"
+    fi
+    command -v uv >/dev/null 2>&1 || {
+        export PATH="${HOME}/.local/bin:${PATH}"
+        command -v uv >/dev/null 2>&1 || err "uv 安装后仍不可用"
+    }
+    UV_BIN="$(command -v uv)"
+    info "uv 安装完成: ${UV_BIN}"
+}
+
+setup_venv() {
+    # 创建 venv（幂等：已存在则跳过，仅确保 python 可执行）
+    if [ ! -x "${VENV_DIR}/bin/python" ]; then
+        info "创建 Python venv: ${VENV_DIR} ..."
+        "${UV_BIN}" venv "${VENV_DIR}" || err "uv venv 创建失败: ${VENV_DIR}"
+    fi
+    # 校验白名单库完整；缺失则重装（uv pip 幂等，未缺失时不走网络）
+    info "校验 venv 白名单库并（按需）预装: ${PY_WHITELIST_PKGS}"
+    local missing=""
+    for pkg in ${PY_WHITELIST_PKGS}; do
+        # 仅检查顶层导入名是否可解析（-c 无 pip 依赖，避免误把缺传递依赖当缺失）
+        if ! "${VENV_DIR}/bin/python" -c "import ${pkg%%-*} " >/dev/null 2>&1; then
+            missing="${missing} ${pkg}"
+        fi
+    done
+    if [ -n "${missing}" ]; then
+        info "安装缺失白名单库:${missing}"
+        "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" ${missing} \
+            || err "白名单库安装失败:${missing}"
+    else
+        info "白名单库已全部就位（跳过安装）"
+    fi
+}
+
+# ────────────────────────────── 编译 ──────────────────────────────
+build() {
+    info "编译 release 二进制（首次较慢，后续增量） ..."
+    need_cmd cargo
+    (
+        cd "${REPO_ROOT}"
+        cargo build --release
+    ) || err "cargo build --release 失败"
+    [ -x "${BIN_PATH}" ] || err "编译产物未生成: ${BIN_PATH}"
+    info "编译完成: ${BIN_PATH}"
+}
+
+# ────────────────────────────── 配置准备 ──────────────────────────────
+prepare_config() {
+    if [ -f "${CONFIG_PATH}" ]; then
+        info "生产配置已存在: ${CONFIG_PATH}（跳过生成）"
+        return 0
+    fi
+    local example="${REPO_ROOT}/src/shared/config/config.example.toml"
+    [ -f "${example}" ] || err "config 模板缺失: ${example}"
+    info "生成生产配置: ${CONFIG_PATH}（基于 config.example.toml）"
+    cp "${example}" "${CONFIG_PATH}"
+    # 注入沙箱二进制路径（deno / python venv）到新生成的配置
+    sed -i.bak \
+        -e "s|^deno-path = .*|deno-path = \"${DENO_PATH}\"|" \
+        -e "s|^python-path = .*|python-path = \"${VENV_DIR}/bin/python\"|" \
+        "${CONFIG_PATH}"
+    rm -f "${CONFIG_PATH}.bak"
+    warn "已生成 ${CONFIG_PATH}，请务必编辑填入：数据库/Redis/密码、JWT 密钥、LLM 公钥等生产值，再运行 start"
+}
+
+# ────────────────────────────── 进程管理 ──────────────────────────────
+stop_one() {
+    local name="$1"
+    local pidfile="${RUN_DIR}/${name}.pid"
+    if [ ! -f "${pidfile}" ]; then
+        info "${name} 无 PID 文件（${pidfile}），视为未运行"
+        return 0
+    fi
+    local pid
+    pid="$(cat "${pidfile}" 2>/dev/null || echo "")"
+    if [ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null; then
+        warn "${name} PID=${pid:-空} 已不存在，清理 PID 文件"
+        rm -f "${pidfile}"
+        return 0
+    fi
+    info "停止 ${name}（PID=${pid}）..."
+    kill "${pid}" 2>/dev/null || true
+    # 优雅终止等待，超时强杀
+    local waited=0
+    while kill -0 "${pid}" 2>/dev/null; do
+        if [ "${waited}" -ge 15 ]; then
+            warn "${name} 15s 内未优雅退出，强制 kill -9"
+            kill -9 "${pid}" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    rm -f "${pidfile}"
+    info "${name} 已停止"
+}
+
+stop() {
+    stop_one gateway
+    stop_one worker
+}
+
+start_one() {
+    local name="$1"
+    local pidfile="${RUN_DIR}/${name}.pid"
+    local logfile="${LOG_DIR}/${name}.log"
+
+    # 若已有存活进程，先停（幂等 start）
+    if [ -f "${pidfile}" ]; then
+        stop_one "${name}"
+    fi
+
+    info "启动 ${name} ..."
+    # nohup + 后台；PID 落盘；stdout/stderr 均入日志
+    # 注意：FACAI_CONFIG 强制指向 deploy/config.toml，避免二进制读到源码树内配置
+    (
+        cd "${REPO_ROOT}"
+        FACAI_CONFIG="${CONFIG_PATH}" nohup "${BIN_PATH}" "${name}" \
+            >> "${logfile}" 2>&1 &
+        echo $! > "${pidfile}"
+    )
+    info "${name} 已启动（PID=$(cat "${pidfile}")，日志: ${logfile}）"
+}
+
+start() {
+    [ -x "${BIN_PATH}" ] || err "二进制不存在: ${BIN_PATH}，请先 build"
+    prepare_config
+    [ -f "${CONFIG_PATH}" ] || err "生产配置不存在: ${CONFIG_PATH}，请先准备 deploy/config.toml"
+    start_one gateway
+    start_one worker
+}
+
+status() {
+    for name in gateway worker; do
+        local pidfile="${RUN_DIR}/${name}.pid"
+        if [ -f "${pidfile}" ] && kill -0 "$(cat "${pidfile}")" 2>/dev/null; then
+            echo "[deploy] ${name}: 运行中 PID=$(cat "${pidfile}")"
+        else
+            echo "[deploy] ${name}: 未运行"
+        fi
+    done
+}
+
+# ────────────────────────────── 入口 ──────────────────────────────
+CMD="${1:-deploy}"
+ensure_dirs
+
+case "${CMD}" in
+    install-env)
+        install_deno
+        install_uv
+        setup_venv
+        # 校验产物版本供日志/人工确认
+        info "环境就绪："
+        info "  Deno  → ${DENO_PATH}"
+        info "  uv    → ${UV_BIN}"
+        info "  venv  → ${VENV_DIR}/bin/python"
+        ;;
+    build)
+        build
+        ;;
+    stop)
+        stop
+        ;;
+    start)
+        start
+        ;;
+    status)
+        status
+        ;;
+    restart)
+        stop
+        start
+        ;;
+    deploy)
+        info "════ 开始全流程部署 ════"
+        install_deno
+        install_uv
+        setup_venv
+        build
+        stop
+        start
+        status
+        info "════ 部署完成 ════"
+        info "网关 => 详见 deploy/config.toml 的 [gateway] 监听地址；"
+        info "日志 => deploy/logs/{gateway,worker}.log；PID => deploy/run/*.pid"
+        echo ""
+        warn "首次部署：deploy/config.toml 已自动生成，请编辑填入数据库/Redis/JWT/LLM 密钥，再执行 'bash scripts/deploy.sh restart' 生效。"
+        ;;
+    *)
+        err "未知子命令: ${CMD}（可用: deploy | install-env | build | stop | start | restart | status）"
+        ;;
+esac

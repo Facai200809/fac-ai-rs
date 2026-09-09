@@ -17,7 +17,8 @@ use crate::gateway::error::ApiError;
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::models::chat::conversation;
-use crate::shared::schema::artifact::{is_allowed_artifact_extension, resolve_workspace_path};
+use crate::shared::policy::artifact::is_allowed_artifact_extension;
+use crate::shared::schema::artifact::resolve_workspace_path;
 use crate::shared::schema::system::UserRole;
 
 /// GET /media/{conversation_id}/{*path}——产物文件下载（ADR-028 Q1）

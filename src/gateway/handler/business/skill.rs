@@ -44,11 +44,6 @@ use crate::shared::schema::skill::{
 const PREVIEW_MAX_ENTRIES: usize = 1000;
 /// 预览解析单文件（SKILL.md）读取大小上限
 const PREVIEW_MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
-/// 上传文件扩展名白名单（与 worker/skill_import 一致）
-const ALLOWED_EXTENSIONS: &[&str] = &[
-    "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html", "py",
-    "sh", "swift", "tsx", "xsd",
-];
 
 // ── 路由组 ──
 
@@ -652,7 +647,7 @@ pub(crate) fn extract_zip_to_skill(
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
         let raw_name = entry.name().to_string();
-        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+        if raw_name.ends_with('/') || crate::shared::policy::skill_import::should_skip(&raw_name) {
             continue;
         }
         sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -698,14 +693,16 @@ pub(crate) fn extract_zip_to_skill(
             let mut entry = archive.by_index(i)?;
             let raw_name = entry.name().to_string();
             // 目录项 / 元数据垃圾静默跳过
-            if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+            if raw_name.ends_with('/') || crate::shared::policy::skill_import::should_skip(&raw_name) {
                 continue;
             }
             // 路径穿越清洗 + 归一化相对路径
             sanitize_rel_path(&raw_name).map_err(|e| anyhow::anyhow!("{e}"))?;
             let rel = PathBuf::from(raw_name.replace('\\', "/"));
-            // 扩展名白名单
-            if !is_allowed_extension(raw_name.rsplit('.').next().unwrap_or("")) {
+            // 扩展名白名单（政策清单，ADR-043）
+            if !crate::shared::policy::skill_import::is_allowed_import_extension(
+                &raw_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase(),
+            ) {
                 anyhow::bail!("不支持的文件类型: {raw_name}");
             }
             if entry.size() > PREVIEW_MAX_ENTRY_SIZE {
@@ -759,7 +756,7 @@ fn read_zip_entry(archive: &mut zip::ZipArchive<std::fs::File>, file_name: &str)
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let raw_name = entry.name().to_string();
-        if raw_name.ends_with('/') || should_skip_junk(&raw_name) {
+        if raw_name.ends_with('/') || crate::shared::policy::skill_import::should_skip(&raw_name) {
             continue;
         }
         let is_skill_md = std::path::Path::new(&raw_name)
@@ -775,19 +772,6 @@ fn read_zip_entry(archive: &mut zip::ZipArchive<std::fs::File>, file_name: &str)
     found.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing file"))
 }
 
-/// zip 元数据垃圾判定（与 worker/skill_import::should_skip 同规则）
-fn should_skip_junk(raw_name: &str) -> bool {
-    if raw_name.starts_with("__MACOSX/") {
-        return true;
-    }
-    if let Some(f) = std::path::Path::new(raw_name).file_name() {
-        if f.to_string_lossy().starts_with("._") {
-            return true;
-        }
-    }
-    false
-}
-
 /// 清理文件相对路径，防止路径穿越（`../` / 绝对路径）
 fn sanitize_rel_path(filename: &str) -> Result<(), String> {
     let path = Path::new(filename);
@@ -801,11 +785,6 @@ fn sanitize_rel_path(filename: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// 扩展名是否在白名单内
-fn is_allowed_extension(ext: &str) -> bool {
-    ALLOWED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
 
 /// frontmatter 原始字段（预览解析用，仅取回填所需子集）

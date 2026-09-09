@@ -481,7 +481,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 
 - **walker 语义（ADR-037）**：
   - 扫描范围：工作目录全量递归，**排除 `.agents` 子目录**（绑定技能沙箱等系统文件不计产物）。
-  - 类型白名单与 `write_file`/`read_file` 共用 `is_allowed_artifact_extension`（`shared/schema/artifact.rs`）。
+  - 类型白名单与 `write_file`/`read_file` 共用 `is_allowed_artifact_extension`（ADR-043 迁入 `shared/policy/artifact.rs`）。
   - 基线加载：从 `conversations.artifacts` 反序列化（`load_artifacts`）作为比对基准；比对按 `path` 精确匹配，`size` 变化即视为「更新」。
   - 派发粒度：**每个变更文件对应一条产物消息 + 一条 RAW 事件**（坐标为当前 `(batch, turn)`；`turn` 取 batch 内已消耗轮次投影）。
   - 落盘（持久化模式）经 `store::persist_artifact_batch` **单事务**：产物消息 INSERT + `conversations.artifacts` 全量覆盖，与 checkpoint 相互独立、互不干扰。
@@ -795,9 +795,9 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 ### 注册保证
 
-- `register_builtin_tools(registry, deno_path, db, searxng_url)` **MUST** 在 agent 启动时调用一次。
+- `register_builtin_tools(registry, deno_path, python_path, db, searxng_url)` **MUST** 在 agent 启动时调用一次。
 
-- 基础注册 12 个内置工具（含 `ls_dir`、`web_structure`、`web_fetch`、`web_search`）；名单随 ADR-021/022/034 演进迭代。
+- 基础注册 13 个内置工具（含 `run_python_script`、`ls_dir`、`web_structure`、`web_fetch`、`web_search`）；名单随 ADR-021/022/034/041 演进迭代。
 
 - `run_skill_script` **MUST NOT** 经 `register_builtin_tools` 注册，而由 `SkillManager::register_skill_script` 注册（与 `activate_skill` 同轨；catalog 空则不注册，ADR-035）。
 

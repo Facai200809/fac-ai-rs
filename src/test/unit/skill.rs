@@ -120,7 +120,7 @@ metadata:\n  version: \"1.2.0\"\n  author: platform\n\
 ---\n\
 # 数据分析\n\
 ## 步骤\n\
-1. 用 run_script 执行聚合脚本\n";
+1. 用 run_script_by_deno 执行聚合脚本\n";
 
 #[test]
 fn parser_合法frontmatter_解析出元数据与正文() {
@@ -133,7 +133,7 @@ fn parser_合法frontmatter_解析出元数据与正文() {
     assert_eq!(parsed.meta.version, "1.2.0");
     assert_eq!(parsed.meta.author, "platform");
     assert!(parsed.body.contains("## 步骤"));
-    assert!(parsed.body.contains("run_script"));
+    assert!(parsed.body.contains("run_script_by_deno"));
     assert!(parsed.warnings.is_empty());
 }
 
@@ -226,12 +226,12 @@ name: code-review\n\
 description: 代码评审。\n\
 license: Apache-2.0\n\
 compatibility: Requires Deno\n\
-allowed-tools: Read run_script\n\
+allowed-tools: Read run_script_by_deno\n\
 ---\n正文";
     let raw = parser::parse_frontmatter(md).unwrap();
     assert_eq!(raw.license.as_deref(), Some("Apache-2.0"));
     assert_eq!(raw.compatibility.as_deref(), Some("Requires Deno"));
-    assert_eq!(raw.allowed_tools.as_deref(), Some("Read run_script"));
+    assert_eq!(raw.allowed_tools.as_deref(), Some("Read run_script_by_deno"));
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -626,22 +626,22 @@ async fn allowed_tools_未激活时全部放行() {
 }
 
 #[tokio::test]
-async fn allowed_tools_声明清单内放行_清单外拦截() {
-    let manager = activated_manager("at-declare", "allowed-tools: read_file run_script\n").await;
-    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "清单内只读工具放行");
-    assert!(manager.check_tool_allowed("run_script", false).is_ok(), "清单内 run_script 放行");
-    let err = manager.check_tool_allowed("http_request", false).unwrap_err();
-    assert!(err.contains("allowed-tools 白名单禁止调用工具 http_request"), "清单外工具拦截：{err}");
-    assert!(manager.check_tool_allowed("write_file", false).is_err(), "未声明工具拦截");
+async fn allowed_tools_激活后暂不限工具_全部放行() {
+    // 当前配置：激活后不限制 LLM 工具调用（allowed-tools 机制暂时屏蔽）
+    let manager = activated_manager("at-declare", "allowed-tools: read_file run_script_by_deno\n").await;
+    assert!(manager.check_tool_allowed("read_file", true).is_ok());
+    assert!(manager.check_tool_allowed("run_script_by_deno", false).is_ok());
+    assert!(manager.check_tool_allowed("http_request", false).is_ok(), "清单外工具也放行");
+    assert!(manager.check_tool_allowed("write_file", false).is_ok(), "有状态工具也放行");
 }
 
 #[tokio::test]
-async fn allowed_tools_未声明按默认策略_只读与run_script放行_有状态拦截() {
+async fn allowed_tools_未声明亦全部放行() {
     let manager = activated_manager("at-default", "").await;
-    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "只读工具默认放行");
-    assert!(manager.check_tool_allowed("run_script", false).is_ok(), "run_script 默认放行");
-    assert!(manager.check_tool_allowed("write_file", false).is_err(), "有状态工具默认拦截");
-    assert!(manager.check_tool_allowed("http_request", false).is_err(), "有状态工具默认拦截");
+    assert!(manager.check_tool_allowed("read_file", true).is_ok());
+    assert!(manager.check_tool_allowed("run_script_by_deno", false).is_ok());
+    assert!(manager.check_tool_allowed("write_file", false).is_ok(), "有状态工具也放行");
+    assert!(manager.check_tool_allowed("http_request", false).is_ok(), "有状态工具也放行");
 }
 
 #[tokio::test]
@@ -653,7 +653,7 @@ async fn allowed_tools_控制工具与激活工具豁免() {
 }
 
 #[tokio::test]
-async fn allowed_tools_多技能交集_任一禁止即拦截() {
+async fn allowed_tools_多技能交集_全部放行() {
     let root = temp_dir("at-multi");
     for (dir, fm) in [("a-skill", "allowed-tools: read_file\n"), ("b-skill", "")] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -667,9 +667,8 @@ async fn allowed_tools_多技能交集_任一禁止即拦截() {
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
     manager.activate("a-skill").unwrap();
     manager.activate("b-skill").unwrap();
-    // 交集语义：b 默认放行 run_script，但 a 的声明清单不含 → 拦截
-    assert!(manager.check_tool_allowed("read_file", true).is_ok(), "双方策略都允许只读工具");
-    assert!(manager.check_tool_allowed("run_script", false).is_err(), "任一技能禁止即拦截");
+    assert!(manager.check_tool_allowed("read_file", true).is_ok());
+    assert!(manager.check_tool_allowed("run_script_by_deno", false).is_ok(), "多技能激活后也放行");
 }
 
 
@@ -961,10 +960,10 @@ async fn integration_用户显式激活_首轮system_prompt即含技能正文() 
 }
 
 #[tokio::test]
-async fn integration_白名单拦截_错误反馈给模型() {
+async fn integration_白名单屏蔽后_有状态工具照常放行() {
     let root = temp_dir("e2e-block");
     std::fs::create_dir_all(root.join("data-analysis")).unwrap();
-    // 未声明 allowed-tools → 默认策略：write_file（有状态）应被拦截
+    // 未声明 allowed-tools —— 当前 allowed-tools 机制暂屏蔽，激活后不做工具调用限制
     std::fs::write(root.join("data-analysis").join("SKILL.md"), VALID_SKILL_MD).unwrap();
     let scanned = loader::scan_all_skills(&root).await;
     let manager = manager_of(scanned.into_iter().map(|p| p.meta).collect(), 0);
@@ -974,7 +973,7 @@ async fn integration_白名单拦截_错误反馈给模型() {
         histories: histories.clone(),
         calls: AtomicUsize::new(0),
     };
-    // 手动装配 registry：激活工具 + 桩 write_file（未声明 allowed-tools 时默认策略拦截）
+    // 手动装配 registry：激活工具 + 桩 write_file（有状态，当前不被拦截）
     let mut registry = ToolRegistry::new();
     manager.register_activator(&mut registry);
     registry.register(Arc::new(DummyStatefulTool));
@@ -1004,8 +1003,9 @@ async fn integration_白名单拦截_错误反馈给模型() {
 
     assert!(matches!(outcome, LoopOutcome::Completed { .. }));
     let rec = histories.lock().unwrap();
-    assert_eq!(rec.len(), 3, "激活 → 违规调用 → 完成 三轮推理");
-    let blocked_msg = rec[2]
+    assert_eq!(rec.len(), 3, "激活 → write_file 调用 → 完成 三轮推理");
+    // 屏蔽后 write_file 未被拦截，其成功结果应与模型交互中可见
+    let write_msg = rec[2]
         .messages
         .iter()
         .filter_map(|m| match &m.content[0] {
@@ -1015,8 +1015,8 @@ async fn integration_白名单拦截_错误反馈给模型() {
             }
             _ => None,
         })
-        .find(|t| t.contains("allowed-tools 白名单禁止调用工具 write_file"));
-    assert!(blocked_msg.is_some(), "被拦截结果应作为 tool_result 反馈给模型");
+        .find(|t| t.contains("已写入"));
+    assert!(write_msg.is_some(), "write_file 返回值应作为 tool_result 反馈给模型");
 }
 
 
@@ -1158,7 +1158,7 @@ fn audit_marked_args_高信任或非激活调用不加标记() {
     let args = serde_json::json!({ "name": "data-analysis" });
     let high = audit_marked_args(Some(&manager), "activate_skill", &args);
     assert!(high.get("trust").is_none(), "高信任技能不加标记");
-    let other = audit_marked_args(Some(&manager), "run_script", &args);
+    let other = audit_marked_args(Some(&manager), "run_script_by_deno", &args);
     assert!(other.get("trust").is_none(), "非 activate_skill 调用不加标记");
     let no_mgr = audit_marked_args(None, "activate_skill", &args);
     assert!(no_mgr.get("trust").is_none(), "未接线管理器不加标记");

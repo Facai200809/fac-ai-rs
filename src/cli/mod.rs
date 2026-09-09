@@ -42,8 +42,6 @@ enum Commands {
         #[command(subcommand)]
         command: admin::AdminCommand,
     },
-    /// 启动全部服务（gateway + worker）
-    Serve,
     /// 运行测试套件
     Test {
         #[command(subcommand)]
@@ -81,18 +79,10 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::Worker => worker::run(&cfg),
         Commands::Migration => migration::run(&cfg),
         Commands::Admin { command } => admin::run(command, &cfg),
-        Commands::Serve => serve(&cfg),
         Commands::Test { command } => test::run(command),
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
         Commands::Mcp { command } => mcp::run(&cfg, mcp::McpArgs { command }),
         Commands::GenDoc { output } => gen_doc::run(&cfg, output),
         Commands::DocMcpServer => doc_mcp_server::run(&cfg),
     }
-}
-
-/// 启动全部服务（gateway + worker）
-fn serve(cfg: &AppConfig) -> anyhow::Result<()> {
-    crate::gateway::run(cfg)?;
-    crate::worker::run(cfg)?;
-    Ok(())
 }

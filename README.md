@@ -99,11 +99,32 @@ cargo run agent run "帮我分析这段代码" --conversation-id 123
 cargo run agent demo chat
 
 # 启动全部服务（gateway + worker）
-cargo run serve
+# 开发态：两个独立终端分别启动（serve 命令已废弃，参见 scripts/deploy.sh 说明）
+cargo run gateway
+cargo run worker
+
+# 生产部署：一键编译 + 装沙箱环境 + 停旧/启新（详见「生产部署」节）
+bash scripts/deploy.sh deploy
 
 # 后台用户管理
 cargo run admin create-superadmin
 ```
+
+---
+
+## 生产部署
+
+`scripts/deploy.sh` 负责生产发布全流程：校验/安装沙箱依赖（Deno、uv、Python venv + 预装白名单库）→ 编译 release → 停旧进程 → 启新进程 → 状态确认。
+
+gateway 与 worker 作为**两个独立进程**由 nohup 托管（`serve` 单进程串行启动已被废弃，参见脚本头部说明），PID 写入 `deploy/run/*.pid`，日志写入 `deploy/logs/*.log`。
+
+```bash
+bash scripts/deploy.sh deploy      # 全流程
+bash scripts/deploy.sh status      # 查看 gateway/worker 状态
+bash scripts/deploy.sh restart     # 停旧 + 启新
+```
+
+首次部署后请编辑 `deploy/config.toml`（自动基于模板生成，含数据库/Redis/JWT/LLM 密钥），再执行 `restart` 生效。沙箱二进制路径（`deno-path` / `python-path`）已由脚本注入为实际安装位置；venv 预装白名单库为 `pandas numpy openpyxl python-docx pypdf requests`（对应 `run_python_script` 可用的库）。
 
 ---
 

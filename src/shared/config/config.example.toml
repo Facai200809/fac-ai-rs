@@ -22,6 +22,8 @@ a2a-enable = true
 # 运行时配置
 workspace = "./workspace"
 deno-path = "deno"
+# Python 可执行路径（建议指向 uv 预装白名单库的 venv，如 /data/envs/facai-py/bin/python）
+python-path = "python"
 # 最大轮次上限（0 = 无限制，ADR-005 默认无限制）
 max-turns = 0
 max-cost-usd = 5.0
