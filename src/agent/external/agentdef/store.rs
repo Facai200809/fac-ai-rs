@@ -14,7 +14,7 @@ use crate::shared::models::agent::agent_mcp_server::{self, Entity as AgentMcpSer
 use crate::shared::models::agent::agent_skill::{self, Entity as AgentSkillEntity};
 use crate::shared::models::agent::agent_skill_binding::{self, Entity as AgentSkillBindingEntity};
 use crate::shared::schema::agent::{AgentMeta, Visibility};
-use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
+use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus, McpTransport};
 use crate::shared::schema::skill::{SkillMeta, SkillSource, SkillTrustLevel};
 
 /// 按 agent_id 读取 agent 定义元数据（软删已过滤；不存在返回 None）
@@ -136,7 +136,7 @@ fn model_to_mcp_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         name: m.name.clone(),
         description: m.description.clone(),
         endpoint: m.endpoint.clone(),
-        transport: m.transport.clone(),
+        transport: McpTransport::from_db_str(&m.transport),
         auth_type: McpAuthType::from_db_str(&m.auth_type).unwrap_or(McpAuthType::None),
         enabled: m.enabled,
         status: McpServerStatus::from_db_str(&m.status),

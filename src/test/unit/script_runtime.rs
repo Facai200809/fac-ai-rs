@@ -58,6 +58,19 @@ fn 白名单_pptxgenjs_放行() {
     assert!(allowlist.is_allowed("npm:pptxgenjs@3.12.0"));
 }
 
+#[test]
+fn 白名单_本地相对导入_放行() {
+    let allowlist = DependencyAllowlist::new();
+    // workspace 内相对导入（如 slide 拆分的 ./slide-01.ts）放行
+    assert!(allowlist.is_allowed("./slide-01.ts"));
+    assert!(allowlist.is_allowed("./slides/slide-01.ts"));
+    // 上级目录穿越（不以 ./ 开头）仍拒绝
+    assert!(!allowlist.is_allowed("../escape.ts"));
+    // 外部依赖（不以 ./ 开头）仍拒绝
+    assert!(!allowlist.is_allowed("npm:express"));
+    assert!(!allowlist.is_allowed("https://evil.com/x.js"));
+}
+
 // ── ScriptValidator ───────────────────────────────────────
 
 fn ws() -> PathBuf {
@@ -150,6 +163,25 @@ fn 校验_workspace内相对路径通过() {
     assert!(validator.validate(code, &ws()).is_ok());
 }
 
+#[test]
+fn 校验_本地相对导入放行() {
+    let validator = ScriptValidator::new();
+    let code = r#"
+        import { createSlide } from "./slide-01.ts";
+        import { shared } from "./lib/helpers.ts";
+    "#;
+    assert!(validator.validate(code, &ws()).is_ok());
+}
+
+#[test]
+fn 校验_本地相对导入_上级穿越仍拦截() {
+    let validator = ScriptValidator::new();
+    // 以 ./ 开头会过白名单，但含 .. 触发路径穿越拦截（两层交叉兜底）
+    let code = r#"import { x } from "./../../secrets.ts";"#;
+    let errs = validator.validate(code, &ws()).unwrap_err();
+    assert!(errs.iter().any(|e| e.contains("越权路径")), "应拦截越权路径，实际 {errs:?}");
+}
+
 // ── ScriptTool（Tool trait 接口） ─────────────────────────
 
 #[test]
@@ -209,8 +241,17 @@ async fn 非ts扩展名返回错误() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
     let args = serde_json::json!({"file_path": "scripts/a.py"});
     let result = tool.call(args, &make_ctx(temp_dir("bad-ext"))).await;
-    assert!(result.is_error, "非 .ts/.tsx 扩展名应返回 is_error");
-    assert!(result.content.contains("仅允许运行 .ts / .tsx"), "错误信息应提到扩展名限制，实际：{}", result.content);
+    assert!(result.is_error, "非 .ts/.tsx/.js 扩展名应返回 is_error");
+    assert!(result.content.contains("仅允许运行 .ts / .tsx / .js"), "错误信息应提到扩展名限制，实际：{}", result.content);
+}
+
+#[tokio::test]
+async fn js扩展名允许() {
+    let tool = ScriptTool::new(PathBuf::from("deno"));
+    // .js 是允许扩展名，路径越界/缺文件才会报错；不报"扩展名不支持"即视为白名单放行
+    let args = serde_json::json!({"file_path": "scripts/a.js"});
+    let result = tool.call(args, &make_ctx(temp_dir("js-ext"))).await;
+    assert!(!result.content.contains("仅允许运行"), ".js 不应被扩展名白名单拦截，实际：{}", result.content);
 }
 
 #[tokio::test]

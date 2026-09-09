@@ -41,6 +41,39 @@ impl McpAuthType {
     }
 }
 
+/// MCP 传输形式（ADR-041：多传输；按存储值强制分派）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    /// 自动探测（运行时 GET 分类；默认，兼容存量未知值）
+    #[default]
+    Auto,
+    /// Streamable HTTP（POST 驱动，强制，不探测）
+    StreamableHttp,
+    /// legacy SSE（GET 事件流 + POST 消息端点，强制，不探测）
+    Sse,
+}
+
+impl McpTransport {
+    /// 序列化为 DB 存储字符串（与 agent_mcp_servers.transport 列对齐）
+    pub fn to_db_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::StreamableHttp => "streamable_http",
+            Self::Sse => "sse",
+        }
+    }
+
+    /// 从 DB 字符串解析（未知值兜底 Auto——运行时探测自愈，兼容存量数据）
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "sse" => Self::Sse,
+            "streamable_http" => Self::StreamableHttp,
+            _ => Self::Auto, // "auto" 及一切未知值 → 探测
+        }
+    }
+}
+
 /// server 运行态（CLI list 展示与诊断用；非装配依据——装配只看 enabled）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
 #[serde(rename_all = "snake_case")]
@@ -86,8 +119,8 @@ pub struct McpServerMeta {
     pub description: String,
     /// Streamable HTTP 端点 URL
     pub endpoint: String,
-    /// 传输形式（本期固定 streamable_http，字段预留枚举语义）
-    pub transport: String,
+    /// 传输形式（三态：auto | streamable_http | sse，ADR-041 按存储值强制分派）
+    pub transport: McpTransport,
     /// 认证方式
     pub auth_type: McpAuthType,
     /// 是否启用（首 turn 装配过滤）
@@ -132,6 +165,8 @@ pub struct CreateMcpRequest {
     pub description: Option<String>,
     pub auth_type: Option<String>,
     pub auth_secret: Option<String>,
+    /// 传输形式 Optional；None = auto（运行时探测）。合法：auto/streamable_http/sse
+    pub transport: Option<String>,
 }
 
 /// MCP 工具清单项（inspect 返回，也是 tools 缓存列的元素结构）

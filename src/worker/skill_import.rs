@@ -33,7 +33,7 @@ const STALE_THRESHOLD_SECS: i64 = 1800;
 /// 上传文件扩展名白名单
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html",
-    "py", "sh", "swift", "tsx",
+    "py", "sh", "swift", "tsx", "xsd",
 ];
 
 /// 静默跳过条目（元数据垃圾，不拒绝，不写入）

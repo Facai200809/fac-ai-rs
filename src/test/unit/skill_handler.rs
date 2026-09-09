@@ -104,6 +104,35 @@ fn preview_zip_extract_success() {
 }
 
 #[test]
+fn preview_zip_wrapper_dir_stripped_not_double_nested() {
+    // zip 顶层带与技能同名的包装目录（demo-skill/SKILL.md）→ 应剥离包装目录，避免双层嵌套
+    let zip_path = write_zip(
+        "wrapped",
+        &[
+            (
+                "demo-skill/SKILL.md",
+                b"---\nname: demo-skill\ndescription: d\n---\nBody",
+            ),
+            ("demo-skill/scripts/tool.ts", b"// tool"),
+            ("README.md", b"# root readme (out of wrapper)"),
+        ],
+    );
+    let tenant_scope = std::env::temp_dir().join("skill-handler-wrapped-scope");
+    let _ = std::fs::remove_dir_all(&tenant_scope); // 清理上次可能残留
+    let base_dir = tenant_scope.join("demo-skill");
+    let r = extract_zip_to_skill(&zip_path, &tenant_scope, false);
+    let _ = std::fs::remove_file(&zip_path);
+    let resp = r.unwrap();
+    assert_eq!(resp.file_count, 2);
+    // SKILL.md 与脚本都应在 base_dir 根处，而不是 base_dir/demo-skill/SKILL.md
+    assert!(base_dir.join("SKILL.md").exists());
+    assert!(base_dir.join("scripts/tool.ts").exists());
+    assert!(!base_dir.join("demo-skill/SKILL.md").exists());
+    assert!(!base_dir.join("README.md").exists()); // 包装目录外的条目应被丢弃
+    let _ = std::fs::remove_dir_all(&tenant_scope);
+}
+
+#[test]
 fn preview_zip_directory_conflict_without_overwrite_rejected() {
     let zip_path = write_zip(
         "conflict",

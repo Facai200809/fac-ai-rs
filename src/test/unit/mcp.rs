@@ -3,7 +3,9 @@
 //! McpTool call 和 DB CRUD 需活体资源，标记 #[ignore] 或放入 test/tmp/。
 
 use crate::agent::external::mcp::tool::mcp_tool_name;
-use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
+use crate::shared::schema::mcp::{
+    McpAuthType, McpServerMeta, McpServerStatus, McpTransport,
+};
 
 // ── McpAuthType 序列化与转换 ──────────────────────────────────
 
@@ -87,7 +89,7 @@ fn mcp_server_meta_默认构造() {
         name: "test-server".to_string(),
         description: "测试 server".to_string(),
         endpoint: "https://example.com/mcp".to_string(),
-        transport: "streamable_http".to_string(),
+        transport: McpTransport::StreamableHttp,
         auth_type: McpAuthType::Bearer,
         enabled: true,
         status: McpServerStatus::Unknown,

@@ -676,7 +676,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 沙箱是 `run_script` 工具的 **固有属性**，**不可选、不可绕过**。
 
-- LLM 调用 `run_script` 时只提供 `file_path`（workspace 内已存在的 `.ts` / `.tsx` 脚本相对路径），脚本执行 **MUST** 走 Deno 沙箱；脚本须先经 `write_file` 落盘，失败可用 `edit_file` 定点修补（ADR-038）。
+- LLM 调用 `run_script` 时只提供 `file_path`（workspace 内已存在的 `.ts` / `.tsx` / `.js` 脚本相对路径），脚本执行 **MUST** 走 Deno 沙箱；脚本须先经 `write_file` 落盘，失败可用 `edit_file` 定点修补（ADR-038）。
 
 - 不存在"不开沙箱直接跑"的选项——这是工具内部硬编码行为，不是 LLM 可配置的参数。
 
@@ -684,7 +684,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 | 防线     | 实现                    | 拦截内容                                                                         |
 | ------ | --------------------- | ---------------------------------------------------------------------------- |
-| 依赖白名单  | `DependencyAllowlist` | 只允许 `jsr:@std/*` 标准库前缀 + 白名单三方库；其他被拒绝                                        |
+| 依赖白名单  | `DependencyAllowlist` | 只允许 `jsr:@std/*` 标准库前缀 + 白名单三方库 + **以 `./` 开头的 workspace 本地相对导入**；其他被拒绝（本地导入的路径边界由静态安全校验兜底）                                        |
 | 静态安全校验 | `ScriptValidator`     | 禁止 `Deno.exit` / `Deno.env` / `eval` / `import()` 等危险 API；文件读写限 workspace 目录 |
 | 运行时权限  | Deno CLI flags        | `--allow-read/write=<workspace>` + `--allow-net` + `--no-prompt` + 内存上限      |
 
@@ -703,7 +703,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - `read_file` / `write_file` / `run_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
 
-- `run_script` 的 `file_path` **MUST** 接受 workspace 内的 `.ts` / `.tsx` 脚本（相对路径或 workspace 内绝对路径），**MUST** 拒绝其他扩展名，并在读取文件前完成路径边界校验；文件内容读取后才执行静态安全校验（ADR-038）。
+- `run_script` 的 `file_path` **MUST** 接受 workspace 内的 `.ts` / `.tsx` / `.js` 脚本（相对路径或 workspace 内绝对路径），**MUST** 拒绝其他扩展名，并在读取文件前完成路径边界校验；文件内容读取后才执行静态安全校验（ADR-038）。
 
 - 路径安全检查 **MUST** 使用词法分析（逐组件跟踪深度），阻止 `../` 目录穿越。
 
@@ -879,7 +879,7 @@ MCP（Model Context Protocol）扩展允许 agent 首 turn 动态装配远端 MC
 
 1. 查询 `agent_mcp_servers` 表中 `enabled = true` 且未软删的 server 元数据（按 `tenant_id` scope）。
 2. 超过 `mcp_max_servers` 上限时 **MUST** 截断（防注册表膨胀与握手风暴），`warn!` 日志。
-3. 逐个 server：解密密钥（AES-256-GCM）→ 握手（Streamable HTTP + initialize）→ 拉取 tools/list → 注册 McpTool 到 ToolRegistry。
+3. 逐个 server：解密密钥（AES-256-GCM）→ 按 `transport` 三态分派握手（`auto` 先 GET 探测再选 Streamable HTTP / legacy SSE，`streamable_http` / `sse` 强制直连不探测）→ 拉取 tools/list → 注册 McpTool 到 ToolRegistry。装配为并发（Semaphore 限 `assemble_concurrency`）；握手/工具拉取瞬时错误（`McpConnectError::is_retryable`）做指数退避有限重试（`connect_max_retries`），确定性错误立即失败。
 4. 同一 server 的多工具共享同一 `McpConnection`（Arc 共享，生命周期 = 单次 run）。
 5. MCP 工具 **MUST** 在内置工具之后追加注册（§9 注册保证的既有契约）。
 

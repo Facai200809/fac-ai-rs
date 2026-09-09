@@ -10,8 +10,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::agent::external::mcp::client::{McpConnection, RemoteTool};
 use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::mcp::client::{McpConnection, RemoteTool};
 use crate::shared::schema::chat::ToolResult;
 
 /// MCP 工具命名空间前缀（plan 01 §2.3：`mcp__serverName__toolName`）

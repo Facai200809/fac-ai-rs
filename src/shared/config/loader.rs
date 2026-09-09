@@ -146,6 +146,18 @@ pub struct AgentConfig {
     #[serde(rename = "mcp-secret-key", default, skip_serializing_if = "Option::is_none")]
     pub mcp_secret_key: Option<String>,
 
+    /// MCP 装配并发度（同时握手上限；1 = 串行回退），默认 4
+    #[serde(rename = "mcp-assemble-concurrency", default = "default_mcp_assemble_concurrency")]
+    pub mcp_assemble_concurrency: usize,
+
+    /// MCP 瞬时错误最大重试次数（默认 2，最多 2 次额外重试）
+    #[serde(rename = "mcp-connect-max-retries", default = "default_mcp_connect_max_retries")]
+    pub mcp_connect_max_retries: u32,
+
+    /// MCP 退避基间隔（毫秒，指数 backoff），默认 200
+    #[serde(rename = "mcp-connect-retry-backoff-ms", default = "default_mcp_connect_retry_backoff_ms")]
+    pub mcp_connect_retry_backoff_ms: u64,
+
     /// 上下文压缩 token 阈值（超过时触发 LLM 摘要压缩），默认 400000
     #[serde(rename = "compaction-threshold", default = "default_compaction_threshold")]
     pub compaction_threshold: usize,
@@ -172,6 +184,21 @@ fn default_skill_max_catalog() -> usize {
 /// MCP server 装配上限的默认值（10）
 fn default_mcp_max_servers() -> usize {
     10
+}
+
+/// MCP 装配并发度的默认值（4）
+fn default_mcp_assemble_concurrency() -> usize {
+    4
+}
+
+/// MCP 瞬时错误重试次数的默认值（2）
+fn default_mcp_connect_max_retries() -> u32 {
+    2
+}
+
+/// MCP 退避基间隔的默认值（200 毫秒）
+fn default_mcp_connect_retry_backoff_ms() -> u64 {
+    200
 }
 
 /// skills-dir 默认值

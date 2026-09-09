@@ -164,7 +164,7 @@ pub mod agent_mcp_server {
         description: String,
         /// Streamable HTTP 端点 URL
         endpoint: String,
-        /// 传输形式：streamable_http
+        /// 传输形式：auto / streamable_http / sse（三态，schema 层 McpTransport 枚举）
         transport: String,
         /// 认证方式：none / bearer / api_key
         auth_type: String,

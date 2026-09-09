@@ -96,7 +96,7 @@ fn 越界路径推导为None() {
 
 #[test]
 fn 产物类型白名单校验() {
-    for ext in ["md", "json", "html", "ts", "tsx", "svg", "pptx"] {
+    for ext in ["md", "json", "html", "ts", "tsx", "js", "svg", "pptx"] {
         assert!(
             is_allowed_artifact_extension(&format!("file.{ext}")),
             "{ext} 应在白名单内"

@@ -12,7 +12,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, Qu
 use crate::shared::auth;
 use crate::shared::models::agent::agent_mcp_server::{self, Entity as AgentMcpServerEntity};
 use crate::shared::models::base;
-use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus};
+use crate::shared::schema::mcp::{McpAuthType, McpServerMeta, McpServerStatus, McpTransport};
 
 // ── DB 记录 ↔ 元数据转换 ──────────────────────────────────────
 
@@ -22,7 +22,7 @@ fn model_to_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         name: m.name.clone(),
         description: m.description.clone(),
         endpoint: m.endpoint.clone(),
-        transport: m.transport.clone(),
+        transport: McpTransport::from_db_str(&m.transport),
         auth_type: McpAuthType::from_db_str(&m.auth_type).unwrap_or(McpAuthType::None),
         enabled: m.enabled,
         status: McpServerStatus::from_db_str(&m.status),
@@ -41,7 +41,7 @@ fn meta_to_active(tenant_id: i64, meta: &McpServerMeta) -> agent_mcp_server::Act
         name: Set(meta.name.clone()),
         description: Set(meta.description.clone()),
         endpoint: Set(meta.endpoint.clone()),
-        transport: Set(meta.transport.clone()),
+        transport: Set(meta.transport.to_db_str().to_string()),
         auth_type: Set(meta.auth_type.to_db_str().to_string()),
         auth_secret: Set(None), // 由 upsert_server 单独处理
         enabled: Set(meta.enabled),
@@ -95,7 +95,7 @@ pub async fn upsert_server(
             let mut active: agent_mcp_server::ActiveModel = model.into();
             active.description = Set(meta.description.clone());
             active.endpoint = Set(meta.endpoint.clone());
-            active.transport = Set(meta.transport.clone());
+            active.transport = Set(meta.transport.to_db_str().to_string());
             active.auth_type = Set(meta.auth_type.to_db_str().to_string());
             if let Some(plain) = auth_secret {
                 let cipher = auth::encrypt_secret(plain, secret_key)?;

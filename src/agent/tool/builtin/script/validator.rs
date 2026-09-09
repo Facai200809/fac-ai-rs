@@ -56,8 +56,8 @@ static RE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"["']([./][^"']*)["']"#).expect("内置正则不会编译失败")
 });
 
-/// run_script 允许执行的脚本扩展名（仅 .ts / .tsx）
-const ALLOWED_SCRIPT_EXTENSIONS: [&str; 2] = ["ts", "tsx"];
+/// run_script 允许执行的脚本扩展名（.ts / .tsx / .js，Deno 三种均可运行）
+const ALLOWED_SCRIPT_EXTENSIONS: [&str; 3] = ["ts", "tsx", "js"];
 
 impl ScriptValidator {
     /// 创建校验器，内置默认禁止模式和依赖白名单
@@ -115,7 +115,7 @@ impl ScriptValidator {
     /// 校验并解析 run_script 的 `file_path`，返回 workspace 内的绝对路径
     ///
     /// 两道约束（与内容静态校验分离，读取文件前执行）：
-    /// - 扩展名仅允许 `.ts` / `.tsx`
+    /// - 扩展名仅允许 `.ts` / `.tsx` / `.js`
     /// - 路径必须位于 workspace 内（相对路径或 workspace 内绝对路径，拒绝 `..` 穿越与越权绝对路径）
     pub fn resolve_script_path(&self, file_path: &str, workspace: &Path) -> Result<PathBuf, String> {
         let ext = Path::new(file_path)
@@ -124,7 +124,7 @@ impl ScriptValidator {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         if !ALLOWED_SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(format!("仅允许运行 .ts / .tsx 脚本文件，收到：{file_path}"));
+            return Err(format!("仅允许运行 .ts / .tsx / .js 脚本文件，收到：{file_path}"));
         }
         resolve_workspace_path(workspace, file_path)
             .ok_or_else(|| format!("脚本路径越界，仅允许 workspace 内文件：{file_path}"))

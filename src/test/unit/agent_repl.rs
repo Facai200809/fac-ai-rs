@@ -62,6 +62,9 @@ fn test_config() -> AppConfig {
             max_warm_records: 10,
             tool_output_max_bytes: 51200,
             searxng_url: None,
+            mcp_assemble_concurrency: 4,
+            mcp_connect_max_retries: 2,
+            mcp_connect_retry_backoff_ms: 200,
         },
         worker: WorkerConfig {
             max_concurrency: 10,

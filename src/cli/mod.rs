@@ -8,7 +8,8 @@ mod agent;
 mod doc_mcp_server;
 mod gateway;
 mod gen_doc;
-mod mcp;
+/// MCP 管理命令（pub(crate)：parse_transport 需供 test/unit/mcp_cli_transport 单测）
+pub(crate) mod mcp;
 mod migration;
 /// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
 pub(crate) mod repl;

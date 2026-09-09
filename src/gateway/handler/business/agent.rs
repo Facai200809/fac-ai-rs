@@ -37,6 +37,7 @@ use crate::shared::schema::agent::{
     CreateAgentRequest, UpdateAgentRequest, Visibility,
 };
 use crate::shared::schema::common::{PaginatedResult, Pagination};
+use crate::shared::schema::mcp::McpTransport;
 use crate::shared::schema::mcp::{McpApiDTO, McpAuthType, McpServerMeta, McpServerStatus};
 use crate::shared::schema::skill::{SkillApiDTO, SkillMeta, SkillSource, SkillTrustLevel};
 
@@ -822,7 +823,7 @@ fn model_to_mcp_meta(m: &agent_mcp_server::Model) -> McpServerMeta {
         name: m.name.clone(),
         description: m.description.clone(),
         endpoint: m.endpoint.clone(),
-        transport: m.transport.clone(),
+        transport: McpTransport::from_db_str(&m.transport),
         auth_type: McpAuthType::from_db_str(&m.auth_type).unwrap_or(McpAuthType::None),
         enabled: m.enabled,
         status: McpServerStatus::from_db_str(&m.status),

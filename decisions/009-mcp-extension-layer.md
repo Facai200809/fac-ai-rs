@@ -20,7 +20,7 @@
 |------|------|
 | 1. 管理方式 | 对齐 Skill 扩展层（ADR-008）范式：`agent_mcp_servers` 建表 + CLI `mas mcp` 增删改查（list / add / remove / enable / disable / inspect），DB 为真相源，不读配置文件 |
 | 2. 装配时机 | 运行时动态装配：会话**首 turn**（LoopEngine INIT 阶段）从 DB 拉启用 server → 握手 + tools/list → 每个工具包装为 `McpTool`（实现 Tool trait）动态注册进 ToolRegistry；失败仅跳过该 server 不阻断 loop |
-| 3. 传输形式 | **仅支持 Streamable HTTP**（2025-06-18 稳定版）一种传输；不做 stdio、不启本地子进程 server |
+| 3. 传输形式 | ~~**仅支持 Streamable HTTP**（2025-06-18 稳定版）一种传输~~（**已由 [ADR-041](./041-mcp-transport-robustness.md) 取代**：扩展为 Streamable HTTP + legacy SSE 多传输 + 自动探测）；不做 stdio、不启本地子进程 server 的约束不变 |
 | 4. 安全策略 | add 时连接测试 + 工具清单展示后确认；认证密钥加密存储（禁明文）；工具调用自动纳入既有 hook 审计管线 |
 
 备选方案对比：
@@ -65,3 +65,4 @@
 | 2026-08-07 | 初次建档（依据 docs/design/mcp-扩展层-方案设计.md） |
 | 2026-08-13 | ADR-024 关联：新增 Gateway HTTP API 管理通道（与 CLI 并行，共享 mcp_store 层），MCP server CRUD 可通过前端管理 |
 | 2026-08-22 | ADR-031 扩展（不推翻本决策）：MCP server 增加 `owner_user_id` 个人所有权；新增 agent↔mcp 绑定表，装配改为仅 agent 绑定集；可见性枚举仅 `仅自己可见 | 租户空间内可见`（**不上市场**，仅本租户可绑定）；明确**平台永不内置 MCP**（平台提供工具走 builtin/preset）。本决策的 DB 表管理、首 turn 动态装配、仅 Streamable HTTP、密钥加密存储等核心约束保持一致 |
+| 2026-09-08 | ADR-041 修订（部分取代）：决策 3「仅 Streamable HTTP」扩展为 Streamable HTTP + legacy SSE 多传输 + 端点探测 + 工程加固；决策 1/2/4 保持不变，stdio 与本地子进程约束不变 |
