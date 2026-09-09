@@ -129,6 +129,19 @@ build() {
     ) || err "cargo build --release 失败"
     [ -x "${BIN_PATH}" ] || err "编译产物未生成: ${BIN_PATH}"
     info "编译完成: ${BIN_PATH}"
+    # 清空 target 构建缓存，仅保留发布二进制，最大化释放磁盘（远程服务器空间告急）
+    clean_target_keep_binary
+}
+
+# 清空 target 目录，仅保留 release/fac_ai 二进制（start/deploy 运行只需此文件）
+clean_target_keep_binary() {
+    local tmp_bin="${REPO_ROOT}/.facai_bin.tmp"
+    # 二进制先挪到 repo 根临时位，再整体清空 target 后放回 release/
+    mv "${BIN_PATH}" "${tmp_bin}" || err "暂存二进制失败: ${BIN_PATH}"
+    rm -rf "${REPO_ROOT}/target"
+    mkdir -p "$(dirname "${BIN_PATH}")"
+    mv "${tmp_bin}" "${BIN_PATH}" || err "还原二进制失败，请手动从 ${tmp_bin} 恢复"
+    info "已清空 target 构建缓存，仅保留发布二进制: ${BIN_PATH}"
 }
 
 # ────────────────────────────── 配置准备 ──────────────────────────────
