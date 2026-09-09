@@ -17,7 +17,7 @@ trigger: always_on
 
 - `shared/` 内不得出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli`。
 
-- `shared/config`、`shared/schema`、`shared/logger` 三个叶子模块之间不得互相 import。
+- `shared/config`、`shared/schema`、`shared/logger`、`shared/policy` 等叶子模块之间不得互相 import。
 
 - `shared/models/` 不得 import `shared::db::*`；Entity 只描述结构，不含查询逻辑。
 
@@ -123,7 +123,7 @@ shared::models → shared::models::base（仅内部）
 
 ```bash
 grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
-grep -rn -E "use crate::shared::(config|schema|logger)::" src/shared/config/ src/shared/schema/ src/shared/logger/
+grep -rn -E "use crate::shared::(config|schema|logger|policy)::" src/shared/config/ src/shared/schema/ src/shared/logger/ src/shared/policy/
 grep -rn "use crate::shared::db" src/shared/models/
 grep -rn "use crate::shared::models" src/shared/db/
 ```

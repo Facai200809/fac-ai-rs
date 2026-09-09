@@ -185,9 +185,9 @@ fn 校验_本地相对导入_上级穿越仍拦截() {
 // ── ScriptTool（Tool trait 接口） ─────────────────────────
 
 #[test]
-fn 工具名称为run_script() {
+fn 工具名称为run_script_by_deno() {
     let tool = ScriptTool::new(PathBuf::from("deno"));
-    assert_eq!(tool.name(), "run_script");
+    assert_eq!(tool.name(), "run_script_by_deno");
 }
 
 #[test]

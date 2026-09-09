@@ -10,7 +10,7 @@ use serde_json::json;
 /// Markdown 输出上限（200KB，超限返回引导提示）
 const FETCH_MARKDOWN_MAX_BYTES: usize = 200 * 1024;
 
-/// 超限引导提示（一行，引导 LLM 走 web_structure + run_script 提取）
+/// 超限引导提示（一行，引导 LLM 走 web_structure + run_script_by_deno 提取）
 const OVERSIZE_HINT: &str =
     "目标过大超限，请根据 web_structure 信息编写爬虫提取数据到 json 后再按需使用！";
 
@@ -45,7 +45,7 @@ impl Tool for WebFetchTool {
 
     fn description(&self) -> &str {
         "抓取指定 URL 的网页内容，HTML 转换为 Markdown 返回（保留结构、不裁剪正文）。\
-         对 JS 渲染的 SPA 页面可能返回空内容，此时改用 web_structure 查看结构、或 run_script 调站点 API。\
+         对 JS 渲染的 SPA 页面可能返回空内容，此时改用 web_structure 查看结构、或 run_script_by_deno 调站点 API。\
          输出超过 200KB 时返回引导提示，建议改用 web_structure 编写爬虫提取数据。"
     }
 

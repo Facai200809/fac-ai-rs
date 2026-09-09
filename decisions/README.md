@@ -56,6 +56,9 @@
 | 038 | [run_script 改按 file_path 执行](./038-run-script-file-path-execution.md) | Accepted | 2026-09-07 | run_script 收 file_path 运行落盘的 .ts/.tsx 脚本，失败可定点修补 |
 | 039 | [技能存租户隔离目录](./039-skill-tenant-scoped-storage.md) | Accepted | 2026-09-07 | skill 落盘改 skills/{tenant_id}/{name}，跨租户同名不互踩 |
 | 040 | [技能表单直填创建/预览/更新 + allowed-tools](./040-skill-form-create-preview-update.md) | Accepted | 2026-09-08 | 补 create/preview/update 三接口，新增 allowed_tools 白名单列 |
+| 041 | [run_python 虚拟环境沙箱工具](./041-run-python-venv-sandbox.md) | Accepted | 2026-09-09 | 新增 run_python 独立工具，uv venv+预装白名单库，权限模型对齐 run_script |
+| 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
+| 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Accepted | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

@@ -1,7 +1,7 @@
 //! 技能审计——安装前静态检查（frontmatter + 捆绑脚本 + 指令外链）。
 //!
 //! 复用 `script_runtime::ScriptValidator` 的脚本校验管线（路径边界 /
-//! 禁止 API / 依赖白名单），保证与 run_script 执行时同一套安全标准。
+//! 禁止 API / 依赖白名单），保证与 run_script_by_deno 执行时同一套安全标准。
 
 use std::path::Path;
 

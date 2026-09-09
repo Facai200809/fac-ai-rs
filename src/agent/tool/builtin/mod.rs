@@ -1,7 +1,8 @@
 //! 内置工具集
 //!
 //! 步骤 7~8 的内置工具统一归入此模块：
-//! - [`script`]（步骤 7）：`run_script` 脚本执行工具（Deno 沙箱）
+//! - [`script`]（步骤 7）：`run_script_by_deno` 脚本执行工具（Deno 沙箱）
+//! - [`python`]（ADR-041）：`run_python_script` Python 脚本执行工具（uv venv 沙箱）
 //! - [`data`]（步骤 8）：`read_file` / `write_file` 文件读写
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
 //! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取 + `web_search` 元搜索
@@ -16,8 +17,11 @@ use crate::agent::tool::ToolRegistry;
 
 use std::sync::Arc;
 
-/// 脚本运行时工具（run_script + Deno 沙箱）
+/// 脚本运行时工具（run_script_by_deno + Deno 沙箱）
 pub mod script;
+
+/// Python 脚本运行时工具（run_python_script + uv venv 沙箱，ADR-041）
+pub mod python;
 
 /// 文件读写工具（read_file / write_file）
 pub mod data;
@@ -45,7 +49,8 @@ pub mod control;
 /// # 注册清单
 /// | 工具 | 模块 | read_only | terminal | 条件 |
 /// |------|------|:-:|:-:|------|
-/// | `run_script` | script | ✗ | | |
+/// | `run_script_by_deno` | script | ✗ | | |
+/// | `run_python_script` | python | ✗ | | |
 /// | `read_file` | data | ✓ | | |
 /// | `write_file` | data | ✗ | | |
 /// | `edit_file` | data | ✗ | | |
@@ -61,12 +66,18 @@ pub mod control;
 pub fn register_builtin_tools(
     registry: &mut ToolRegistry,
     deno_path: &Path,
+    python_path: &Path,
     db: Option<DatabaseConnection>,
     searxng_url: Option<String>,
 ) {
     // 脚本运行时（步骤 7）
     registry.register(Arc::new(script::ScriptTool::new(
         deno_path.to_path_buf(),
+    )));
+
+    // Python 脚本运行时（ADR-041：uv venv 沙箱 + 静态校验 + setrlimit）
+    registry.register(Arc::new(python::PythonTool::new(
+        python_path.to_path_buf(),
     )));
 
     // 文件读写 + 目录树

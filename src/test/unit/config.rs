@@ -40,6 +40,7 @@ fn valid_config() -> AppConfig {
             a2a_enable: true,
             workspace: "./workspace".into(),
             deno_path: "deno".into(),
+            python_path: "python".into(),
             max_turns: 50,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,

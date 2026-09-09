@@ -123,6 +123,10 @@ pub struct AgentConfig {
     #[serde(rename = "deno-path")]
     pub deno_path: String,
 
+    /// Python 可执行路径（默认 "python"，建议指向 uv 预装白名单库的 venv 的 bin/python）
+    #[serde(rename = "python-path", default = "default_python_path")]
+    pub python_path: String,
+
     /// 最大轮次（0 = 无限制，默认无限制）
     #[serde(rename = "max-turns")]
     pub max_turns: usize,
@@ -179,6 +183,11 @@ pub struct AgentConfig {
 /// skill catalog 注入上限的默认值（50）
 fn default_skill_max_catalog() -> usize {
     50
+}
+
+/// python-path 默认值：裸名 "python"，交由 OS PATH 解析（运行时由 runner 探测常见位置）
+fn default_python_path() -> String {
+    "python".to_string()
 }
 
 /// MCP server 装配上限的默认值（10）

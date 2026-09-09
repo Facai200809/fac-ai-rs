@@ -1,11 +1,16 @@
 use fac_ai::{cli, shared};
 
 fn main() -> anyhow::Result<()> {
-    // 配置由入口处加载一次，校验后向下传递（coding-rule §7）
-    let path = format!(
-        "{}/src/shared/config/config.toml",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    // 配置路径：优先取环境变量 FACAI_CONFIG（生产部署用，指向部署目录的 config.toml），
+    // 否则退回源码树内的 default 路径（开发态）。
+    // 注：env!("CARGO_MANIFEST_DIR") 为编译期宏，二进制脱离源码树后不可用，故生产必须走环境变量。
+    let path = match std::env::var("FACAI_CONFIG") {
+        Ok(p) if !p.is_empty() => p,
+        _ => format!(
+            "{}/src/shared/config/config.toml",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+    };
     let cfg = shared::config::loader::AppConfig::from_file(&path)?;
     cfg.validate();
 

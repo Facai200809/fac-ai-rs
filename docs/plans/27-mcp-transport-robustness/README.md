@@ -1,6 +1,6 @@
 # 实现计划 27：MCP 传输健壮性改造
 
-> 依据：[ADR-041](../../decisions/041-mcp-transport-robustness.md) + [docs/research/mcp-传输健壮性分析与改造方案.md](../../research/mcp-传输健壮性分析与改造方案.md)
+> 依据：[ADR-042](../../decisions/042-mcp-transport-robustness.md) + [docs/research/mcp-传输健壮性分析与改造方案.md](../../research/mcp-传输健壮性分析与改造方案.md)
 > 现状基线：[计划 09 MCP 扩展层](../09-mcp-extension/README.md)（已落地 `agent/external/mcp`，仅 Streamable HTTP）
 
 ---

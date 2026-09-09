@@ -798,7 +798,7 @@ impl LoopEngine {
     /// - 不存在的目录 / 无权限目录静默跳过（不阻断 batch 收口）
     /// - 用显式栈迭代（避免 async 递归的 Box 未来），结果排序保证遍历顺序确定（测试可断言）
     async fn collect_artifact_files(root: &std::path::Path) -> Vec<String> {
-        use crate::shared::schema::artifact::is_allowed_artifact_extension;
+        use crate::shared::policy::artifact::is_allowed_artifact_extension;
         let mut out = Vec::new();
         let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {

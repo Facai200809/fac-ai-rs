@@ -223,6 +223,10 @@ impl SseClientTransport {
             let mut endpoint_tx = Some(endpoint_tx);
             let mut posted = false;
             loop {
+                // 提前取下一个事件：stream 结束时 next() 返回 None，
+                // 必须在其模式匹配内 break（不能用 `Some(item) = next()` + else——
+                // 否则 None 使分支禁用，而 cancel/wait_dead 恒 pending，select! 永不触发 else 而卡死）
+                let next = ev_stream.next();
                 tokio::select! {
                     biased; // 优先检查终止信号
                     _ = alive_reader.wait_dead() => {
@@ -231,7 +235,10 @@ impl SseClientTransport {
                     _ = reader_cancel.cancelled() => {
                         break; // 上层 cancel，立刻退出
                     }
-                    Some(item) = ev_stream.next() => {
+                    result = next => {
+                        let Some(item) = result else {
+                            break; // 流结束
+                        };
                         match item {
                             Ok(ev) => match ev.event.as_str() {
                                 "endpoint" => {
@@ -278,10 +285,6 @@ impl SseClientTransport {
                                 break;
                             }
                         }
-                    }
-                    else => {
-                        // 流结束
-                        break;
                     }
                 }
             }

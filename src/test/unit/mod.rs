@@ -20,6 +20,7 @@
 //! - [`provider`]：Provider trait（StopReason/ProviderResponse/cost）。
 //! - [`loop_engine`]：LoopEngine 状态机（EndTurn/ToolUse/预算耗尽/Hook 拦截）。
 //! - [`script_runtime`]：脚本运行时（DependencyAllowlist/ScriptValidator/ScriptTool）。
+//! - [`python_tool`]：Python 脚本运行时（PythonValidator / PythonScriptPolicy / resolve_script_path，ADR-041）。
 //! - [`builtin_tools`]：内置工具集（ReadFileTool/WriteFileTool/HttpRequestTool/WebFetchTool/FinishTool 等）。
 //! - [`agent_repl`]：AgentSession（agent/repl 模块，多轮对话 / 挂起流程 / 工具清单）。
 //! - [`repl_stream`]：REPL 流式事件渲染（cli/repl.rs 的 render_stream_event）。
@@ -65,6 +66,7 @@ pub mod agent_store;
 pub mod provider;
 pub mod loop_engine;
 pub mod script_runtime;
+pub mod python_tool;
 pub mod builtin_tools;
 pub mod web_structure;
 pub mod markdown;

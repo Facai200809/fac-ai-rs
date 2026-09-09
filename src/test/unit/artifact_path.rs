@@ -1,15 +1,16 @@
-//! 产物路径工具测试——shared/schema/artifact.rs（方案 A：agent 工具与 gateway media 路由共用）。
+//! 产物路径工具测试——shared/schema/artifact.rs + shared/policy/artifact.rs。
 //!
 //! 聚焦纯逻辑：
 //! - `resolve_workspace_path`：相对拼接 / `..` 越界 / workspace 内绝对路径放行
 //! - `workspace_relative_path`：相对原样 / 绝对 strip 前缀 / 越界 None（ADR-028 Q3 相对路径形态）
-//! - `is_allowed_artifact_extension`：产物类型白名单校验
+//! - `is_allowed_artifact_extension`：产物类型白名单校验（ADR-043 迁入 shared/policy/artifact）
 
 use std::path::PathBuf;
 
+use crate::shared::policy::artifact::is_allowed_artifact_extension;
 use crate::shared::schema::artifact::{
-    file_suffix, format_file_size, is_allowed_artifact_extension, is_safe_relative_path,
-    resolve_workspace_path, workspace_relative_path,
+    file_suffix, format_file_size, is_safe_relative_path, resolve_workspace_path,
+    workspace_relative_path,
 };
 
 fn ws() -> PathBuf {

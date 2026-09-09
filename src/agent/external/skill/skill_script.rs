@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,16 +23,15 @@ use tokio::process::Command;
 
 use crate::agent::external::skill::SkillManager;
 use crate::agent::tool::{Tool, ToolContext};
+use crate::shared::policy::join_list;
+use crate::shared::policy::skill_script::{ALLOWED_PROGRAMS, EXTENSION_ROUTE, SCRIPT_LANG_GLOSS};
 use crate::shared::schema::chat::ToolResult;
 
-/// 脚本执行超时上限（与 run_script 对齐，120 秒）
+/// 脚本执行超时上限（与 run_script_by_deno 对齐，120 秒）
 const SKILL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 输出截断上限（10KB，复用一个公共截断阈值风格）
 const MAX_OUTPUT_BYTES: usize = 10 * 1024;
-
-/// 命令路由白名单（只在本机白名单命令间选择，不接受用户任意命令名）
-const ALLOWED_PROGRAMS: [&str; 4] = ["uv", "python3", "bash", "swift"];
 
 /// 命令 + 结构化 argv（MUST1：以数组形式传给 Command，绝不拼 shell 字符串）
 pub(crate) struct RoutedCommand {
@@ -68,14 +68,7 @@ impl Tool for SkillScriptTool {
     }
 
     fn description(&self) -> &str {
-        "执行已激活技能自带 scripts/ 目录下的捆绑脚本（Python/Bash/Swift），\
-         用于数据提取、格式转换、渲染等本机命令。\
-         前置条件：先 activate_skill 激活该技能；script 必须是该技能 scripts/ 下已存在的文件名（见激活结果中的资源清单），\
-         不要自行新写脚本替代。\
-         args 为按序透传的字符串位置参数——注意：多数脚本需要必需的输入参数（如 extract_pptx.py 须传入源 .pptx 文件路径），\
-         缺失会报 usage 错误；具体参数看技能参考文档或脚本自带 --help。\
-         with 仅对 .py 生效，是经 uv 附加的依赖包名（如 \"python-pptx\"）。\
-         脚本在 workspace 目录下运行，输出文件请写到 workspace 内路径（如 ./out/xxx），不要写回技能目录。"
+        skill_script_tool_description()
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -161,6 +154,36 @@ impl Tool for SkillScriptTool {
     }
 }
 
+/// 生成 `run_skill_script` 的 description（提示词）。
+///
+/// 脚本类型与扩展名→执行引擎映射均由 `shared::policy::skill_script` 清单驱动（ADR-043 同源），
+/// 改清单即同步影响提示词与运行时 `command_for` 路由。用 `OnceLock` 惰性拼接一次。
+fn skill_script_tool_description() -> &'static str {
+    static DESC: OnceLock<String> = OnceLock::new();
+    DESC.get_or_init(|| {
+        // 脚本类型人读标注（Python/Bash/Swift），由 SCRIPT_LANG_GLOSS 驱动
+        let langs =
+            join_list(&SCRIPT_LANG_GLOSS.iter().map(|(_e, g)| *g).collect::<Vec<_>>());
+        // 扩展名 → 执行引擎 映射说明（.py→uv、.sh→bash、.swift→swift），由 EXTENSION_ROUTE 驱动
+        let routes = EXTENSION_ROUTE
+            .iter()
+            .map(|(e, p)| format!(".{e}→{p}"))
+            .collect::<Vec<_>>()
+            .join("、");
+        format!(
+            "执行已激活技能自带 scripts/ 目录下的捆绑脚本（{langs}），\
+             用于数据提取、格式转换、渲染等本机命令。\
+             扩展名决定执行引擎：{routes}。\
+             前置条件：先 activate_skill 激活该技能；script 必须是该技能 scripts/ 下已存在的文件名（见激活结果中的资源清单），\
+             不要自行新写脚本替代。\
+             args 为按序透传的字符串位置参数——注意：多数脚本需要必需的输入参数（如 extract_pptx.py 须传入源 .pptx 文件路径），\
+             缺失会报 usage 错误；具体参数看技能参考文档或脚本自带 --help。\
+             with 仅对 .py 生效，是经 uv 附加的依赖包名（如 \"python-pptx\"）。\
+             脚本在 workspace 目录下运行，输出文件请写到 workspace 内路径（如 ./out/xxx），不要写回技能目录。"
+        )
+    })
+}
+
 /// 解析并校验 skill 脚本路径（MUST2 文件白名单）。
 ///
 /// - `script` 必须是简单文件名：不含 `/`、不含 `..`
@@ -213,6 +236,7 @@ fn validate_single_component(name: &str) -> Result<&str, String> {
 
 /// 按扩展名路由脚本到白名单命令，构造结构化 argv（MUST1）。
 ///
+/// 扩展名 → 命令 映射取自 [`EXTENSION_ROUTE`]（policy 单一来源，ADR-043）：
 /// - `.py`   → `uv run [--with <with>] <script> <args...>`
 /// - `.sh`   → `bash <script> <args...>`
 /// - `.swift`→ `swift <script> <args...>`
@@ -228,35 +252,48 @@ pub(crate) fn command_for(
         .unwrap_or("");
     let script_arg = script_path.to_string_lossy().into_owned();
 
-    let (program, mut argv) = match ext {
-        "py" => {
-            let mut argv = vec!["run".to_string()];
-            if let Some(w) = with {
-                // with 仅允许单个 uv 包名（字母/数字/'-'/'_'/'.'），拒绝空白与 shell 元字符，防注入
-                if !w
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
-                {
-                    return Err("with 参数含非法字符（仅允许单个包名）".to_string());
-                }
-                argv.push("--with".to_string());
-                argv.push(w.to_string());
-            }
-            argv.push(script_arg);
-            (String::from("uv"), argv)
-        }
-        "sh" => (String::from("bash"), vec![script_arg]),
-        "swift" => (String::from("swift"), vec![script_arg]),
-        _ => return Err(format!("不支持的脚本类型：.{ext}（允许 py/sh/swift）")),
-    };
+    // 查表路由（policy::skill_script::EXTENSION_ROUTE），未注册扩展名一律拒绝
+    let program = EXTENSION_ROUTE
+        .iter()
+        .find(|(e, _p)| *e == ext)
+        .map(|(_e, p)| *p)
+        .ok_or_else(|| {
+            let allowed = EXTENSION_ROUTE
+                .iter()
+                .map(|(e, _p)| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("不支持的脚本类型：.{ext}（允许 {allowed}）")
+        })?;
 
-    debug_assert!(ALLOWED_PROGRAMS.contains(&program.as_str()), "命令路由必须落在白名单内");
+    let mut argv = Vec::new();
+    if ext == "py" {
+        // 以 uv run 承载，保留 with 附加依赖参数
+        argv.push("run".to_string());
+        if let Some(w) = with {
+            // with 仅允许单个 uv 包名（字母/数字/'-'/'_'/'.'），拒绝空白与 shell 元字符，防注入
+            if !w
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
+            {
+                return Err("with 参数含非法字符（仅允许单个包名）".to_string());
+            }
+            argv.push("--with".to_string());
+            argv.push(w.to_string());
+        }
+    }
+    argv.push(script_arg);
+
+    debug_assert!(ALLOWED_PROGRAMS.contains(&program), "命令路由必须落在白名单内");
 
     // 透传参数全部作为位置参数追加（从不出现在 shell 拼接中）
     for a in args {
         argv.push(a.clone());
     }
-    Ok(RoutedCommand { program, argv })
+    Ok(RoutedCommand {
+        program: program.to_string(),
+        argv,
+    })
 }
 
 /// 执行路由好的命令，返回截断后的合并输出（失败含 stderr）。

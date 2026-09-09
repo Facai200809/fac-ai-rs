@@ -55,6 +55,7 @@ fn test_config() -> AppConfig {
             a2a_enable: false,
             workspace: ws,
             deno_path: "deno".into(),
+            python_path: "python".into(),
             max_turns: 10,
             max_cost_usd: 5.0,
             tool_timeout_secs: 30,
@@ -291,12 +292,12 @@ async fn 工具清单_包含全部内置工具() {
     let session = make_session(&cfg, vec![]).await;
 
     let entries = session.tool_entries();
-    // 注册 13 个内置工具（含 edit_file、ls_dir、web_structure、web_fetch、web_search）；
+    // 注册 14 个内置工具（含 edit_file、ls_dir、web_structure、web_fetch、web_search、run_python_script）；
     // skill_enable=false，故不注册 skills 相关工具（activate_skill / run_skill_script）
-    assert_eq!(entries.len(), 13, "应注册 13 个内置工具，实际 {}", entries.len());
+    assert_eq!(entries.len(), 14, "应注册 14 个内置工具，实际 {}", entries.len());
 
     let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
-    for expect in ["run_script", "read_file", "write_file", "edit_file", "ls_dir", "http_request", "web_structure", "web_fetch", "web_search", "memory_read", "memory_write", "finish", "ask_user"] {
+    for expect in ["run_script_by_deno", "run_python_script", "read_file", "write_file", "edit_file", "ls_dir", "http_request", "web_structure", "web_fetch", "web_search", "memory_read", "memory_write", "finish", "ask_user"] {
         assert!(names.contains(&expect), "缺少内置工具 {expect}");
     }
 }
@@ -323,6 +324,6 @@ async fn 工具清单_终止与只读标记正确() {
     assert!(entry("web_fetch").1, "web_fetch 应为只读工具");
     assert!(entry("web_search").1, "web_search 应为只读工具");
     assert!(entry("memory_read").1, "memory_read 应为只读工具");
-    // 非只读：run_script
-    assert!(!entry("run_script").1, "run_script 不应为只读工具");
+    // 非只读：run_script_by_deno
+    assert!(!entry("run_script_by_deno").1, "run_script_by_deno 不应为只读工具");
 }

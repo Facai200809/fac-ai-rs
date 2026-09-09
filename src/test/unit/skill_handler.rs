@@ -57,14 +57,14 @@ fn trust_and_visibility_resolution() {
 fn tools_json_empty_and_normalized() {
     assert_eq!(tools_to_json(&None), None);
     assert_eq!(tools_to_json(&Some(vec![])), None);
-    let binding = tools_to_json(&Some(vec!["read_file".into(), "run_script".into()])).unwrap();
+    let binding = tools_to_json(&Some(vec!["read_file".into(), "run_script_by_deno".into()])).unwrap();
     let v = binding.as_array().unwrap();
     assert_eq!(v.len(), 2);
 }
 
 #[test]
 fn preview_frontmatter_parse() {
-    let content = "---\nname: demo-skill\ndescription: 演示技能\nmetadata:\n  version: \"1.2.0\"\n  author: alice\nallowed-tools: read_file run_script\n---\nBody";
+    let content = "---\nname: demo-skill\ndescription: 演示技能\nmetadata:\n  version: \"1.2.0\"\n  author: alice\nallowed-tools: read_file run_script_by_deno\n---\nBody";
     let p = parse_preview_frontmatter(content).unwrap();
     assert_eq!(p.name, "demo-skill");
     assert_eq!(p.description, "演示技能");
@@ -72,7 +72,7 @@ fn preview_frontmatter_parse() {
     assert_eq!(p.author, "alice");
     assert_eq!(
         p.allowed_tools,
-        Some(vec!["read_file".into(), "run_script".into()])
+        Some(vec!["read_file".into(), "run_script_by_deno".into()])
     );
 }
 
