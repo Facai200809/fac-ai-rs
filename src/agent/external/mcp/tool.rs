@@ -21,8 +21,30 @@ const MCP_PREFIX: &str = "mcp__";
 ///
 /// 避免 MCP 工具与内置工具重名（如两个 `search`），
 /// 同时让 LLM 和用户一眼区分工具来源。
+///
+/// 注册名需作为 function name 下发给 LLM（OpenAI/DeepSeek 规定 `^[a-zA-Z0-9_-]+$`），
+/// 故 `server_name` / `remote_name` 中不合规字符（如点号 `data.action`）会在各自段内
+/// 原地替换为 `__`（如 `mcp__cy__data__action`）。远端原始名仍保留在
+/// [`McpTool::remote_name`]，`tools/call` 转发不受影响。
 pub fn mcp_tool_name(server_name: &str, remote_name: &str) -> String {
-    format!("{MCP_PREFIX}{server_name}__{remote_name}")
+    format!(
+        "{MCP_PREFIX}{}__{}",
+        sanitize_segment(server_name),
+        sanitize_segment(remote_name)
+    )
+}
+
+/// 将单段工具名中不合规字符（非 `a-zA-Z0-9_-`）整体替换为 `__`。
+fn sanitize_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for c in segment.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else {
+            out.push_str("__");
+        }
+    }
+    out
 }
 
 /// 远端工具适配器（一工具一实例，共享同一连接）
