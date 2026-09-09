@@ -37,13 +37,36 @@ const MAX_OUTPUT_BYTES: usize = 10_240;
 ///   `os.execv(sys.executable, [python] + sys.argv[1:])` 等价于 `python <script>`，
 ///   保留 rlimit 同时替换当前进程。
 /// - 引导码只 import `resource / os / sys`，不含 pip，保证进程内不可调包管理器。
+///
+/// 健壮性（修复 "current limit exceeds maximum limit"）：
+/// - 非特权进程无法把某资源限额**增大**到当前 hard limit 之上。硬编码目标值
+///   （如 CPU=120）一旦超过进程当前 hard limit 即抛 ValueError。故设置前先
+///   `getrlimit` 读取当前 hard limit，取 `min(目标值, 当前 hard)`；
+///   当前 hard 为 RLIM_INFINITY（无上限）时直接用目标值。
+/// - 逐个 setrlimit 用 try/except 容错：机器/父进程已设更严限制时保持其值并跳过，
+///   资源限制是纵深防御层，不应成为阻断脚本执行的故障点（绝不放宽、绝不阻断）。
 const RLIMIT_BOOTSTRAP: &str = r#"
 import os, resource, sys
 
-# 资源限制：地址空间 512MB、CPU 120s、文件描述符 256
-resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
-resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+_INF = resource.RLIM_INFINITY
+
+def _set_limit(res, want_soft, want_hard):
+    """尽力设置资源限额，不阻断启动。"""
+    try:
+        cur_soft, cur_hard = resource.getrlimit(res)
+    except (ValueError, OSError):
+        return
+    # hard 取 min(目标, 当前)；当前无上限则用目标值
+    hard = want_hard if cur_hard == _INF else min(want_hard, cur_hard)
+    soft = min(want_soft, hard)
+    try:
+        resource.setrlimit(res, (soft, hard))
+    except (ValueError, OSError):
+        pass
+
+_set_limit(resource.RLIMIT_AS, 512 * 1024 * 1024, 512 * 1024 * 1024)
+_set_limit(resource.RLIMIT_CPU, 120, 120)
+_set_limit(resource.RLIMIT_NOFILE, 256, 256)
 
 os.execv(sys.executable, [sys.executable] + sys.argv[1:])
 "#;

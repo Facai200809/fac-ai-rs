@@ -81,6 +81,25 @@ fn mcp_tool_name_不与内置工具重名() {
     assert!(name.starts_with("mcp__"));
 }
 
+#[test]
+fn mcp_tool_name_非法字符替换为双下划线() {
+    // 远端工具名如 `data.action` 含点号，违反 LLM 工具名正则 `^[a-zA-Z0-9_-]+$`
+    let name = mcp_tool_name("cy", "data.action");
+    assert_eq!(name, "mcp__cy__data__action", "点号应替换为 __");
+}
+
+#[test]
+fn mcp_tool_name_server段非法字符同样替换() {
+    let name = mcp_tool_name("my.server", "search");
+    assert_eq!(name, "mcp__my__server__search", "server 名中的点号也应替换为 __");
+}
+
+#[test]
+fn mcp_tool_name_合法名保持原样() {
+    let name = mcp_tool_name("zhi-pu-web-search", "webSearchPro_1");
+    assert_eq!(name, "mcp__zhi-pu-web-search__webSearchPro_1");
+}
+
 // ── McpServerMeta 构造 ────────────────────────────────────────
 
 #[test]

@@ -16,7 +16,8 @@
     ├── facai-coding/                    ← 按计划落地为可编译代码（自动调用 facai-selfcheck 闭环）
     ├── facai-contract/                  ← 行为契约更新方法论（冲突检查 + 按用户语义更新 spec/）
     ├── facai-selfcheck/                 ← 代码自检（依赖红线 + 编译 + 测试 + 契约自动修补）
-    └── facai-review/                    ← 语义审核（计划/代码独立审读，计划冲突提问、代码冲突直改）
+    ├── facai-review/                    ← 语义审核（计划/代码独立审读，计划冲突提问、代码冲突直改）
+    └── facai-bug-fix/                   ← 会话 Bug 定位（按 conversation_id 交叉核对 dbx 库 + logs/mas.log + workspace/conv-{id}）
 ```
 
 ## 规则
