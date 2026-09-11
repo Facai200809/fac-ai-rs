@@ -130,7 +130,7 @@ grep -rn "use crate::shared::models" src/shared/db/
 
 # 导出的策略清单无本地重复副本（除 policy 定义处外应无输出）：
 #   产物扩展名白名单：仅 shared/policy/artifact.rs 一处
-grep -rn "ALLOWED_ARTIFACT_EXTENSIONS" src/ --include=*.rs | grep -v "src/shared/policy/artifact.rs" || true
+grep -rn "ALLOWED_ARTIFACT_EXTENSIONS\|is_allowed_display_artifact_extension" src/ --include=*.rs | grep -v "src/shared/policy/artifact.rs" || true
 #   Python 禁模块黑名单：仅 shared/policy/python.rs
 grep -rn "forbidden_imports\|forbidden_patterns" src/ --include=*.rs | grep -v "src/shared/policy/python.rs" || true
 #   技能上传扩展名 & 命令路由：仅 shared/policy/{skill_import,skill_script}.rs
