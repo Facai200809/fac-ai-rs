@@ -794,11 +794,11 @@ impl LoopEngine {
     /// 迭代式递归扫描 workspace（排除 `.agents` 目录），返回白名单文件清单（按相对路径排序）
     ///
     /// - 跳过 `.agents/`：绑定技能沙箱等系统文件不计入产物（ADR-028 决策 5 修订）
-    /// - 仅收集 [`is_allowed_artifact_extension`] 白名单类型文件，与 media 读取口径一致
+    /// - 仅收集 [`is_allowed_display_artifact_extension`] 白名单类型文件（展示侧：排除 ts/tsx/js/py/pyc 脚本类，ADR-044）
     /// - 不存在的目录 / 无权限目录静默跳过（不阻断 batch 收口）
     /// - 用显式栈迭代（避免 async 递归的 Box 未来），结果排序保证遍历顺序确定（测试可断言）
     async fn collect_artifact_files(root: &std::path::Path) -> Vec<String> {
-        use crate::shared::policy::artifact::is_allowed_artifact_extension;
+        use crate::shared::policy::artifact::is_allowed_display_artifact_extension;
         let mut out = Vec::new();
         let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -823,7 +823,7 @@ impl LoopEngine {
                 } else if meta.is_file() {
                     if let Ok(rel) = path.strip_prefix(root) {
                         let rel = rel.to_string_lossy().into_owned();
-                        if is_allowed_artifact_extension(&rel) {
+                        if is_allowed_display_artifact_extension(&rel) {
                             out.push(rel);
                         }
                     }

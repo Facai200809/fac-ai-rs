@@ -17,7 +17,7 @@ use crate::gateway::error::ApiError;
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::models::chat::conversation;
-use crate::shared::policy::artifact::is_allowed_artifact_extension;
+use crate::shared::policy::artifact::is_allowed_display_artifact_extension;
 use crate::shared::schema::artifact::resolve_workspace_path;
 use crate::shared::schema::system::UserRole;
 
@@ -28,7 +28,7 @@ use crate::shared::schema::system::UserRole;
 /// 2. 会话归属校验：conversation 存在 + tenant_id 匹配 +（user_id 匹配，管理员豁免——
 ///    SuperAdmin/TenantAdmin 可跨用户读取本租户产物，用户决策 Q1，spec/auth-contract 已登记差异）
 /// 3. 路径校验：复用 shared/schema/artifact.rs 的 resolve_workspace_path（越界 → 404）
-///    + is_allowed_artifact_extension（白名单外 → 404）——与 write_file 写入侧同一套判定
+///    + is_allowed_display_artifact_extension（展示侧白名单，排除脚本类，ADR-044；白名单外 → 404）
 /// 4. tokio::fs::read 读取 → 按扩展名静态 MIME 表回包
 ///
 /// 错误语义：越界 / 白名单外 / 文件不存在统一 404，不泄露路径存在性（ADR-028 负面后果缓解）。
@@ -63,8 +63,8 @@ pub async fn get_media(
     let full = resolve_workspace_path(&conv_workspace, &path)
         .ok_or_else(|| ApiError::NotFound("路径越界".into()))?;
 
-    // 5. 类型白名单：与 write_file 写入侧同一份集合（非白名单一律 404）
-    if !is_allowed_artifact_extension(&path) {
+    // 5. 类型白名单：展示侧白名单（排除 ts/tsx/js/py/pyc 脚本类，ADR-044；非白名单一律 404）
+    if !is_allowed_display_artifact_extension(&path) {
         return Err(ApiError::NotFound("产物类型不在白名单".into()));
     }
 
