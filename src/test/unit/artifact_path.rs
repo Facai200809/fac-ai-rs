@@ -4,10 +4,13 @@
 //! - `resolve_workspace_path`：相对拼接 / `..` 越界 / workspace 内绝对路径放行
 //! - `workspace_relative_path`：相对原样 / 绝对 strip 前缀 / 越界 None（ADR-028 Q3 相对路径形态）
 //! - `is_allowed_artifact_extension`：产物类型白名单校验（ADR-043 迁入 shared/policy/artifact）
+//! - `is_allowed_display_artifact_extension`：展示侧白名单校验（ADR-044，排除 ts/tsx/js/py/pyc 脚本类）
 
 use std::path::PathBuf;
 
-use crate::shared::policy::artifact::is_allowed_artifact_extension;
+use crate::shared::policy::artifact::{
+    is_allowed_artifact_extension, is_allowed_display_artifact_extension,
+};
 use crate::shared::schema::artifact::{
     file_suffix, format_file_size, is_safe_relative_path, resolve_workspace_path,
     workspace_relative_path,
@@ -93,23 +96,56 @@ fn 越界路径推导为None() {
     assert!(workspace_relative_path(&ws(), "/ws/conv-42").is_none());
 }
 
-// ── is_allowed_artifact_extension 白名单 ──
+// ── is_allowed_artifact_extension 写入侧白名单 ──
 
 #[test]
 fn 产物类型白名单校验() {
-    for ext in ["md", "json", "html", "ts", "tsx", "js", "svg", "pptx"] {
+    // 写入侧：呈现类与脚本类均放行
+    for ext in [
+        "md", "json", "html", "ts", "tsx", "js", "svg", "pptx", "py", "pyc", "ppt", "xlsx",
+        "xls", "pdf", "docx", "doc",
+    ] {
         assert!(
             is_allowed_artifact_extension(&format!("file.{ext}")),
-            "{ext} 应在白名单内"
+            "{ext} 应在写入白名单内"
         );
     }
     // 大写扩展名归一放行
     assert!(is_allowed_artifact_extension("DATA.JSON"));
     // 非白名单类型拒绝
-    for bad in ["file.env", "file.db", "file", "file.txt", "file.py", "noext"] {
+    for bad in ["file.env", "file.db", "file", "file.txt", "noext"] {
         assert!(
             !is_allowed_artifact_extension(bad),
-            "{bad} 不应在白名单内"
+            "{bad} 不应在写入白名单内"
+        );
+    }
+}
+
+// ── is_allowed_display_artifact_extension 展示侧白名单 ──
+
+#[test]
+fn 展示类型白名单校验() {
+    // 展示侧：呈现类放行
+    for ext in ["md", "json", "html", "svg", "pptx", "ppt", "xlsx", "xls", "pdf", "docx", "doc"] {
+        assert!(
+            is_allowed_display_artifact_extension(&format!("file.{ext}")),
+            "{ext} 应在展示白名单内"
+        );
+    }
+    // 大写扩展名归一放行
+    assert!(is_allowed_display_artifact_extension("DATA.JSON"));
+    // 脚本类：写入放行但展示剔除（ADR-044）
+    for ext in ["ts", "tsx", "js", "py", "pyc"] {
+        assert!(
+            !is_allowed_display_artifact_extension(&format!("file.{ext}")),
+            "{ext} 脚本类不应展示给用户"
+        );
+    }
+    // 非白名单类型拒绝
+    for bad in ["file.env", "file.db", "file", "file.txt", "noext"] {
+        assert!(
+            !is_allowed_display_artifact_extension(bad),
+            "{bad} 不应在展示白名单内"
         );
     }
 }
