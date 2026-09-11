@@ -481,7 +481,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 
 - **walker 语义（ADR-037）**：
   - 扫描范围：工作目录全量递归，**排除 `.agents` 子目录**（绑定技能沙箱等系统文件不计产物）。
-  - 类型白名单与 `write_file`/`read_file` 共用 `is_allowed_artifact_extension`（ADR-043 迁入 `shared/policy/artifact.rs`）。
+  - 类型白名单用 `is_allowed_display_artifact_extension`（展示侧，**排除 ts/tsx/js/py/pyc 脚本类**，ADR-044；ADR-043 迁入 `shared/policy/artifact.rs`）——脚本类可写但**不作为产物展示**给用户。
   - 基线加载：从 `conversations.artifacts` 反序列化（`load_artifacts`）作为比对基准；比对按 `path` 精确匹配，`size` 变化即视为「更新」。
   - 派发粒度：**每个变更文件对应一条产物消息 + 一条 RAW 事件**（坐标为当前 `(batch, turn)`；`turn` 取 batch 内已消耗轮次投影）。
   - 落盘（持久化模式）经 `store::persist_artifact_batch` **单事务**：产物消息 INSERT + `conversations.artifacts` 全量覆盖，与 checkpoint 相互独立、互不干扰。
@@ -760,7 +760,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - **触发条件（ADR-037 修订）**：工具层不再做产物登记（移除 `produces_artifact()` 声明与即时登记逻辑）。产物登记改由 LoopEngine **每批 batch 结束**的 **workspace walker** 统一完成：
 
-  - **扫描**：迭代式递归扫描 `session.workspace`（排除 `.agents` 子目录），按 `is_allowed_artifact_extension` 白名单收集全部文件相对路径。
+  - **扫描**：迭代式递归扫描 `session.workspace`（排除 `.agents` 子目录），按 `is_allowed_display_artifact_extension` 展示白名单（排除 ts/tsx/js/py/pyc 脚本类，ADR-044）收集文件相对路径。
 
   - **比对**：以 `load_artifacts()`（从 `conversations.artifacts` 反序列化）结果为基线，按 `path` 精确匹配：
     - `path` 未登记 → **新增**；

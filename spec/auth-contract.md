@@ -149,7 +149,7 @@ pub struct AuthUser {
 - `/media` 为非公开路径：`jwt_auth` 全局中间件 **MUST** 验签（缺 token 401），`role_auth` 默认放行。
 - 会话归属校验 **MUST**：conversation 存在 + `tenant_id` 匹配 + `user_id` 匹配；不满足 **MUST** 返回 401 / 404（不泄露资源存在性）。
 - **管理员豁免（用户决策 Q1，与 `chat_run` 纯 user_id 校验的显式差异）**：`SuperAdmin` / `TenantAdmin` 角色 **MAY** 跨用户读取**本租户**内的会话产物（便于管理侧预览任意会话产物）；该豁免 **MUST** 仅限同租户（tenant_id 匹配仍强制）。
-- 路径越界（`..` 穿越 / workspace 外绝对路径）与类型不在产物白名单（md / json / html / ts / tsx / js / svg）**MUST** 一律返回 404（不泄露路径存在性，ADR-028 负面后果缓解）。
+- 路径越界（`..` 穿越 / workspace 外绝对路径）与类型不在产物**展示**白名单（md / json / html / svg / pptx / ppt / xlsx / xls / pdf / docx / doc，排除 ts/tsx/js/py/pyc 脚本类，ADR-044）**MUST** 一律返回 404（不泄露路径存在性，ADR-028 负面后果缓解）。
 
 ---
 

@@ -469,7 +469,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 - `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `conversation.artifacts` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifacts`（元素含 `path` / `suffix` / `size`）拿到路径后拼 `GET /media/{threadId}/{path}`。
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
-- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物白名单（md / json / html / ts / tsx / js / svg）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
+- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物**展示**白名单（md / json / html / svg / pptx / ppt / xlsx / xls / pdf / docx / doc，排除 ts/tsx/js/py/pyc 脚本类，ADR-044）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
 
 ### `/chat/stop` 停止语义（ADR-025）
