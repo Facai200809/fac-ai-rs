@@ -59,6 +59,7 @@
 | 041 | [run_python 虚拟环境沙箱工具](./041-run-python-venv-sandbox.md) | Accepted | 2026-09-09 | 新增 run_python 独立工具，uv venv+预装白名单库，权限模型对齐 run_script |
 | 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
 | 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Accepted | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
+| 044 | [拆分写入与产物展示白名单](./044-split-write-vs-display-whitelist.md) | Accepted | 2026-09-10 | 脚本类(ts/tsx/js/py/pyc)可写但不上产物展示 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
