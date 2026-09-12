@@ -30,6 +30,9 @@ use crate::shared::redis::publisher::stream_channel;
 
 /// turn 事件流的兜底 TTL（秒）：异常未删时由 Redis 自动回收
 const TURN_STREAM_TTL_SECS: u64 = 600;
+/// turn 收尾的主动置短过期秒数（ADR-051）：turn 落库后置此 TTL 让流自然过期，
+/// 给 gateway XREAD 留出读走 turn 末尾收尾事件的窗口，替代「立即 DEL」
+pub const TURN_TTL_EXPIRE_SECS: u64 = 60;
 /// 单条 redis 命令超时（远程慢 / 闪断时等待上限）
 const CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -224,12 +227,31 @@ pub async fn end_cursor(pool: &Pool, conversation_id: i64) -> anyhow::Result<Str
     .await
 }
 
-/// DEL 删除 turn stream（turn end 落库后 / 会话停止）
+/// DEL 删除 turn stream（会话收口全清 / 切 turn 前重建旧流）
 pub async fn del(pool: &Pool, conversation_id: i64) -> anyhow::Result<()> {
     with_timeout(async {
         let key = turn_stream_key(conversation_id);
         let mut conn = pool.get().await?;
         redis::cmd("DEL").arg(key).query_async::<i64>(&mut conn).await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+}
+
+/// 将 turn stream 的 TTL 置为指定秒数（ADR-051：turn 落库后置短 TTL 自然过期）
+///
+/// - 语义为"让 Redis 到期自动回收"，替代立即 DEL，给 gateway 留出读走收尾事件的窗口；
+/// - key 不存在时 EXPIRE 返回 0（无副作用，静默成功、幂等）；
+/// - 异常场景下由既有兜底 TTL（见 [`xadd`]）复核回收。
+pub async fn set_expire(pool: &Pool, conversation_id: i64, secs: u64) -> anyhow::Result<()> {
+    with_timeout(async {
+        let key = turn_stream_key(conversation_id);
+        let mut conn = pool.get().await?;
+        redis::cmd("EXPIRE")
+            .arg(&key)
+            .arg(secs)
+            .query_async::<i64>(&mut conn)
+            .await?;
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -312,6 +334,19 @@ pub async fn touch_ttl(pool: &Pool, conversation_id: i64) -> anyhow::Result<()> 
         Ok::<_, anyhow::Error>(())
     })
     .await
+}
+
+/// 从单条 turn stream 事件 JSON 载荷中解析 turn 坐标（ADR-051 混流过滤 / 诊断用）
+///
+/// - 载荷为 AG-UI 信封（[`AguiEnvelope`](crate::shared::schema::agui::AguiEnvelope)）序列化，
+///   顶层为 `{"event":{...},"sequence":N,"session_id":S,"turn":T}`；
+/// - 尽力解析：字段缺失 / 类型不符返回 `None`（视为"未知 turn"，调用方按保守策略过滤）。
+pub fn event_turn(event_json: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(event_json).ok()?;
+    match v.get("turn") {
+        Some(serde_json::Value::Number(n)) => n.as_u64(),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
