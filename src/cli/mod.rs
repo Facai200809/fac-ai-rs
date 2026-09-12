@@ -73,6 +73,8 @@ enum Commands {
 pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    init_snowflake_per_role(&cfg, &cli.command);
+
     match cli.command {
         Commands::Agent { command } => agent::run(&cfg, agent::AgentArgs { command }),
         Commands::Gateway => gateway::run(&cfg),
@@ -85,4 +87,27 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
         Commands::GenDoc { output } => gen_doc::run(&cfg, output),
         Commands::DocMcpServer => doc_mcp_server::run(&cfg),
     }
+}
+
+/// worker 相对配置 node_id 的偏移量（保证与 gateway 的 ID 位组不同，见 ADR-050）。
+///
+/// rs-snowflake 位布局 `id = last_time_millis<<22 | machine<<17 | node<<12 | idx`，
+/// 若 gateway 与 worker 两个独立进程共用相同 machine/node_id，各自 idx 撞同值即产出相同
+/// ID，落库触发 `chat_messages_pkey` 主键冲突（偶发 500）。偏移后两者 node 位不同即永不碰撞。
+const WORKER_NODE_OFFSET: i32 = 8;
+
+/// 按子命令角色初始化全局雪花 ID 生成器。
+///
+/// `init_snowflake` 底层是 `OnceLock::set`，第二次调用静默失败，故只能在进程内调用一次，
+/// 且必须在此处按角色区分（main.rs 不再初始化）。
+fn init_snowflake_per_role(cfg: &AppConfig, command: &Commands) {
+    let (machine_id, node_id) = match command {
+        Commands::Worker => (
+            cfg.system.snowflake_machine_id,
+            (cfg.system.snowflake_node_id + WORKER_NODE_OFFSET).rem_euclid(32),
+        ),
+        // gateway 及其余命令保持配置值，与历史数据一致
+        _ => (cfg.system.snowflake_machine_id, cfg.system.snowflake_node_id),
+    };
+    crate::shared::models::base::init_snowflake(machine_id, node_id);
 }
