@@ -180,7 +180,7 @@ HTTP Request
 >
 > **`model_id`（ADR-033 决策 5）**：创建对话请求体 `model_id?: i64`（雪花 ID 十进制）——`Some(id)` = 显式绑定该 `llm_models` 行；`None` = 不绑定，运行时走 `llm_models.is_default` 兜底（无默认模型 → 装配报错）。对应旧接口的字符串 `model` 字段，已在 DTO 中移除（存量会话 `model_id = NULL/0` 视同未绑定，走默认兜底）。
 >
-> **可选 `agent_id`**（ADR-032 决策 1）：请求体 `agent_id?: i64`（十进制）——`None` = 不绑定，保持现状装配；`Some(id)` = 该会话按绑定的 agent 装配 skill / mcp / model / custom_system_prompt。绑定 agent **MUST** 存在、`enabled = true` 且归属匹配（`tenant_id == 当前租户` 且 `owner_user_id ∈ {AuthUser.user_id, 0}`），否则创建返回校验错误；Disable 或越权 agent 创建失败。
+> **可选 `agent_id`**（ADR-032 决策 1）：请求体 `agent_id?: i64`（十进制）——`None` = 不绑定，保持现状装配；`Some(id)` = 该会话按绑定的 agent 装配 skill / mcp / model / custom_system_prompt。绑定 agent **MUST** 存在、`enabled = true` 且归属当前租户（`tenant_id == 当前租户`，agent 为租户级资产，同租户任意用户可绑定，不按 `owner_user_id` 隔离），否则创建返回校验错误；Disable 或异租户 agent 创建失败。
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
 > `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
@@ -429,19 +429,24 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 **GET /chat/stream 查询参数**：`conversation_id`（必填，十进制字符串）
 
-> **GET /chat/stream 流程**（ADR-026 订阅端点，无副作用、幂等可重入）：
+> **GET /chat/stream 流程**（ADR-026 订阅端点 + ADR-049 运行态补发，无副作用、幂等可重入）：
 > 1. `conversation_id` 必填（query 参数）：缺失 → 400（axum Query 提取器拒绝，handler 未执行）、非数字 → 422（handler 内 Validation）；**不支持下空参隐式建会话**（新会话由前端显式调用既有 `POST /conversation/create`）
 > 2. 鉴权 + conversation 归属校验（tenant + user + 软删，同 POST /chat）
-> 3. 订阅 Redis `agent:stream:{conversation_id}`，订阅建立后先推送一条订阅就绪 RAW 事件
+> 3. 订阅建立后先推送一条订阅就绪 RAW 事件
 >    （`{ "type": "RAW", "event": { "type": "subscription-ready", "conversationId": "..." }, "source": "gateway" }`）
-> 4. 随后原样透传 AG-UI 事件为 SSE data 行；收到 `RUN_FINISHED` / `RUN_ERROR` 后关闭
-> 5. 断线后可任意重订阅（订阅端点无副作用、幂等可重入）；断连窗口内已发生的事件**不补发**（正确性由 DB + REST 拉取兜底）
+> 4. 依据会话 `status` 分派补发（**运行态 = `status == "running"`**）：
+>    - **运行态**：**必发**一条 `RUN_STARTED`（runId 与实时一致）——流内自含 `RUN_STARTED` 则直接原样重放整流取正确 runId；流内无（run 内第 N turn）或流空则用 run 元数据（`agent:runmeta:{conversation_id}`）构造。随后将未落盘单 turn 事件流（Redis Stream `agent:stream:{conversation_id}`）按序**原样重放**，再从最后 entry id 之后 **XREAD 切实时增量**，收到 `RUN_FINISHED` / `RUN_ERROR` 后关闭。
+>    - **非运行态**：**不补发**（补发仅针对运行态；前端经 REST 拉取已落盘历史），但仍**实时 XREAD 转发**——从订阅时刻「之后」的新事件起读。这保证「先建 SSE 再 POST /chat」的常态链路也能收到 run 开始后的实时流；run 启动时 agent 产出的首条 `RUN_STARTED` 会作为增量被原样转发。
+5. **不发送 `MESSAGES_SNAPSHOT`**：已落盘历史消息不外发（当前 turn 未落盘 delta 才在补发范围），历史由前端 REST 拉取。
+6. 断线后可任意重订阅（订阅端点无副作用、幂等可重入）；运行态下订阅建立时按上述规则补发未落盘事件，非运行态不补发。
+>
+> **事件通道与多实例**：实时与补发同源 Redis Stream；多 gateway 实例经由独立 XREAD（**无 consumer group**，广播语义）各收全量。XREAD 短阻塞轮询（连接快速归还共享池）。
 >
 > **SSE 保护**：
 > - keep_alive：15s 间隔发送 SSE comment 防代理超时
 > - 无 idle 超时假 `RUN_ERROR`：订阅与发送解耦后，"无事件"是订阅通道合法常态（worker 感知职责由 POST 受理响应 + 前端发送侧超时承担）
 > - 连接 / 订阅失败发送真实 `RUN_ERROR` 后关闭
-> - 客户端断开 → 后台 redis 订阅自动取消
+> - 客户端断开 → 后台 send 失败即退出（Redis 事件流由 TTL 兜底回收）
 >
 > **Interrupt 出参 schema**（`RUN_FINISHED { outcome: { type: "interrupt", interrupts: [...] } }`）：
 >

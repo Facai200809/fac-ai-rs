@@ -73,6 +73,7 @@ pub mod markdown;
 pub mod web_search;
 pub mod stream_event;
 pub mod redis_publisher;
+pub mod turn_stream;
 pub mod repl_stream;
 pub mod user_role;
 pub mod db_reader;

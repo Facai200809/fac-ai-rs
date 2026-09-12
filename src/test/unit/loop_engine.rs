@@ -787,10 +787,13 @@ async fn finish正文与工具同响应_豁免物化不发布summary事件() {
 
     let outcome = engine.run(&mut session, "罗列工具").await.unwrap();
 
-    // 有真实正文 → 最终输出 = 正文，而非 summary 参数
+    // 最终输出 = 正文 + "\n\n" + summary（无论正文是否存在，summary 恒拼入最终输出）
     assert!(
-        matches!(outcome, LoopOutcome::Completed { ref text } if text == "已整理可用工具共 13 个，分类如下..."),
-        "有正文时不得用 finish summary 冒充正文，实际：{outcome:?}"
+        matches!(
+            outcome,
+            LoopOutcome::Completed { ref text } if text == "已整理可用工具共 13 个，分类如下...\n\n已完成整理"
+        ),
+        "有正文时最终输出应为 正文+\\n\\n+summary，实际：{outcome:?}"
     );
     // system + user + assistant(正文+tool_use) + tool_result = 4：无第 5 条物化消息
     assert_eq!(session.history.messages.len(), 4);

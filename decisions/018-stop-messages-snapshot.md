@@ -1,10 +1,10 @@
 # ADR-018：停止发送 MESSAGES_SNAPSHOT 事件
 
-> **状态**：Accepted
+> **状态**：Superseded by 049
 > **日期**：2026-08-12
 > **取代**：无
-> **被取代**：无
-> **关联决策**：ADR-007（AG-UI wire 格式，Phase 2 协议位保留不变）
+> **被取代**：[ADR-049](./049-running-snapshot-on-subscribe.md)（运行态订阅补发快照，重新启用高质量快照发送）
+> **关联决策**：ADR-007（AG-UI wire 格式，Phase 2 协议位保留不变）、[ADR-049](./049-running-snapshot-on-subscribe.md)（承接通用的 MESSAGES_SNAPSHOT）
 
 ---
 

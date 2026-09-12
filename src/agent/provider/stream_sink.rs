@@ -17,7 +17,7 @@ use deadpool_redis::Pool;
 use uuid::Uuid;
 
 use crate::agent::provider::StreamEventSink;
-use crate::shared::redis::publisher;
+use crate::shared::redis::turn_stream;
 use crate::shared::schema::agui::{AguiEnvelope, AguiEvent, AguiInterrupt, AguiOutcome};
 use crate::shared::schema::stream::AgentStreamEvent;
 
@@ -428,10 +428,29 @@ impl RedisStreamSink {
             }
         };
 
-        let channel = publisher::stream_channel(self.conversation_id);
+        // ADR-049：事件出口由 pub/sub PUBLISH 改为 XADD 进单 turn 事件流；
+        // 并同步维护 run_meta（首条 RUN_STARTED 时写入 runId、run 结束时删除）。
         for envelope in envelopes {
             let json = serde_json::to_string(&envelope)?;
-            publisher::publish(&self.pool, &channel, &json).await?;
+            turn_stream::xadd(&self.pool, self.conversation_id, &json).await?;
+            match &envelope.event {
+                // 首条 RUN_STARTED：缓存 runId，供 gateway 订阅时构造必发的 RUN_STARTED
+                AguiEvent::RunStarted { run_id, .. } => {
+                    turn_stream::set_run_meta(
+                        &self.pool,
+                        self.conversation_id,
+                        &turn_stream::RunMeta {
+                            run_id: run_id.clone(),
+                        },
+                    )
+                    .await?;
+                }
+                // run 结束 / 出错：run 级元数据随之清理
+                AguiEvent::RunFinished { .. } | AguiEvent::RunError { .. } => {
+                    turn_stream::del_run_meta(&self.pool, self.conversation_id).await?;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -489,6 +508,11 @@ impl StreamEventSink for RedisStreamSink {
             .store(batch, std::sync::atomic::Ordering::Relaxed);
         self.turn
             .store(turn, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// turn 已落库提交：删除当前单 turn 事件流（该 turn 已是"已落盘"，非补发范围）
+    async fn clear_current_turn(&self) -> anyhow::Result<()> {
+        turn_stream::del(&self.pool, self.conversation_id).await
     }
 }
 
