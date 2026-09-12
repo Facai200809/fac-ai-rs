@@ -9,6 +9,55 @@ use crate::shared::schema::chat::ToolResult;
 
 use std::path::PathBuf;
 
+/// comment 字段名——注入 LLM 的 tool schema 中，AI 用自然语言说明本次调用意图 / 原因（ADR-045）
+///
+/// 该字段是平台级元数据：对内置 / 技能工具随参数忽略；对 MCP 工具在转发远端前默认剥离
+/// （远端 schema 同名声明时才透传）。
+pub const COMMENT_FIELD: &str = "comment";
+
+/// comment 字段描述——注入 schema 时统一使用（ADR-045）
+const COMMENT_DESC: &str =
+    "说明本次调用此工具的意图 / 原因（为什么需要调用，或为了完成什么具体操作）";
+
+/// 豁免注入 comment 的工具集合——意图已自解释，加 comment 属冗余 token（ADR-045，用户确认）。
+///
+/// 按具名工具匹配：内置 `finish` / `ask_user` / 技能 `activate_skill`。
+/// MCP 工具注册名恒为 `mcp__{server}__{tool}`，永不命中此集。
+pub const EXEMPT_COMMENT_TOOLS: [&str; 3] = ["finish", "ask_user", "activate_skill"];
+
+/// 向工具参数 schema 幂等注入 comment 字段（ADR-045）。
+///
+/// - 豁免工具 / 非 object schema：不注入，原样返回。
+/// - schema 已自带同名 `comment` 属性：保留其原语义，不覆盖。
+/// - 其余：向 `properties.comment` 注入 `{type:"string", description: COMMENT_DESC}`，不进 `required`。
+///
+/// `schema` 就地修改并返回；幂等（重复调用不叠加）。
+pub fn inject_comment(schema: &mut serde_json::Value, tool_name: &str) {
+    if EXEMPT_COMMENT_TOOLS.contains(&tool_name) {
+        return;
+    }
+    let Some(obj) = schema.as_object_mut() else {
+        return; // 非 object schema（空 {} / 数组等）不注入
+    };
+    // 已自带同名 comment 则保留原语义
+    if obj
+        .get("properties")
+        .and_then(|p| p.as_object())
+        .map_or(false, |props| props.contains_key(COMMENT_FIELD))
+    {
+        return;
+    }
+    let props = obj
+        .entry("properties")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(props) = props.as_object_mut() {
+        props.insert(
+            COMMENT_FIELD.to_string(),
+            serde_json::json!({ "type": "string", "description": COMMENT_DESC }),
+        );
+    }
+}
+
 /// 工具执行时的运行时上下文
 ///
 /// 由 LoopEngine 在调度工具时注入，工具实现可读取其中的 session、身份、workspace、轮次等信息。

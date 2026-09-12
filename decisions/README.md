@@ -60,6 +60,7 @@
 | 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
 | 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Accepted | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
 | 044 | [拆分写入与产物展示白名单](./044-split-write-vs-display-whitelist.md) | Accepted | 2026-09-10 | 脚本类(ts/tsx/js/py/pyc)可写但不上产物展示 |
+| 045 | [工具调用 comment 字段](./045-tool-call-comment-field.md) | Accepted | 2026-09-12 | 工具参数加可选comment说明意图；豁免三类/MCP同名透传 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

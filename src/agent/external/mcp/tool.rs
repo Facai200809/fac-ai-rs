@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::agent::tool::{Tool, ToolContext};
+use crate::agent::tool::{Tool, ToolContext, COMMENT_FIELD};
 use crate::shared::mcp::client::{McpConnection, RemoteTool};
 use crate::shared::schema::chat::ToolResult;
 
@@ -57,6 +57,11 @@ pub struct McpTool {
     description: String,
     /// 参数 JSON Schema（tools/list 直通）
     schema: serde_json::Value,
+    /// 远端是否声明同名 `comment` 参数——true 则透传平台注入的 comment 字段，false 则剥离（ADR-045）
+    ///
+    /// 构造期据 tools/list schema 判定：`comment` 属性**存在**即为真参数（不限类型），
+    /// 与 `tool_specs()`（registry）注入平台 comment 的平台字段天然区分。
+    forward_comment: bool,
     /// 共享连接（Arc：同一 server 的多工具共用会话）
     connection: Arc<McpConnection>,
     /// 工具调用超时（复用 tool-timeout-secs）
@@ -86,9 +91,36 @@ impl McpTool {
                 }
             ),
             schema: remote.schema.clone(),
+            forward_comment: remote_declares_comment(&remote.schema),
             connection,
             timeout,
         }
+    }
+}
+
+/// 远端 schema 是否声明同名 `comment` 属性——**存在**即为真参数（不限类型），决定 `call` 是否透传。
+///
+/// 与 `tool_specs()`（registry）注入的平台 comment 字段天然区分（ADR-045）。
+pub(crate) fn remote_declares_comment(schema: &serde_json::Value) -> bool {
+    schema
+        .get("properties")
+        .and_then(|p| p.get(COMMENT_FIELD))
+        .is_some()
+}
+
+/// 转发远端前对参数预处理：平台注入的 comment 默认剥离（不透传），远端声明同名 comment 时原样透传。
+///
+/// 仅剥离 object 的 `comment`；非 object 参数（空 `{}` / 数组等）原样放行。
+pub(crate) fn strip_comment(args: serde_json::Value, forward_comment: bool) -> serde_json::Value {
+    if forward_comment {
+        return args; // 远端声明了 comment（真参数），原样透传
+    }
+    match args {
+        serde_json::Value::Object(mut map) => {
+            map.remove(COMMENT_FIELD);
+            serde_json::Value::Object(map)
+        }
+        other => other,
     }
 }
 
@@ -109,10 +141,12 @@ impl Tool for McpTool {
     // read_only 不覆盖：默认 false（MCP 无只读声明，保守串行，对齐设计文档 §4.3）
 
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        // 远端未声明 comment 时剥离平台注入的 comment（不透传）；远端声明同名 comment 时原样透传（ADR-045）
+        let forwarded = strip_comment(args, self.forward_comment);
         // 转发 tools/call——用远端原始名（远端 server 不认识前缀）
         match self
             .connection
-            .call_tool(&self.remote_name, args, self.timeout)
+            .call_tool(&self.remote_name, forwarded, self.timeout)
             .await
         {
             // 成功
