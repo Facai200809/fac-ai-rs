@@ -290,7 +290,7 @@ pub(crate) struct AgentRuntimeCfg {
 ///   未绑定 → conversation.model_id 非空 → `Some`；否则 `None`（交由 is_default 兜底）。
 ///
 /// 归属门禁（深路径权威校验，与 create 的 API 校验构成双层保险）：
-/// 绑定 agent 必须 `meta.tenant_id == ctx.tenant_id()` 且 `owner_user_id ∈ {ctx.user_id(), 0}`；
+/// 绑定 agent 必须 `meta.tenant_id == ctx.tenant_id()`（agent 为租户级资产，同租户任意用户可用）；
 /// 不符 → 警告并降级为未绑定（保证会话可跑，仅空 model_id 属产品过错升为 Err）。
 pub(crate) async fn resolve_runtime_cfg(
     ctx: &store::ConversationContext,
@@ -325,9 +325,8 @@ pub(crate) async fn resolve_runtime_cfg(
         return Ok(unbound(conv_model_id()));
     };
 
-    // 归属加固（worker 权威门禁）：越权 → 警告并降级未绑定
-    let owned = def.meta.tenant_id.0 == ctx.tenant_id()
-        && (def.meta.owner_user_id.0 == ctx.user_id() || def.meta.owner_user_id.0 == 0);
+    // 归属加固（worker 权威门禁）：租户不符 → 警告并降级未绑定（agent 为租户级资产，同租户任意用户可用）
+    let owned = def.meta.tenant_id.0 == ctx.tenant_id();
     if !owned {
         tracing::warn!(
             agent_id,
