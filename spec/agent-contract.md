@@ -69,6 +69,10 @@ StepEnd checkpoint()（唯一写入口，单事务：
 > **MUST** 恒有一条 assistant text 消息承载——EndTurn 路径该消息天然存在；
 > finish 路径 **MUST** 将 `summary` 物化为独立 assistant text 消息（与 finish 轮同坐标同事务）。
 > `summary` 为空串时 **MUST** 跳过物化（不产生空消息），事件侧同样不发。
+>
+> **finish 最终输出拼接（ADR-046）**：`Completed.text` 恒为「正文 + `\n\n` + `summary`」——
+> 无论 finish 轮是否有正文，`summary` 一律拼入最终输出；无正文时直接以 `summary` 为最终输出。
+> 最终输出仅经 `Completed` 返回给调用方一次，run 内不重复重发事件。
 
 > `ask_user` 从终止工具改为挂起工具后，不再触发 `Completed`（见 §3 挂起信号）。
 >
@@ -98,7 +102,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 - **收口 MUST**：
 
-  - 本轮已产生的内容（用户输入 / 部分文本 / 部分推理）**MUST** 按消息格式落盘（首轮即停时用户消息不能丢）；
+  - 本轮已产生的内容（用户输入 / 部分文本 / 部分推理）**MUST** 按消息格式落盘（首轮即停时用户消息不能丢）；用户消息在 POST 受理时已即时落盘（ADR-048），LoopEngine 检测到历史已含则幂等跳过，未落盘路径（直接调 run）由本收口兜底；
 
   - **MUST NOT** 产生空消息（无内容时 delta 为空）；**MUST NOT** 破坏 content 结构——部分工具调用在 provider 层丢弃不落盘（防 tool\_use/tool\_result 配对断裂）；
 
@@ -120,7 +124,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
   1. 记录 `error!` 日志（含原始错误摘要）
   2. 经 `event_sink` 推送 `StreamError` 事件（前端可感知并展示错误）
-  3. 将已积累的 `seed_messages` 经 `checkpoint()` 落盘（审计完整性）
+  3. 将已积累的 `seed_messages` 经 `checkpoint()` 落盘（审计完整性；POST 路径用户消息已即时落盘故 seed 为空，非 POST 路径由此处兜底）
   4. 返回 `LoopOutcome::Failed { reason, turns, cost_usd, partial }`
 
 - `run()` 末尾的最终状态 checkpoint 将 `Failed` 映射为 `status = "failed"`。
@@ -206,7 +210,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 - **模型优先级**（ADR-032 决策 3 修订 + ADR-033 决策 5/6）：**`conversation.model_id`（显式非 0，最高优先级，可覆盖绑定 agent）** > `agent.model_id`（绑定且非空）> `is_default`（`llm_models.is_default = true` 的兜底模型）。`resolve_llm_endpoint` 对 `model_id = Some(id)` 未命中 / 软删 → **Err**（不静默回退）；`None`（走兜底）时无默认模型 → **Err**（无兜底目标）。
 
-- **归属门禁**（ADR-032 决策 1 安全约束）：绑定 agent 必须 `tenant_id == conversation.tenant_id` 且 `owner_user_id ∈ {user_id, 0}`——API 层建会话时校验（越权创建失败）；运行时 resolver 复校验，不符则 **warn + 降级为未绑定**（保证会话可跑，仅空 model\_id 属产品过错升为 Err）。
+- **归属门禁**（ADR-032 决策 1 修订）：绑定 agent 必须 `tenant_id == conversation.tenant_id`（agent 为租户级资产，**同租户任意用户可绑定/使用，不按 `owner_user_id` 隔离**，仅按租户隔离）——API 层建会话时校验（异租户创建失败）；运行时 resolver 复校验，不符则 **warn + 降级为未绑定**（保证会话可跑，仅空 model\_id 属产品过错升为 Err）。
 
 - 绑定粒度：**创建对话时一次绑定**，该会话后续每轮 `/chat` 均使用该 agent（ADR-032 决策 1），不随输入变化。
 
@@ -642,8 +646,17 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | 事件         | 持久化动作                          | 失败行为                 |
 | ---------- | ------------------------------ | -------------------- |
 | run 开始恢复   | `load_checkpoint()`（快照 + 消息窗口） | `?` 向上传播（中断）         |
+| POST /chat  | 用户消息与 job **同事务**即时落盘（ADR-048） | `?` 向上传播（整体回滚）       |
 | 每轮 StepEnd | `checkpoint(delta)`（单事务）       | `?` 向上传播（中断，数据完整性优先） |
 | run 结束     | 最终状态并入最后一次 checkpoint          | `?` 向上传播（中断）         |
+
+### 用户消息即时落盘（ADR-048）
+
+- **POST /chat 即时保存**：网关受理 `run` 请求且 `input_text` 非空时，用户消息与 `agent_run_jobs` 入队**同一事务**提交——任一失败整体回滚，前端收到 5xx 可安全重试，不会出现「job 已入队但消息丢失」。
+- **坐标**：用户消息 `batch = run_snapshot.batch + 1`（无快照 → 1）、`turn = None`，与 `start_batch()` 后的 batch 一致；不写 run 快照（快照仍由 checkpoint 维护）。
+- **LoopEngine 幂等兜底**：POST 落盘的消息经 `load_checkpoint()` 恢复进历史；LoopEngine 检测到历史最后一条 user 消息文本与 `effective_input` 相同（持久化模式）时 **MUST NOT** 重复 `append` / seed——由 `checkpoint()` 落盘。非 POST 路径（直接调 `run()`，如 repl / 测试）保持旧行为：seed 后经首轮 checkpoint / 安全点兜底落盘，消息不丢。
+- **resume 不落盘**：resume 不新增用户消息，仅 run 模式即时落盘。
+- 用户消息落盘不违反 §10.1 唯一写入口红线：该红线约束 LoopEngine 循环体内写入口，网关受理落盘属 Job 入队事务的一部分。
 
 ### 挂起恢复持久化
 
@@ -750,15 +763,20 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 - 终止工具触发后、退出循环前 **MUST** 执行一次 StepEnd checkpoint（唯一写入口不变）：
   finish 轮 assistant（reasoning \[+ text（若有，正文+工具调用同响应）] + tool\_use）与 tool\_result 全量落库，**MUST NOT** 丢弃。
 
+- **最终输出拼接（ADR-046）**：`Completed.text` 恒为拼接——finish 轮有流式正文时
+  `Completed.text = 正文 + "\n\n" + summary`；无正文时 `Completed.text = summary`；`summary` 为空时
+  `Completed.text = 正文`（或空串）。最终输出仅经 `Completed` 返回调用方一次。
+
 - 默认原则：工具参数（含 `finish.summary`）**MUST NOT** 作为正文落库或发送；正文只来源于模型流式输出的
-  `type=text` 块（SSE 走 `text_*` 事件）。`finish` 带条件的豁免——仅当 finish 轮 assistant **无任何真实正文**时，
+  `type=text` 块（SSE 走 `text_*` 事件）。物化仅用于「无正文兜底」场景——仅当 finish 轮 assistant **无任何真实正文**时，
   才允许将非空 `summary` 物化为一条独立 assistant text 消息（与 finish 轮同坐标、同事务），并以
   `TEXT_MESSAGE_START → CONTENT → END` 三段式事件发布（独立 messageId，零新事件类型）。
 
-- **豁免的分支**：finish 轮已流式产出真实正文（正文+工具调用同响应）时，正文即最终答；此时 **MUST NOT** 物化
-  `summary`、**MUST NOT** 发布其 TEXT\_MESSAGE 事件，`summary` 仅留存于 `ToolUse.input` 参数。
+- **有正文的分支**：finish 轮已流式产出真实正文（正文+工具调用同响应）时，正文（已流式发布）追加 `summary`
+  拼入最终输出构成最终答；此时 **MUST NOT** 物化 `summary` 第二条消息、**MUST NOT** 发布其 TEXT\_MESSAGE 事件，
+  `summary` 仅拼入 `Completed.text` 与留存于 `ToolUse.input` 参数。
 
-- 空 `summary`（且无正文）**MUST** 跳过物化与事件发布，但 finish 轮消息仍 **MUST** 落库。
+- 空 `summary`（且无正文）**MUST** 跳过物化与事件发布，`Completed.text` 为空串，finish 轮消息仍 **MUST** 落库。
 
 - 检测到挂起信号（`ToolResult.suspended == true` 或 Hook `Suspend` 决策）**MUST** 停止本轮并返回 `LoopOutcome::Suspended`，run 状态置为 `waiting`（见 §1）。
 

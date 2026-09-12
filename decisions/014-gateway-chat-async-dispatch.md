@@ -82,3 +82,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-08-09 | 初次建档：Gateway Chat 异步调度架构（PG 队列 + Worker 消费 + Redis SSE 桥接） |
+| 2026-09-12 | 修订（ADR-049 联动）：Redis SSE 桥接由 pub/sub 改为统一 Redis Stream（单 turn 事件流）两用——实时透传 + 运行态订阅时补发原样重放；SSE 消费链路由 SUBSCRIBE 改 XREAD 阻塞读取，替换决策 4 的"pub/sub 零额外编码"表述；通道约定详见 ADR-049 |

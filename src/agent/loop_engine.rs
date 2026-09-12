@@ -377,12 +377,18 @@ impl LoopEngine {
                 // 用户输入随 stopped checkpoint 落盘（首轮即停时用户消息不能丢）：
                 // 坐标对齐 run_core 的 seed_messages 约定——start_batch 后取 batch（用户消息 turn = None）；
                 // resume（空输入）不追加用户消息（对齐 run_core 的 has_input 语义）。
+                // ADR-048：持久化模式下用户消息已由 POST /chat 即时落盘（恢复历史已含）→
+                // 仅 start_batch 保证 stopped 快照坐标正确，不重复写；未落盘路径按旧行为 append + delta 兜底。
                 let mut delta: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
                 if !effective_input.is_empty() {
                     session.start_batch();
-                    let user_msg = Message::user(effective_input.clone());
-                    session.append(user_msg.clone());
-                    delta.push((user_msg, Some(session.budget.batch as i32), None));
+                    let already_persisted =
+                        self.store.is_some() && user_input_in_history(session, &effective_input);
+                    if !already_persisted {
+                        let user_msg = Message::user(effective_input.clone());
+                        session.append(user_msg.clone());
+                        delta.push((user_msg, Some(session.budget.batch as i32), None));
+                    }
                 }
                 // conversation/snapshot → stopped（唯一写入口 checkpoint）
                 self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
@@ -485,11 +491,18 @@ impl LoopEngine {
         }
 
         // 追加用户输入（resume 等恢复入口传空串 → 跳过，避免写入空用户消息）
+        // ADR-048：持久化模式下用户消息已由 POST /chat 即时落盘并经 checkpoint 恢复进历史
+        // （user_input_in_history 命中）→ 不再 append / seed，避免重复写入；
+        // 未落盘（直接调 run 的非 POST 路径）→ 保持旧行为 append + seed 兜底落盘。
         let mut seed_messages: Vec<(Message, Option<i32>, Option<i32>)> = Vec::new();
         if has_input {
-            let user_msg = Message::user(effective_input);
-            session.append(user_msg.clone());
-            seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
+            let already_persisted =
+                self.store.is_some() && user_input_in_history(session, effective_input);
+            if !already_persisted {
+                let user_msg = Message::user(effective_input);
+                session.append(user_msg.clone());
+                seed_messages.push((user_msg, Some(session.budget.batch as i32), None));
+            }
         }
 
         // ── MCP 首 turn 装配（ADR-009 决策 2）──
@@ -743,12 +756,17 @@ impl LoopEngine {
                 state,
             };
             store.checkpoint(&delta).await?;
+            // ADR-049：turn 已落库（checkpoint）成功之后，删除当前单 turn 未落盘事件流。
+            // "先落库、后清流"保证不丢未落库增量；RedisStreamSink 覆盖此回调，
+            // NoopSink（纯内存模式）为默认空实现。
+            self.event_sink.clear_current_turn().await?;
         }
         Ok(())
     }
 
-    /// finish summary 物化为一条独立的 assistant text 消息（ADR-027 决策 2）
+    /// 仅当 finish 轮无正文时，把 summary 物化为一条独立的 assistant text 消息（ADR-027 决策 2 兜底）
     ///
+    /// - 仅「无正文兜底」路径调用（有正文时 summary 已拼入最终输出，不物化、不发事件）
     /// - `summary` 经 `OutputTruncator` 截断（对齐工具输出截断策略，ADR-027 负面后果第 3 条），
     ///   截断产物文本与后续 TEXT_MESSAGE 事件载荷同源（事件/落库一份文本）
     /// - 坐标为 finish 轮坐标 `(batch, turn)`，与 finish 轮 assistant(tool_use) / tool_result 同坐标
@@ -1382,10 +1400,12 @@ impl LoopEngine {
                         tracing::info!(tool = %call.name, "终止工具触发，循环结束");
 
                         // 带条件的豁免（仅终止类工具，如 finish）：
-                        // - finish 轮已流式产出真实正文时（正文+工具同响应，to_message 已保留 Text 块）
-                        //   → 正文即最终答，禁止把 summary 参数物化为正文/发 TEXT_MESSAGE；summary 仅存于
-                        //     ToolUse.input 参数，永不冒充正文落库/发送。
-                        // - 仅当本轮无任何真实正文时，才用 summary 兜底填充为正文（ADR-027 原语义）。
+                        // - 物化消息只用于「无正文兜底」场景（ADR-027 原语义保留），此时发 TEXT_MESSAGE
+                        //   + 成 assistant text 消息，保证 summary 有消息承载。
+                        // - 有正文时正文已由 Provider 流式发布，不物化 summary、不发 TEXT_MESSAGE
+                        //   （避免 summary 作为第二条消息重复出现）。
+                        // - 最终输出（Completed.text）恒为拼接：正文 + "\n\n" + summary（无正文则直接 summary），
+                        //   只发一次（Completed 仅返回给调用方，不在 run 内重发事件）。
                         let body_text = delta_messages
                             .iter()
                             .rev()
@@ -1398,14 +1418,18 @@ impl LoopEngine {
                                     _ => None,
                                 })
                             });
-                        let has_body = body_text.as_deref().map_or(false, |t| !t.is_empty());
 
-                        let mut final_text = summary.clone();
-                        if has_body {
-                            // 豁免分支：有真实正文 → 不物化 summary、不发 TEXT_MESSAGE
-                            final_text = body_text.unwrap();
-                        } else if !summary.is_empty() {
-                            // 无正文兜底：物化 summary 为独立 assistant text 消息（ADR-027 决策 2/4）
+                        // 最终输出拼接：正文存在时加入 summary（以两个换行分隔），无正文则直接 summary
+                        let final_text = match (&body_text, summary.is_empty()) {
+                            (Some(body), false) => format!("{body}\n\n{summary}"),
+                            (Some(body), true) => body.clone(),
+                            (None, false) => summary.clone(),
+                            (None, true) => String::new(),
+                        };
+
+                        // 无正文时才有兜底物化（summary 物化 + TEXT_MESSAGE 事件，ADR-027 决策 2/4）
+                        if body_text.is_none() && !summary.is_empty() {
+                            // 兜底：物化 summary 为独立 assistant text 消息
                             let (msg, truncated_text) = self
                                 .materialize_finish_summary(&summary, &session.workspace, batch, turn)?;
                             // ADR-027 决策 3：物化消息走既有 TEXT_MESSAGE 三段式（独立 messageId，零新事件类型）
@@ -1413,7 +1437,6 @@ impl LoopEngine {
                             self.emit_text_message(&truncated_text).await;
                             delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                             session.append(msg);
-                            final_text = truncated_text;
                         }
 
                         // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 兜底物化消息）全量落库
@@ -1676,4 +1699,26 @@ fn value_to_text(v: serde_json::Value) -> String {
         serde_json::Value::String(s) => s,
         other => other.to_string(),
     }
+}
+
+/// 判断用户输入是否已随 POST /chat 即时落盘并被 checkpoint 恢复进历史（ADR-048）
+///
+/// 持久化模式下，`load_checkpoint` 会把 DB 已落盘的消息并入 `session.history`——
+/// 若历史最后一条 user 消息的文本与本次输入相同，说明该消息已由 POST /chat 保存，
+/// 调用方应跳过 append / seed，避免重复写入。未落盘（直接调 `run()` 的非 POST 路径，
+/// 如测试 / 未来入口）返回 `false`，由调用方按旧行为兜底落盘。
+fn user_input_in_history(session: &Session, effective_input: &str) -> bool {
+    session
+        .history
+        .messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.role, MessageRole::User))
+        .and_then(|m| {
+            m.content.iter().find_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+        })
+        .is_some_and(|t| t == effective_input)
 }

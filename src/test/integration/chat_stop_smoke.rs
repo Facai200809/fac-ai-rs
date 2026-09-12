@@ -25,22 +25,26 @@
 
 use std::time::Duration;
 
+use axum::extract::State;
+use axum::Extension;
+use axum::Json;
 use futures::StreamExt;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use crate::agent::loop_engine::LoopOutcome;
 use crate::agent::repl::AgentSession;
-use crate::gateway::handler::business::chat::{chat_stop, has_unclosed_job};
+use crate::gateway::handler::business::chat::{chat_run, chat_stop, has_unclosed_job};
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::{connector, operator};
 use crate::shared::models::agent::run_job;
 use crate::shared::models::base;
-use crate::shared::models::chat::conversation;
+use crate::shared::models::chat::{conversation, message};
 use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::redis::connector as redis_connector;
 use crate::shared::redis::publisher;
+use crate::shared::schema::agui::{AguiMessage, RunAgentInput};
 use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
 use crate::shared::schema::system::UserRole;
 
@@ -356,6 +360,108 @@ fn chat入队_清除残留标志() {
                 .await
                 .unwrap(),
             "入队清除后残留标志应不存在（决策 8）"
+        );
+
+        cleanup(&state.db, conv_id).await;
+    });
+}
+
+#[test]
+#[ignore = "需要活体 PG + Redis，手动运行"]
+fn post_chat_用户消息即时落盘() {
+    RT.block_on(async {
+        let cfg = load_config();
+        let state = make_state(&cfg).await;
+        let conv_id = insert_test_conversation(&state.db, "active", 1, 1).await;
+        let auth = AuthUser {
+            user_id: 1,
+            tenant_id: 1,
+            username: "tester".into(),
+            role: UserRole::User,
+        };
+        let input = RunAgentInput {
+            thread_id: conv_id.to_string(),
+            run_id: None,
+            parent_run_id: None,
+            state: None,
+            messages: vec![AguiMessage {
+                role: "user".into(),
+                content: Some("立即保存我".into()),
+            }],
+            tools: None,
+            context: None,
+            forwarded_props: None,
+            resume: None,
+        };
+
+        // POST /chat：纯触发受理即返回（不等待 run 执行），用户消息应已随之即时落盘（ADR-048）
+        let resp = chat_run(State(state.clone()), Extension(auth), Json(input))
+            .await
+            .expect("chat_run 不应失败");
+        assert_eq!(resp.0.status, "accepted");
+
+        // 用户消息已落盘：batch = 1（无快照 + 1）、turn = None（对齐 seed_messages 坐标约定）
+        let msgs = message::Entity::find()
+            .filter(message::Column::ConversationId.eq(conv_id))
+            .filter(message::Column::DeletedAt.is_null())
+            .all(&state.db)
+            .await
+            .expect("查询消息失败");
+        assert_eq!(msgs.len(), 1, "POST 后应立即落盘 1 条 user 消息");
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].batch, Some(1), "首条消息 batch 应为 1");
+        assert_eq!(msgs[0].turn, None, "用户消息 turn 应为 None");
+        let content = msgs[0].content.as_array().expect("content 应为数组");
+        let text = content
+            .iter()
+            .find_map(|b| b.get("text").and_then(|t| t.as_str()))
+            .expect("用户消息应含 text 块");
+        assert_eq!(text, "立即保存我");
+
+        // worker 消费（入口即停路径，无需真实 LLM）：POST 已落盘的消息经 load_checkpoint 恢复进
+        // 历史，user_input_in_history 命中 → 不重复 append/seed → 库中 user 消息仍应只有 1 条
+        // （双写回归：ADR-048 幂等判断依赖恢复历史包含该消息，load_recent_messages 必须纳入
+        // turn=None 的即时落盘用户消息）。
+        let job_id: i64 = resp.0.job_id.0;
+        cancel_flag::set_cancel_flag(&state.redis_pool, conv_id)
+            .await
+            .unwrap();
+        let now = crate::shared::models::base::now_millis();
+        run_job::Entity::update_many()
+            .col_expr(
+                run_job::Column::Status,
+                sea_orm::entity::prelude::Expr::value("claimed"),
+            )
+            .col_expr(
+                run_job::Column::ClaimedAt,
+                sea_orm::entity::prelude::Expr::value(now),
+            )
+            .filter(run_job::Column::Id.eq(job_id))
+            .exec(&state.db)
+            .await
+            .expect("模拟 claim 失败");
+        let mut session = AgentSession::new_persistent(&cfg, conv_id)
+            .await
+            .expect("创建持久化会话失败");
+        let outcome = session
+            .chat("立即保存我")
+            .await
+            .expect("run 不应报错");
+        assert!(
+            matches!(outcome, LoopOutcome::Stopped { partial: None }),
+            "入口即停应返回 Stopped{{None}}，实际 {outcome:?}"
+        );
+        let msgs_after = message::Entity::find()
+            .filter(message::Column::ConversationId.eq(conv_id))
+            .filter(message::Column::DeletedAt.is_null())
+            .filter(message::Column::Role.eq("user"))
+            .all(&state.db)
+            .await
+            .expect("查询消息失败");
+        assert_eq!(
+            msgs_after.len(),
+            1,
+            "worker 消费后 user 消息仍应只有 1 条（POST 已落盘，禁止双写）"
         );
 
         cleanup(&state.db, conv_id).await;

@@ -16,19 +16,21 @@
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
+};
 
 use crate::gateway::error::ApiError;
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::service::sse::create_agui_sse_stream;
 use crate::gateway::AppState;
 use crate::shared::db::operator;
-use crate::shared::models::agent::run_job;
-use crate::shared::models::chat::conversation;
+use crate::shared::models::agent::{run_job, run_snapshot};
+use crate::shared::models::chat::{conversation, message};
 use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
-    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
+    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery, Message,
 };
 
 /// POST /chat — 启动 agent run（AG-UI 协议入口，纯触发，ADR-026）
@@ -95,7 +97,38 @@ pub async fn chat_run(
     // 7. 构造 extra（forwardedProps / tools / state / context，原样 JSONB 存储）
     let extra = build_extra(&input);
 
-    // 8. 写入 agent_run_jobs
+    // 8. 事务：收到消息先即时保存用户消息（ADR-048）+ 写入 agent_run_jobs
+    let tx = operator::begin(&state.db).await?;
+
+    // 8a. 用户消息即时落盘（run 模式 + 有输入，与 job 同事务，失败整体回滚）：
+    //     坐标 batch = run_snapshot.batch + 1（无快照 → 1）、turn = None，与 run_core
+    //     start_batch() 后取到的 batch 一致；LoopEngine 恢复历史检测到该消息后幂等跳过
+    //     （不重复写）。resume 不新增用户消息，不落盘。
+    if job_type == "run" {
+        if let Some(text) = &input_text {
+            let next_batch = run_snapshot::Entity::find()
+                .filter(run_snapshot::Column::ConversationId.eq(conversation_id))
+                .filter(run_snapshot::Column::DeletedAt.is_null())
+                .one(&tx)
+                .await?
+                .map(|s| s.batch + 1)
+                .unwrap_or(1);
+            let user_msg = Message::user(text.clone());
+            let active = message::ActiveModel {
+                tenant_id: sea_orm::Set(auth.tenant_id),
+                conversation_id: sea_orm::Set(conversation_id),
+                role: sea_orm::Set("user".into()),
+                content: sea_orm::Set(serde_json::to_value(&user_msg.content)?),
+                token_count: sea_orm::Set(None),
+                batch: sea_orm::Set(Some(next_batch)),
+                turn: sea_orm::Set(None),
+                ..Default::default()
+            };
+            message::ActiveModel::insert(active, &tx).await?;
+        }
+    }
+
+    // 8b. 写入 agent_run_jobs（同事务）
     let active = run_job::ActiveModel {
         tenant_id: sea_orm::Set(auth.tenant_id),
         conversation_id: sea_orm::Set(conversation_id),
@@ -113,7 +146,8 @@ pub async fn chat_run(
         completed_at: sea_orm::Set(None),
         ..Default::default()
     };
-    let job = operator::insert(&state.db, active).await?;
+    let job = run_job::ActiveModel::insert(active, &tx).await?;
+    tx.commit().await?;
 
     // 9. 返回 JSON 受理响应（ADR-026 决策 1：纯触发，job 入队确认）
     Ok(Json(ChatAcceptResponse {
@@ -148,10 +182,15 @@ pub async fn chat_stream(
         .map_err(|_| ApiError::Validation("conversation_id 必须为数字".into()))?;
 
     // 2. 校验 conversation 归属（复用 validate_conversation_ownership，与 POST /chat 同语义）
-    validate_conversation_ownership(&state.db, &auth, conversation_id).await?;
+    let conv = validate_conversation_ownership(&state.db, &auth, conversation_id).await?;
 
     // 3. 桥接 Redis（订阅就绪事件注入 + 终态关流由 bridge 内部完成）
-    let sse = create_agui_sse_stream(state.redis_url.clone(), conversation_id);
+    //    运行态判定：仅 running 会话补发，非 running 前端走 REST 拉历史（ADR-049）
+    let sse = create_agui_sse_stream(
+        state.redis_pool.clone(),
+        conversation_id,
+        &conv.status,
+    );
     Ok(sse.into_response())
 }
 

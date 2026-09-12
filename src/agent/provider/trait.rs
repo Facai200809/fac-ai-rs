@@ -131,6 +131,15 @@ pub trait StreamEventSink: Send + Sync {
     ///
     /// 默认空实现——`NoopSink` 不需要维护状态。
     fn set_coord(&self, _batch: usize, _turn: usize) {}
+
+    /// turn 已落库提交后的回调——清空当前单 turn 事件流（ADR-049）
+    ///
+    /// LoopEngine 在 `persist_step`（checkpoint 落库）**之后**调用，用于删除
+    /// 当前 turn 的未落盘事件流（该 turn 已落库，不再属于"未落盘部分"）。
+    /// 默认空实现——`NoopSink`（纯内存模式）无 Redis 事件流。
+    async fn clear_current_turn(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 // ════════════════════════════════════════════════════════════════
