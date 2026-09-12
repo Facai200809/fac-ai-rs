@@ -14,5 +14,5 @@ pub mod registry;
 /// 内置工具集（脚本运行时、数据/网络/检索/记忆/控制）
 pub mod builtin;
 
-pub use trait_def::{Tool, ToolContext, ToolSpec};
+pub use trait_def::{inject_comment, Tool, ToolContext, ToolSpec, COMMENT_FIELD, EXEMPT_COMMENT_TOOLS};
 pub use registry::ToolRegistry;

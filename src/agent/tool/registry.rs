@@ -12,7 +12,7 @@
 //! 内部以 `RwLock` 保护，支持运行时动态注册（MCP 首 turn 装配，ADR-009）。
 //! 公开方法全部 `&self`——LoopEngine::run(&self) 首 turn 可直接注册。
 
-use super::{Tool, ToolSpec};
+use super::{inject_comment, Tool, ToolSpec};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tracing::warn;
@@ -82,6 +82,9 @@ impl ToolRegistry {
     /// 返回所有工具的（name, description, schema）三元组（按名称排序）
     ///
     /// 供 Provider 层注入 LLM 的 tools 参数。
+    ///
+    /// 每个 spec 的 schema 统一经 [`inject_comment`] 注入 comment 字段（豁免集除外，ADR-045），
+    /// 使内置 / 技能 / MCP 工具均允许 AI 说明本次调用意图。
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         let tools = self
             .tools
@@ -95,6 +98,9 @@ impl ToolRegistry {
                 schema: t.schema(),
             })
             .collect();
+        for spec in &mut specs {
+            inject_comment(&mut spec.schema, &spec.name);
+        }
         specs.sort_by(|a, b| a.name.cmp(&b.name));
         specs
     }

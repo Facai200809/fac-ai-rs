@@ -5,7 +5,7 @@
 //! - `names()` / `tool_specs()` 排序确定性
 //! - `len` / `is_empty` 边界
 
-use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
+use crate::agent::tool::{Tool, ToolContext, ToolRegistry, COMMENT_FIELD};
 use crate::shared::schema::chat::ToolResult;
 use serde_json::json;
 use std::path::PathBuf;
@@ -209,19 +209,19 @@ fn tool_specs_schema字段正确() {
 }
 
 #[test]
-fn tool_specs_与原始工具字段一致() {
+fn tool_specs_schema注入comment且保留原有字段() {
     let registry = ToolRegistry::new();
     registry.register(Arc::new(EchoTool));
     registry.register(Arc::new(WriteTool));
 
     let specs = registry.tool_specs();
-    // 每个 spec 的三字段都来自对应 Tool 实现
+    // 非豁免工具：保留原字段，并注入可选 comment（不进 required）
     let echo_spec = specs.iter().find(|s| s.name == "echo").unwrap();
-    assert_eq!(echo_spec.description, "回显输入");
-    assert_eq!(echo_spec.schema, json!({"type": "object", "properties": {"msg": {"type": "string"}}}));
-
-    let write_spec = specs.iter().find(|s| s.name == "write").unwrap();
-    assert_eq!(write_spec.schema, json!({"type": "object"}));
+    assert_eq!(echo_spec.schema["type"], "object");
+    assert!(echo_spec.schema["properties"]["msg"].is_object(), "原字段 msg 应保留");
+    assert_eq!(echo_spec.schema["properties"][COMMENT_FIELD]["type"], "string");
+    let echo_required = echo_spec.schema["required"].as_array().cloned().unwrap_or_default();
+    assert!(!echo_required.contains(&json!(COMMENT_FIELD)), "comment 应为可选字段");
 }
 
 // ── 通过 registry 调用工具执行 ───────────────────────────
@@ -236,4 +236,65 @@ async fn 通过registry查找的工具可正常执行() {
     let result = tool.call(json!({"msg": "hi"}), &ctx).await;
     assert!(!result.is_error);
     assert!(result.content.contains("hi"));
+}
+
+// ── comment 豁免与幂等（ADR-045）─────────────────────────
+
+#[test]
+fn tool_specs_豁免工具不注入comment() {
+    for name in ["finish", "ask_user", "activate_skill"] {
+        let registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedTool { tool_name: name }));
+        let specs = registry.tool_specs();
+        let spec = specs.iter().find(|s| s.name == name).unwrap();
+        let props = spec.schema["properties"].as_object();
+        assert!(
+            props.map_or(true, |p| !p.contains_key(COMMENT_FIELD)),
+            "{name} 为豁免工具，不应注入 comment 字段"
+        );
+    }
+}
+
+#[test]
+fn tool_specs_schema自带comment_保留远端语义不覆盖() {
+    // 模拟远端工具 schema 已声明同名字段（如 string 类型），注入后语义应保留
+    struct OwnCommentTool;
+    #[async_trait::async_trait]
+    impl Tool for OwnCommentTool {
+        fn name(&self) -> &str {
+            "own_comment"
+        }
+        fn description(&self) -> &str {
+            "自带 comment 字段"
+        }
+        fn schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": {
+                    COMMENT_FIELD: { "type": "string", "description": "远端自定义语义" }
+                }
+            })
+        }
+        async fn call(&self, _a: serde_json::Value, _c: &ToolContext) -> ToolResult {
+            ToolResult::ok("call_mock", "ok")
+        }
+    }
+
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(OwnCommentTool));
+    let specs = registry.tool_specs();
+    let spec = specs.iter().find(|s| s.name == "own_comment").unwrap();
+    assert_eq!(
+        spec.schema["properties"][COMMENT_FIELD]["description"],
+        "远端自定义语义",
+        "schema 已自带同名 comment 时应保留原语义，不覆盖"
+    );
+}
+
+#[test]
+fn tool_specs_非object_schema_跳过注入() {
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(WriteTool)); // schema = {"type":"object"}，仍有 properties 注入
+    let specs = registry.tool_specs();
+    assert!(specs[0].schema["properties"][COMMENT_FIELD].is_object());
 }

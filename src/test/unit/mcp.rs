@@ -2,10 +2,11 @@
 //!
 //! McpTool call 和 DB CRUD 需活体资源，标记 #[ignore] 或放入 test/tmp/。
 
-use crate::agent::external::mcp::tool::mcp_tool_name;
+use crate::agent::external::mcp::tool::{mcp_tool_name, remote_declares_comment, strip_comment};
 use crate::shared::schema::mcp::{
     McpAuthType, McpServerMeta, McpServerStatus, McpTransport,
 };
+use serde_json::json;
 
 // ── McpAuthType 序列化与转换 ──────────────────────────────────
 
@@ -122,4 +123,64 @@ fn mcp_server_meta_默认构造() {
     assert_eq!(meta.auth_type, McpAuthType::Bearer);
     assert!(meta.enabled);
     assert_eq!(meta.status, McpServerStatus::Unknown);
+}
+
+// ── MCP comment 字段剥离 / 透传（ADR-045）──────────────────────
+
+#[test]
+fn remote_declares_comment_远端声明同名字段为真() {
+    assert!(remote_declares_comment(&json!({
+        "type": "object",
+        "properties": { "comment": { "type": "string" }, "foo": { "type": "string" } }
+    })));
+}
+
+#[test]
+fn remote_declares_comment_未声明为假() {
+    assert!(!remote_declares_comment(&json!({
+        "type": "object",
+        "properties": { "foo": { "type": "string" } }
+    })));
+}
+
+#[test]
+fn remote_declares_comment_非object类型同名字段仍为真() {
+    // 远端把 comment 声明为任意类型，存在即为真参数（不限类型，避免误剥）
+    assert!(remote_declares_comment(&json!({
+        "type": "object",
+        "properties": { "comment": { "type": "number" } }
+    })));
+    assert!(remote_declares_comment(&json!({
+        "type": "object",
+        "properties": { "comment": { "type": "boolean" } }
+    })));
+}
+
+#[test]
+fn remote_declares_comment_无properties为假() {
+    assert!(!remote_declares_comment(&json!({"type": "object"})));
+    assert!(!remote_declares_comment(&json!({})));
+}
+
+#[test]
+fn strip_comment_远端未声明时剥离平台comment() {
+    let stripped = strip_comment(json!({"comment": "读取配置", "foo": 1}), false);
+    assert_eq!(stripped, json!({"foo": 1}), "远端未声明 comment 时应剥离平台字段");
+}
+
+#[test]
+fn strip_comment_远端声明时原样透传() {
+    let forwarded = strip_comment(json!({"comment": "意图说明", "foo": 1}), true);
+    assert_eq!(
+        forwarded,
+        json!({"comment": "意图说明", "foo": 1}),
+        "远端声明同名 comment 时应原样透传"
+    );
+}
+
+#[test]
+fn strip_comment_非object参数原样放行() {
+    assert_eq!(strip_comment(json!([]), false), json!([]));
+    assert_eq!(strip_comment(json!(null), false), json!(null));
+    assert_eq!(strip_comment(json!("str"), false), json!("str"));
 }
