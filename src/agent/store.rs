@@ -726,15 +726,29 @@ pub(crate) async fn load_recent_messages(
             }
         }
     }
+    // 窗口内已覆盖的 batch 集合 + 最新 batch：turn=None 但 batch=Some 的消息
+    // （如 POST /chat 即时落盘的用户消息，ADR-048）随其 batch 一并恢复——若被坐标筛选
+    // 丢弃，LoopEngine 幂等检测（user_input_in_history）将查不到已落盘消息而二次写入。
+    // 最新 batch 无条件纳入：首轮（库中仅有该条用户消息、无任何 turn 坐标）也必须可见。
+    let newest_batch: Option<i32> = all_rows.first().and_then(|r| r.batch);
+    let mut batches_in_window: HashSet<Option<i32>> = HashSet::new();
+    for (b, _t) in &coords_to_include {
+        batches_in_window.insert(*b);
+    }
 
     // 3. 筛选属于这些坐标的消息，转核心 Message，按 batch ASC + turn ASC + created_at ASC 排序
     let mut raw: Vec<(Option<i32>, i32, i64, Message)> = Vec::new();
     for row in &all_rows {
-        if let Some(t) = row.turn {
-            if coords_to_include.contains(&(row.batch, t)) {
-                let msg = model_to_message(row)?;
-                raw.push((row.batch, t, row.created_at, msg));
+        let keep = match row.turn {
+            Some(t) => coords_to_include.contains(&(row.batch, t)),
+            None => {
+                row.batch.is_some()
+                    && (batches_in_window.contains(&row.batch) || newest_batch == row.batch)
             }
+        };
+        if keep {
+            let msg = model_to_message(row)?;
+            raw.push((row.batch, row.turn.unwrap_or(0), row.created_at, msg));
         }
     }
     raw.sort_by(|a, b| {
