@@ -2,8 +2,8 @@
 //!
 //! 走真实 HTTP router + JWT 认证，验证 `create_conversation` 对可选 `agent_id`
 //! 的绑定校验与落库。需活体 PostgreSQL + Redis（`#[ignore]`，沿用 chat_stop_smoke
-//! 模式）：创建会话成功落库 / 越权 422 / 禁用 422 / 空 model 422 / 不存在 422 /
-//! 不传 agent_id 维持现状。
+//! 模式）：创建会话成功落库 / 同租户他人 owner 可绑定 / 禁用 422 / 空 model 422 /
+//! 不存在 422 / 不传 agent_id 维持现状。
 
 // selfcheck:ignore-coverage — 集成测试需活体 PG + Redis，#[ignore] 默认跳过
 
@@ -181,8 +181,9 @@ async fn 创建对话_绑定合法agent_落库成功() {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
-async fn 创建对话_绑定他人agent_422拒绝() {
+async fn 创建对话_绑定同租户他人agent_成功() {
     let cfg = load_config();
+    // 他人（OTHER_USER）在同一租户（TENANT）下创建的 agent → 同租户任意用户可绑定
     let (app, token, db, agent_id) = setup(&cfg, OTHER_USER, true, 1001).await;
     let (status, json) = post_create(
         app,
@@ -190,7 +191,10 @@ async fn 创建对话_绑定他人agent_422拒绝() {
         serde_json::json!({"title": "t", "model": "m", "agent_id": agent_id}),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "越权 agent 应 422：{json}");
+    assert_eq!(status, StatusCode::OK, "同租户他人 agent 应可绑定创建成功：{json}");
+    if let Some(id) = json["id"].as_str().and_then(|s| s.parse::<i64>().ok()) {
+        cleanup_conversation(&db, id).await;
+    }
     cleanup_agent(&db, agent_id).await;
 }
 

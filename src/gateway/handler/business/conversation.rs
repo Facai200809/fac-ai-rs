@@ -93,7 +93,7 @@ async fn create_conversation(
     Ok(Conversation::from(model))
 }
 
-/// 校验 `agent_id` 可绑定：存在、启用、租户一致、owner 为本人或平台虚拟用户 0。
+/// 校验 `agent_id` 可绑定：存在、启用、租户一致（agent 为租户级资产，同租户任意用户可绑定）。
 async fn validate_agent_binding(
     state: &AppState,
     auth: &AuthUser,
@@ -123,12 +123,6 @@ async fn validate_agent_binding(
             agent.name
         )));
     }
-    // owner 白名单：本人或平台虚拟用户 0（ADR-031 agent 为个人自用资产）
-    if agent.owner_user_id != auth.user_id && agent.owner_user_id != 0 {
-        return Err(ApiError::Validation(format!(
-            "agent {} 不归属当前用户，无法绑定",
-            agent.name
-        )));
-    }
+    // 归属校验按租户维度（agent 为租户级资产，同租户任意用户可绑定，owner_user_id 不隔离）。
     Ok(())
 }

@@ -7,7 +7,7 @@
 //! - 绑定 agent + conversation.model_id 显式非 0 → 会话模型优先（覆盖 agent.model_id）
 //! - 绑定 agent + conversation 未指定 + agent.model_id 非空 → Some(agent.model_id)
 //! - 绑定 agent + conversation 未指定 + agent.model_id 为 0 → Err（强约束，不静默回退）
-//! - 绑定越权（他租户/他人 owner）agent → 警告降级为未绑定
+//! - 绑定异租户 agent → 警告降级为未绑定（同租户任意 owner 均为合法绑定，仅按租户隔离）
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 
@@ -199,15 +199,15 @@ async fn 绑定agent_空model报错() {
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL，手动运行（表需已迁移）"]
-async fn 绑定越权agent_降级为未绑定() {
+async fn 绑定异租户agent_降级为未绑定() {
     crate::shared::models::base::init_snowflake(1, 1);
     let cfg = load_config();
     let db = connector::connect(&cfg.database).await.expect("数据库连接失败");
 
-    // 其他用户（USER + 1）拥有的 agent → 归属不符
+    // 其他租户（TENANT + 1）的 agent → 归属（租户）不符，降级为未绑定
     let agent_id = agent_def::ActiveModel {
-        tenant_id: Set(TENANT),
-        owner_user_id: Set(USER + 1),
+        tenant_id: Set(TENANT + 1),
+        owner_user_id: Set(USER),
         name: Set("他人-agent".into()),
         description: Set("test".into()),
         system_prompt: Set("x".into()),
@@ -225,8 +225,8 @@ async fn 绑定越权agent_降级为未绑定() {
     let conv_id = insert_conversation(&db, Some(agent_id), 7777).await;
     let ctx = ConversationContext::new(db.clone(), conv_id).await.expect("ctx 构造失败");
 
-    let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("越权应降级而非报错");
-    assert!(rt.agent_def.is_none(), "越权 agent 应降级为未绑定");
+    let rt = resolve_runtime_cfg(&ctx, 30, 5.0).await.expect("异租户应降级而非报错");
+    assert!(rt.agent_def.is_none(), "异租户 agent 应降级为未绑定");
     assert_eq!(rt.model_id, Some(7777), "降级后按会话 model_id");
 
     let _ = conversation::Entity::delete_many()
