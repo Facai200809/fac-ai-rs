@@ -20,12 +20,7 @@ fn main() -> anyhow::Result<()> {
         cfg.system.mode == "dev",
     );
 
-    // 初始化雪花 ID 生成器
-    shared::models::base::init_snowflake(
-        cfg.system.snowflake_machine_id,
-        cfg.system.snowflake_node_id,
-    );
-
+    // 雪花 ID 生成器在 cli::run 内按子命令角色初始化（worker 使用不同 node_id，见 ADR-050）
     tracing::debug!("配置加载与初始化完成，分发到 CLI 子命令");
     cli::run(cfg)
 }

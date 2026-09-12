@@ -13,6 +13,8 @@
 - ID **MUST** 由雪花算法（`base::next_id()`）生成，在 ORM 层 `before_save` 钩子中自动填充。
 - 调用方构造 `ActiveModel` 时 **MUST NOT** 手动设置 `id` 字段，**MUST** 使用 `..Default::default()` 省略。
 - 雪花 ID 生成器 **MUST** 在进程启动时初始化（`base::init_snowflake(machine_id, node_id)`），未初始化时 `next_id()` 返回 `0`。
+- 初始化 **MUST** 发生且仅发生在 `cli::run` 内（[`init_snowflake_per_role`](../src/cli/mod.rs)，ADR-050）：`base::init_snowflake` 底层为 `OnceLock::set`，二次调用静默失败，故入口（main.rs）不得先行初始化。
+- **同一个 node_id 不得被两个并发写库的独立进程共用**（ADR-050）：Gateway（及非 Worker 命令）用配置 `node_id`；Worker 使用 `(配置 node_id + WORKER_NODE_OFFSET).rem_euclid(32)` 的偏移值。`rs-snowflake` 位布局 `id = last_time_millis<<22 | machine<<17 | node<<12 | idx` 中，若两进程共用相同 machine/node_id 且各自 `idx` 撞同值，将产出相同 ID，落库触发 `chat_messages_pkey` 主键冲突。
 
 ### ID 格式
 

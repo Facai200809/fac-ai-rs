@@ -241,6 +241,11 @@ async fn 探测_连接被拒_返回网络不可达() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let url = format!("http://{addr}/mcp");
+    // 连接被拒不保证恒稳定为 NetworkUnreachable：在代理/沙箱网络环境下，本机回环已释放端口的
+    // connect 可能被挂起直到 probe 外层 2s 超时，回落为 Timeout（两者均属"连接失败"的可重试瞬态）。
     let err = probe_transport(&url, Duration::from_secs(2)).await.unwrap_err();
-    assert!(matches!(err, McpConnectError::NetworkUnreachable(_)));
+    assert!(
+        matches!(err, McpConnectError::Timeout(_) | McpConnectError::NetworkUnreachable(_)),
+        "连接被拒应归为可重试的连接失败（NetworkUnreachable 或 Timeout），实际：{err:?}"
+    );
 }

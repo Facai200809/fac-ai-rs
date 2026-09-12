@@ -113,7 +113,7 @@ async fn run_meta_set_get_del() {
 
 #[tokio::test]
 #[ignore = "需要活体 Redis，手动运行"]
-async fn xread_block_从游标后读实时增量() {
+async fn xread_从游标后读实时增量() {
     let pool = connector::create_pool(&load_config().redis).expect("创建连接池失败");
     let conversation_id = 181_000_000_000_000_004_i64;
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
@@ -125,18 +125,18 @@ async fn xread_block_从游标后读实时增量() {
     assert_eq!(entries.len(), 2);
     let id_a = &entries[0].id;
 
-    // 从 A 之后读 → 应读到 B（实时/补发衔接不重不漏）；数据即时要读，block 用安全短值
-    let got = turn_stream::xread_block(&pool, conversation_id, id_a, 300)
+    // 从 A 之后读 → 应读到 B（实时/补发衔接不重不漏；非阻塞 XREAD，见 ADR-049）
+    let got = turn_stream::xread(&pool, conversation_id, id_a, 10)
         .await
-        .expect("xread_block 失败")
-        .expect("应读到 B");
-    assert!(got.event_json.contains("TEXT_MESSAGE_CONTENT"));
+        .expect("xread 失败");
+    assert_eq!(got.len(), 1, "应读到 B");
+    assert!(got[0].event_json.contains("TEXT_MESSAGE_CONTENT"));
 
-    // 游标推进到 B 之后 → 无新事件时短阻塞超时应返回 None
-    let none = turn_stream::xread_block(&pool, conversation_id, &got.id, 300)
+    // 游标推进到 B 之后 → 无新事件时应返回空列表
+    let none = turn_stream::xread(&pool, conversation_id, &got[0].id, 10)
         .await
-        .expect("xread_block 失败");
-    assert!(none.is_none(), "游标推进后无新事件应为 None");
+        .expect("xread 失败");
+    assert!(none.is_empty(), "游标推进后无新事件应为空");
 
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 }
@@ -145,47 +145,43 @@ async fn xread_block_从游标后读实时增量() {
 #[ignore = "需要活体 Redis，手动运行"]
 async fn xread_from_dollar_订阅后追加事件能读到() {
     // 复现"非运行态先建 SSE、随后 run 启动产事件"的常态链路：
-    // 空流（新会话）从 "$" 起 XREAD（仅订阅之后新增）→ 阻塞等新事件 → XADD 后应读到。
+    // 空流（新会话）从 "$" 起 XREAD（仅订阅之后新增）→ 先读为空 → 追加事件后再读应读到。
     let pool = connector::create_pool(&load_config().redis).expect("创建连接池失败");
     let conversation_id = 181_000_000_000_000_005_i64;
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 
-    let pool2 = pool.clone();
-    let cv2 = conversation_id;
-    let reader = tokio::spawn(async move {
-        turn_stream::xread_block(&pool2, cv2, "$", 400).await
-    });
+    // 空流从 "$" 读 → 立即空（非阻塞，见 ADR-049）
+    assert!(
+        turn_stream::xread(&pool, conversation_id, "$", 10)
+            .await
+            .expect("空流 xread 失败")
+            .is_empty(),
+        "空流从 $ 应读到空"
+    );
 
-    // 让 reader 先进入阻塞，再追加事件
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // 追加事件后再从 "$" 读 → 应读到订阅之后新增的事件
     turn_stream::xadd(&pool, conversation_id, r#"{"type":"RUN_STARTED"}"#).await.expect("xadd 失败");
-
-    let got = reader
+    let got = turn_stream::xread(&pool, conversation_id, "$", 10)
         .await
-        .expect("reader 任务结束")
-        .expect("xread_block 失败")
-        .expect("应从 $ 读到订阅后追加的事件");
-    assert!(got.event_json.contains("RUN_STARTED"));
+        .expect("xread 失败");
+    assert_eq!(got.len(), 1, "应从 $ 读到订阅后追加的事件");
+    assert!(got[0].event_json.contains("RUN_STARTED"));
 
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 }
 
 #[tokio::test]
 #[ignore = "需要活体 Redis，手动运行"]
-async fn xread_空闲流短阻塞返回None不报伪超时() {
-    // 回归：SSE 空闲时 XREAD BLOCK 会真阻塞到 block_ms。若 block_ms 超过 redis-rs async
-    // 默认 `response_timeout`(500ms)，客户端会提前掐断读并抛 "timed out: timed out"。
-    // 此处用生产轮询值 300ms（< 500ms）在空流上验证：应返回 Ok(None) 而非超时错误。
+async fn xread_空流非阻塞返回空不报错() {
+    // 回归：SSE 空闲时非阻塞 XREAD 秒回空，不占连接、不会像阻塞版本因 block_ms 越过 redis-rs
+    // 默认 `response_timeout`(500ms) 被提前掐断而抛 "timed out: timed out"——空流应 Ok(空)。
     let pool = connector::create_pool(&load_config().redis).expect("创建连接池失败");
     let conversation_id = 181_000_000_000_000_006_i64;
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 
-    let r = turn_stream::xread_block(&pool, conversation_id, "$", 300).await;
-    assert!(
-        r.is_ok(),
-        "空闲流短阻塞不应报超时（若 Err=timed out，多为 block_ms 越过 redis-rs 500ms response_timeout）：{r:?}"
-    );
-    assert!(r.unwrap().is_none(), "空流应 Ok(None)");
+    let r = turn_stream::xread(&pool, conversation_id, "$", 10).await;
+    assert!(r.is_ok(), "空流非阻塞 xread 不应报错（不得出现 timed out）：{r:?}");
+    assert!(r.unwrap().is_empty(), "空流应 Ok(空)");
 
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 }
