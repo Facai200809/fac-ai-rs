@@ -67,6 +67,7 @@
 | 018 | [停止发送 MESSAGES_SNAPSHOT](./018-stop-messages-snapshot.md) | Superseded by 049 | 2026-08-12 | 旧快照实现质量差停发；049 以事件流重放承接启用 |
 | 049 | [运行态订阅补发消息](./049-running-snapshot-on-subscribe.md) | Accepted | 2026-09-12 | running 订阅补发未落盘单 turn delta（弃 MESSAGES_SNAPSHOT；实时链改统一 Redis Stream） |
 | 050 | [Worker 进程雪花 ID node 隔离](./050-worker-snowflake-node-isolation.md) | Accepted | 2026-09-12 | Worker 用偏移 node_id 初始化雪花，根治跨进程 ID 碰撞致 chat_messages_pkey 冲突 |
+| 051 | [turn 事件流短 TTL 自然过期](./051-turn-stream-ttl-expiry.md) | Accepted | 2026-09-13 | turn 落库不再立即 DEL，改 60s TTL 自然过期，根治实时吞收尾事件（修订 049 清理策略） |
 
 ## 历史决策前身（docs/design/，不迁移）
 

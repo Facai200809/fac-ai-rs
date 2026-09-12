@@ -437,6 +437,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 > 4. 依据会话 `status` 分派补发（**运行态 = `status == "running"`**）：
 >    - **运行态**：**必发**一条 `RUN_STARTED`（runId 与实时一致）——流内自含 `RUN_STARTED` 则直接原样重放整流取正确 runId；流内无（run 内第 N turn）或流空则用 run 元数据（`agent:runmeta:{conversation_id}`）构造。随后将未落盘单 turn 事件流（Redis Stream `agent:stream:{conversation_id}`）按序**原样重放**，再从最后 entry id 之后 **XREAD 切实时增量**，收到 `RUN_FINISHED` / `RUN_ERROR` 后关闭。
 >    - **非运行态**：**不补发**（补发仅针对运行态；前端经 REST 拉取已落盘历史），但仍**实时 XREAD 转发**——从订阅时刻「之后」的新事件起读。这保证「先建 SSE 再 POST /chat」的常态链路也能收到 run 开始后的实时流；run 启动时 agent 产出的首条 `RUN_STARTED` 会作为增量被原样转发。
+4a. **turn 流清理策略（ADR-051）**：turn 落库后 agent **不再立即 DEL** `agent:stream:{conversation_id}`，而置 **60s 短 TTL** 让流自然过期——给 gateway XREAD 留出读走 turn 末尾收尾事件（`tool-call-result` / `tool-call-end`）的窗口，避免 DEL 抢占而吞事件。新 turn 首个事件发布前 agent 先 DEL 重建当前流，隔离已结束 turn（防 TTL 被新 turn XADD 续期、防跨 turn 混流）。60s 保留期内订阅运行态可能重放已落库旧 turn 残留事件，前端 reducer 幂等去重，不重复展示工具调用。
 5. **不发送 `MESSAGES_SNAPSHOT`**：已落盘历史消息不外发（当前 turn 未落盘 delta 才在补发范围），历史由前端 REST 拉取。
 6. 断线后可任意重订阅（订阅端点无副作用、幂等可重入）；运行态下订阅建立时按上述规则补发未落盘事件，非运行态不补发。
 >

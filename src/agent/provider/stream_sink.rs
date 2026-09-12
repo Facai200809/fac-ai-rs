@@ -370,6 +370,13 @@ pub struct RedisStreamSink {
     run: Mutex<Option<RunState>>,
     /// delta 缓冲区（攒满 DELTA_FLUSH_CHARS 字符再推送，减少 redis pub/sub 帧数）
     delta_buf: Mutex<Option<(DeltaKind, String, String)>>,
+    /// 上一次被 `clear_current_turn` 清理的 turn（ADR-051 切 turn 重建标记）
+    ///
+    /// - 初值 `usize::MAX`（哨兵：尚未清理过任何 turn）；
+    /// - `clear_current_turn` 置 60s TTL 后把 `self.turn` 记入此处；
+    /// - `publish_translated` 在 XADD 前若发现 `self.turn == last_cleared_turn`，
+    ///   说明该 turn 已结束（被清理过）又有新事件 → 属于新 turn 开头，先 DEL 重建旧流。
+    last_cleared_turn: AtomicUsize,
 }
 
 impl RedisStreamSink {
@@ -386,6 +393,7 @@ impl RedisStreamSink {
             sequence: AtomicU64::new(0),
             run: Mutex::new(None),
             delta_buf: Mutex::new(None),
+            last_cleared_turn: AtomicUsize::new(usize::MAX),
         }
     }
 
@@ -430,6 +438,23 @@ impl RedisStreamSink {
 
         // ADR-049：事件出口由 pub/sub PUBLISH 改为 XADD 进单 turn 事件流；
         // 并同步维护 run_meta（首条 RUN_STARTED 时写入 runId、run 结束时删除）。
+        //
+        // ADR-051：切 turn 重建。若当前 turn 已被 `clear_current_turn` 清理过
+        // （last_cleared_turn == 当前 turn），说明这个 turn 之前已结束、现在又产出新事件
+        // → 这是新 turn 的开头：先 DEL 清掉上一个 turn 的 60s 残留流再 XADD，
+        // 避免新旧 turn 混流、也避免 XADD 把旧流的短 TTL 续长导致"自然过期"失效。
+        let cur_turn = turn;
+        let lct = self
+            .last_cleared_turn
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if lct != usize::MAX && lct == cur_turn && !envelopes.is_empty() {
+            tracing::debug!(conversation_id = self.conversation_id, turn = cur_turn, "切 turn 首发事件：DEL 重建当前 turn 事件流");
+            turn_stream::del(&self.pool, self.conversation_id).await?;
+            // 重建后，该 turn 不再处于"已清理"态，避免后续同 turn 事件再次误 DEL
+            self.last_cleared_turn
+                .store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+
         for envelope in envelopes {
             let json = serde_json::to_string(&envelope)?;
             turn_stream::xadd(&self.pool, self.conversation_id, &json).await?;
@@ -510,9 +535,23 @@ impl StreamEventSink for RedisStreamSink {
             .store(turn, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// turn 已落库提交：删除当前单 turn 事件流（该 turn 已是"已落盘"，非补发范围）
+    /// turn 已落库提交：将当前单 turn 事件流置 60s 短 TTL 自然过期（ADR-051）
+    ///
+    /// 替代原先的立即 DEL：给 gateway XREAD 留出读走 turn 末尾收尾事件
+    /// （tool-call-result / tool-call-end）的窗口，避免被 DEL 抢占而吞事件。
+    /// 下一个 turn 的首个事件发布前会先 DEL 重建（见 [`RedisStreamSink::publish_translated`]），
+    /// 隔离已结束 turn、防 TTL 被新 turn XADD 续期导致混流。
     async fn clear_current_turn(&self) -> anyhow::Result<()> {
-        turn_stream::del(&self.pool, self.conversation_id).await
+        turn_stream::set_expire(
+            &self.pool,
+            self.conversation_id,
+            turn_stream::TURN_TTL_EXPIRE_SECS,
+        )
+        .await?;
+        // 记录本次被清理的 turn，供 publish_translated 识别"新 turn 首个事件"以 DEL 重建
+        self.last_cleared_turn
+            .store(self.turn.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 

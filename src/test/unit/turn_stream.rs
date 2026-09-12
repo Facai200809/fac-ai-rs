@@ -185,3 +185,49 @@ async fn xread_空流非阻塞返回空不报错() {
 
     turn_stream::del(&pool, conversation_id).await.expect("清理失败");
 }
+
+#[test]
+fn event_turn_信封载荷解析turn坐标() {
+    // AG-UI 信封顶层带 turn 字段（ADR-051 混流过滤用）
+    let json = r#"{"event":{"type":"RUN_FINISHED"},"sequence":3,"session_id":"s1","turn":7}"#;
+    assert_eq!(turn_stream::event_turn(json), Some(7));
+}
+
+#[test]
+fn event_turn_无turn字段或非数字返回None() {
+    // 缺字段 / 类型不符 → 保守返回 None（未知 turn）
+    assert_eq!(turn_stream::event_turn(r#"{"event":{"type":"X"}}"#), None);
+    assert_eq!(turn_stream::event_turn(r#"{"turn":"abc"}"#), None);
+    assert_eq!(turn_stream::event_turn("not-json"), None);
+}
+
+#[tokio::test]
+#[ignore = "需要活体 Redis，手动运行"]
+async fn set_expire_置短过期后到期流消失_exists为假() {
+    // ADR-051：turn 落库后置 60s 短 TTL 自然过期，替代立即 DEL——到期后 key 不存在、gateway 读到空。
+    let pool = connector::create_pool(&load_config().redis).expect("创建连接池失败");
+    let conversation_id = 181_000_000_000_000_007_i64;
+
+    turn_stream::del(&pool, conversation_id).await.expect("清理失败");
+    turn_stream::xadd(&pool, conversation_id, r#"{"type":"RUN_STARTED"}"#).await.expect("xadd 失败");
+    assert!(turn_stream::exists(&pool, conversation_id).await.expect("exists 失败"), "xadd 后应存在");
+
+    // 置 1s 短过期（非 60s，便于测试演示"到期自然回收"语义）
+    turn_stream::set_expire(&pool, conversation_id, 1).await.expect("set_expire 失败");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+
+    assert!(!turn_stream::exists(&pool, conversation_id).await.expect("exists 失败"), "过期后 key 应自动消失");
+}
+
+#[tokio::test]
+#[ignore = "需要活体 Redis，手动运行"]
+async fn set_expire_key不存在幂等不报错() {
+    // EXPIRE 对不存在 key 返回 0，静默成功、幂等（ADR-051 clear_current_turn 安全性）
+    let pool = connector::create_pool(&load_config().redis).expect("创建连接池失败");
+    let conversation_id = 181_000_000_000_000_008_i64;
+    turn_stream::del(&pool, conversation_id).await.expect("清理失败");
+
+    turn_stream::set_expire(&pool, conversation_id, turn_stream::TURN_TTL_EXPIRE_SECS)
+        .await
+        .expect("set_expire 对不存在 key 不应报错");
+}
