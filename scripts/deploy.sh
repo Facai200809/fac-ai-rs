@@ -79,8 +79,14 @@ install_deno() {
 }
 
 install_uv() {
-    if [ -x "${UV_BIN}" ] || command -v uv >/dev/null 2>&1; then
-        info "uv 已安装: ${UV_BIN:-$(command -v uv)}"
+    if [ -x "${UV_BIN}" ]; then
+        info "uv 已安装: ${UV_BIN}"
+        return 0
+    fi
+    if command -v uv >/dev/null 2>&1; then
+        # uv 已在 PATH（如 /root/.local/bin/uv）但不在统一目录：改用真实路径
+        UV_BIN="$(command -v uv)"
+        info "uv 已安装（PATH）: ${UV_BIN}"
         return 0
     fi
     info "未检测到 uv，开始安装（官方 install.sh，装到 ${HOME}/.local/bin） ..."
