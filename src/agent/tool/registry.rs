@@ -85,6 +85,9 @@ impl ToolRegistry {
     ///
     /// 每个 spec 的 schema 统一经 [`inject_comment`] 注入 comment 字段（豁免集除外，ADR-045），
     /// 使内置 / 技能 / MCP 工具均允许 AI 说明本次调用意图。
+    ///
+    /// comment 描述声明为「必填」（软必填，提升模型填写率），但**不**进 `required[]`，
+    /// 执行层不校验、缺失不失败。
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         let tools = self
             .tools

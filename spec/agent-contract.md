@@ -264,11 +264,13 @@ LoopEngine 的 `dispatch_tools` **MUST** 按 `read_only()` 分两组执行：
 
 ### 工具调用 comment 字段（ADR-045）
 
-- 注入 LLM 的 `tool_specs` 中，除 `finish` / `ask_user` / `activate_skill` 外的工具，参数 schema **MUST** 包含可选 `comment`（`type: string`，说明本次调用意图 / 原因），**MUST NOT** 加入 `required`。
+- 注入 LLM 的 `tool_specs` 中，除 `finish` / `ask_user` / `activate_skill` 外的工具，参数 schema **MUST** 包含 `comment`（`type: string`，说明本次调用意图 / 原因）。
+- `comment` 为**软必填（soft-required）**：其 description **MUST** 以「必填」措辞要求模型填写（含"不要留空、不要空泛表述"约束），但 **MUST NOT** 加入 `required`。
+- 执行层 **MUST NOT** 因 `comment` 缺失、为空或类型不符而拒绝调用、返回错误或中断 loop——该字段仅承载意图说明，不参与参数校验。
 - schema 已自带同名 `comment` 属性时 **MUST** 保留其原语义，**MUST NOT** 覆盖。
 - MCP 工具转发远端前 **MUST** 剥离平台注入的 `comment`；仅当远端 schema 声明同名 `comment` 属性时 **MUST** 原样透传。
 - MCP 工具的提示词语义说明 **MUST** 跟随远端描述（`[MCP: {server}] {remote.description}`），**MUST NOT** 追加平台 comment 说明文案。
-- `comment` 随调用参数进入工具审计（`ToolExecRecord.args`），用于排障与意图归因。
+- `comment` 随调用参数进入工具审计（`ToolExecRecord.args`），用于排障与意图归因；MCP 场景剥离发生在转发前，审计留存的是 LLM 原始参数，comment 仍入库。
 
 ### ToolContext 身份注入
 

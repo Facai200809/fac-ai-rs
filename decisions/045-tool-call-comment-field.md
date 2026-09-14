@@ -29,13 +29,16 @@ MCP 工具（`mcp__{server}__{tool}`）属于"其他"，同样增加 `comment`�
 
 ## 决策
 
-为所有工具（内置 / 技能 / MCP）的调用参数 schema 增加一个**可选**（不加入 `required[]`）的
-**`comment`** 字符串字段，用于 AI 说明本次调用该工具的意图 / 原因（为什么需要调用，
-或为了完成什么具体操作）。下列工具豁免：`finish`、`ask_user`、`activate_skill`。
+为所有工具（内置 / 技能 / MCP）的调用参数 schema 增加一个 **`comment`** 字符串字段，
+用于 AI 说明本次调用该工具的意图 / 原因（为什么需要调用，或为了完成什么具体操作）。
+该字段为**软必填（soft-required）**：description 以「必填」措辞要求模型填写，
+但**不**加入 `required[]`，执行层**不**校验、缺失**不**失败。下列工具豁免：
+`finish`、`ask_user`、`activate_skill`。
 
 - **schema 注入**：集中处理，注入点唯一——`ToolRegistry::tool_specs()` 构造 `ToolSpec` 时
-  向 `schema.properties` 注入 `comment`。若某工具 schema 已自带同名 `comment` 属性则**保留原语义**，不覆盖。
-- **内置/技能工具**：`call` 只按名取参，天然忽略多余字段，无需逐个改动执行逻辑。
+  向 `schema.properties` 注入 `comment`，其 description 声明「必填」并给出反例约束。
+  若某工具 schema 已自带同名 `comment` 属性则**保留原语义**，不覆盖。
+- **内置/技能工具**：`call` 只按名取参，天然忽略多余字段、也天然容忍该字段缺失，无需逐个改动执行逻辑。
 - **MCP 特殊处理**（`McpTool`）：
 
 | 场景 | 行为 |
@@ -62,7 +65,12 @@ MCP 工具（`mcp__{server}__{tool}`）属于"其他"，同样增加 `comment`�
 4. **提示词语义跟随远端**：MCP 工具的语义来源是 server description，平台不注入额外 comment 说明文案，
    不篡改/叠加远端语义，与"资源即云，平台不越权"的一贯原则一致。
 5. **豁免三个自解释工具**（用户确认）：`finish`/`ask_user`/`activate_skill` 的既有字段已表达意图，
-   加 comment 属冗余，减少无效 token。comment 为**可选**，兼容所有工具的生成稳定性。
+   加 comment 属冗余，减少无效 token。comment 为**软必填**（措辞必填、不进 `required[]`），
+   在提升模型填写率的同时保持生成稳定性。
+
+6. **软必填优于写入 `required[]`**：真进 `required[]` 会与 OpenAI strict 模式（要求 `required` 覆盖
+   全部 properties 并置 `additionalProperties: false`）及下游自行校验 schema 的消费方冲突，导致硬失败；
+   而平台内不存在参数 schema 校验环节，硬必填换不来额外收益，只徒增兼容风险。
 
 ## 正面后果
 
@@ -72,8 +80,11 @@ MCP 工具（`mcp__{server}__{tool}`）属于"其他"，同样增加 `comment`�
 
 ## 负面后果与缓解
 
-- **Token 成本略增**：每个工具每次调用多出一个自然语言字段。缓解：comment 可选、简约为导向，
-  schema 描述已提示简短说明。
+- **Token 成本略增**：每个工具每次调用多出一个自然语言字段，schema 描述本身也略长。缓解：comment 以
+  一句话为限；schema 随 tools 数组注入，同会话内通常命中 prompt cache，边际成本低。
+- **软必填依赖模型自觉**：措辞层面的「必填」不构成硬约束，仍可能出现缺填或低信息填充。
+  缓解：description 内附反例约束（不留空、不写"执行工具"这类空泛表述）堵住最常见的敷衍写法；
+  如需量化填充率，可在审计落盘处加缺失观测埋点（本次未加，留待实测评估后决定）。
 - **MCP 远端若动态演化出 `comment` 参数**：构造时判定的透传标志可能与远端最新 schema 不一致。
   缓解：标志在 `McpTool` 构造时据当前 `remote.schema` 计算，与 tools/list 拉取同时点一致，
   常规生命周期内一致；属可接受的边界情形。
@@ -87,3 +98,4 @@ MCP 工具（`mcp__{server}__{tool}`）属于"其他"，同样增加 `comment`�
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-09-12 | 初次建档：统一为工具调用增加可选 comment 字段；豁免 finish / ask_user / activate_skill；MCP 默认不透传、同名 comment 透传 |
+| 2026-09-14 | comment 由「可选」调整为**软必填**：description 声明「必填」并附反例约束（不留空、不写"执行工具"类空泛表述），仍**不进** `required[]`、执行层**不**校验、缺失**不**失败。动因：可选措辞使模型普遍不填该字段，意图归因形同虚设；不采用硬必填是为规避 strict 模式与下游 schema 校验的兼容风险 |

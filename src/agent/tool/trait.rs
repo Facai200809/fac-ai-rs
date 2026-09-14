@@ -13,11 +13,18 @@ use std::path::PathBuf;
 ///
 /// 该字段是平台级元数据：对内置 / 技能工具随参数忽略；对 MCP 工具在转发远端前默认剥离
 /// （远端 schema 同名声明时才透传）。
+///
+/// 字段描述声明为「必填」，但这是**软必填（soft-required）**——只约束模型措辞，
+/// 不写进 `required[]`，执行层不校验、缺失不失败（详见 [`inject_comment`]）。
 pub const COMMENT_FIELD: &str = "comment";
 
 /// comment 字段描述——注入 schema 时统一使用（ADR-045）
+///
+/// 「必填」为**软必填（soft-required）**：仅通过措辞要求模型填写，用于提升填写率；
+/// schema 的 `required[]` **不**包含该字段，执行层也**不**因缺失而失败。
+/// 后半句的反例约束用于堵住两种低信息填充：空字符串、「执行工具」这类占位表述。
 const COMMENT_DESC: &str =
-    "说明本次调用此工具的意图 / 原因（为什么需要调用，或为了完成什么具体操作）";
+    "本次调用该工具的意图 / 原因（必填）。用一句话说明为什么需要这次调用、要达成什么具体目标；不要留空，也不要写“执行工具”这类空泛表述。";
 
 /// 豁免注入 comment 的工具集合——意图已自解释，加 comment 属冗余 token（ADR-045，用户确认）。
 ///
@@ -29,7 +36,8 @@ pub const EXEMPT_COMMENT_TOOLS: [&str; 3] = ["finish", "ask_user", "activate_ski
 ///
 /// - 豁免工具 / 非 object schema：不注入，原样返回。
 /// - schema 已自带同名 `comment` 属性：保留其原语义，不覆盖。
-/// - 其余：向 `properties.comment` 注入 `{type:"string", description: COMMENT_DESC}`，不进 `required`。
+/// - 其余：向 `properties.comment` 注入 `{type:"string", description: COMMENT_DESC}`，
+///   **不进** `required`——描述里的「必填」是软必填，执行层不校验、缺失不失败。
 ///
 /// `schema` 就地修改并返回；幂等（重复调用不叠加）。
 pub fn inject_comment(schema: &mut serde_json::Value, tool_name: &str) {

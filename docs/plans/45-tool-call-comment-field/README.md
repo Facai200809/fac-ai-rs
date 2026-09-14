@@ -21,6 +21,11 @@
 | MCP 透传 | `McpTool` 构造时按 `remote.schema["properties"]["comment"]` 计算 `forward_comment`；`call` 转发前提值剥离平台 comment 字段，仅当 `forward_comment` 为真时原样透传 |
 | 提示词语义 | MCP 工具 description 保持 `[MCP: {server}] {remote.description}`，**不追加**平台 comment 说明文案 |
 
+> **后续修订（2026-09-14）**：`comment` 由「可选」调整为**软必填**——字段描述改为声明「必填」并附反例约束
+> （不留空、不写「执行工具」类空泛表述），仍**不进** `required[]`、执行层**不**校验、缺失**不**失败。
+> 动因：可选措辞使模型普遍不填该字段。本计划正文保留当时口径，最新口径以
+> [ADR-045 修订记录](../../decisions/045-tool-call-comment-field.md) 与 `spec/agent-contract.md` 为准。
+
 ## 架构总览
 
 ```
