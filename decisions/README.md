@@ -60,7 +60,7 @@
 | 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
 | 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Accepted | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
 | 044 | [拆分写入与产物展示白名单](./044-split-write-vs-display-whitelist.md) | Accepted | 2026-09-10 | 脚本类(ts/tsx/js/py/pyc)可写但不上产物展示 |
-| 045 | [工具调用 comment 字段](./045-tool-call-comment-field.md) | Accepted | 2026-09-12 | 工具参数加可选comment说明意图；豁免三类/MCP同名透传 |
+| 045 | [工具调用 comment 字段](./045-tool-call-comment-field.md) | Accepted | 2026-09-12 | 工具参数加 comment 说明调用意图（软必填：措辞必填、不进 required、不校验）；豁免三类/MCP同名透传 |
 | 046 | [finish summary 拼接最终输出](./046-finish-summary-concatenation.md) | Accepted | 2026-09-12 | Completed.text 恒拼 summary（正文+\n\n+summary，无正文直接summary）；物化仍限无正文兜底 |
 | 047 | [Agent 绑定归属门禁改租户维度](./047-agent-binding-tenant-gate.md) | Accepted | 2026-09-12 | 绑定 agent 仅校验 tenant_id，同租户任意用户可绑定（修订 032 决策 1） |
 | 048 | [用户消息收到即落盘](./048-user-message-immediate-save.md) | Accepted | 2026-09-12 | POST /chat 与 job 同事务即时保存用户消息，LoopEngine 历史检测幂等跳过 |

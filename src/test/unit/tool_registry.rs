@@ -221,7 +221,40 @@ fn tool_specs_schema注入comment且保留原有字段() {
     assert!(echo_spec.schema["properties"]["msg"].is_object(), "原字段 msg 应保留");
     assert_eq!(echo_spec.schema["properties"][COMMENT_FIELD]["type"], "string");
     let echo_required = echo_spec.schema["required"].as_array().cloned().unwrap_or_default();
-    assert!(!echo_required.contains(&json!(COMMENT_FIELD)), "comment 应为可选字段");
+    assert!(!echo_required.contains(&json!(COMMENT_FIELD)), "comment 为软必填：不得写入 required[]");
+}
+
+#[test]
+fn tool_specs_comment描述声明必填且不进required() {
+    // ADR-045 修订：comment 为软必填——描述用「必填」措辞提升填写率，
+    // 但 required[] 不含该字段（执行层不校验）
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(EchoTool));
+
+    let specs = registry.tool_specs();
+    let spec = specs.iter().find(|s| s.name == "echo").unwrap();
+    let desc = spec.schema["properties"][COMMENT_FIELD]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(desc.contains("必填"), "comment 描述应声明必填，实际：{desc}");
+    let required = spec.schema["required"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !required.contains(&json!(COMMENT_FIELD)),
+        "软必填只是措辞，不得写入 required[]"
+    );
+}
+
+#[tokio::test]
+async fn 缺失comment时工具调用仍正常执行() {
+    // 软必填不参与任何校验：args 不含 comment 时调用照常成功（ADR-045 修订）
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(EchoTool));
+
+    let ctx = mock_ctx();
+    let tool = registry.get("echo").unwrap();
+    let result = tool.call(json!({"msg": "no-comment"}), &ctx).await;
+    assert!(!result.is_error, "comment 缺失不应导致工具调用失败");
+    assert!(result.content.contains("no-comment"));
 }
 
 // ── 通过 registry 调用工具执行 ───────────────────────────
