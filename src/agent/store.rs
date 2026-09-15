@@ -694,7 +694,11 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max_bytes: usize) -> serde_js
 /// 两阶段查询（checkpoint 恢复与历史加载共用的公共函数）：
 /// 1. 按 batch DESC + turn DESC 收集最近 `max_window_turns` 个 distinct (batch, turn)
 ///    （turn 已非全局有序，必须 batch 优先排序；batch 为 NULL 的旧数据按 (None, turn) 计）
-/// 2. 加载这些坐标的全部消息，按 batch ASC + turn ASC + created_at ASC 排序
+/// 2. 加载这些坐标的全部消息，按 batch ASC + turn ASC + created_at ASC + id ASC 排序
+///    （id 为同毫秒决胜键：assistant 消息先于其 tool 结果落盘、id 更小，
+///    保证同 created_at 的 (assistant, tool) 对严格保持 assistant 在前，
+///    否则恢复序列可能出现 tool 先于其 tool_calls 声明，触发 LLM API 400
+///    "Messages with role 'tool' must be a response to a preceding message with 'tool_calls'"）
 /// 首条 system 消息会被丢弃（调用方会注入新的 system_prompt）。
 pub(crate) async fn load_recent_messages(
     db: &DatabaseConnection,
@@ -703,13 +707,15 @@ pub(crate) async fn load_recent_messages(
 ) -> anyhow::Result<Vec<Message>> {
     use std::collections::HashSet;
 
-    // 1. 查询该 conversation 下所有未删除消息，按 batch DESC + turn DESC + created_at ASC 排序
+    // 1. 查询该 conversation 下所有未删除消息，按 batch DESC + turn DESC + created_at ASC + id ASC 排序
+    //    （id 决胜键：assistant 与 tool 结果同毫秒落盘时，保证 assistant（id 更小）始终在前）
     let all_rows: Vec<message::Model> = message::Entity::find()
         .filter(message::Column::ConversationId.eq(conversation_id))
         .filter(message::Column::DeletedAt.is_null())
         .order_by_desc(message::Column::Batch)
         .order_by_desc(message::Column::Turn)
         .order_by_asc(message::Column::CreatedAt)
+        .order_by_asc(message::Column::Id)
         .all(db)
         .await?;
 
@@ -736,8 +742,9 @@ pub(crate) async fn load_recent_messages(
         batches_in_window.insert(*b);
     }
 
-    // 3. 筛选属于这些坐标的消息，转核心 Message，按 batch ASC + turn ASC + created_at ASC 排序
-    let mut raw: Vec<(Option<i32>, i32, i64, Message)> = Vec::new();
+    // 3. 筛选属于这些坐标的消息，转核心 Message，按 batch ASC + turn ASC + created_at ASC + id ASC 排序
+    //    （id 决胜键见函数注释：消除同毫秒 (assistant, tool) 对的物理序不确定性）
+    let mut raw: Vec<(Option<i32>, i32, i64, i64, Message)> = Vec::new();
     for row in &all_rows {
         let keep = match row.turn {
             Some(t) => coords_to_include.contains(&(row.batch, t)),
@@ -748,19 +755,20 @@ pub(crate) async fn load_recent_messages(
         };
         if keep {
             let msg = model_to_message(row)?;
-            raw.push((row.batch, row.turn.unwrap_or(0), row.created_at, msg));
+            raw.push((row.batch, row.turn.unwrap_or(0), row.created_at, row.id, msg));
         }
     }
     raw.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
     });
 
     // 4. 跳过首条 system 消息（后续 ContextBuilder 会注入新 system_prompt）
     Ok(raw
         .into_iter()
-        .map(|(_, _, _, m)| m)
+        .map(|(_, _, _, _, m)| m)
         .skip_while(|m| matches!(m.role, MessageRole::System))
         .collect())
 }
