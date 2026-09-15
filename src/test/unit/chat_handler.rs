@@ -7,60 +7,170 @@
 //! - ChatAcceptResponse：POST /chat 受理响应序列化（雪花 ID string，ADR-015/026）
 //! - agent_id 绑定 DTO（ADR-032）：CreateConversationRequest 反序列化 / Conversation 序列化为 string
 
-use crate::gateway::handler::business::chat::{build_extra, extract_input_text};
+use crate::gateway::handler::business::chat::{
+    augment_file_blocks, blocks_to_text, build_extra, extract_input_blocks,
+};
 use crate::shared::schema::agui::{AguiMessage, ResumeEntry, RunAgentInput};
-use crate::shared::schema::chat::ChatAcceptResponse;
+use crate::shared::schema::chat::{ChatAcceptResponse, ContentBlock};
 
-// ── extract_input_text ──
+fn last_user_text(messages: &[AguiMessage]) -> Option<String> {
+    extract_input_blocks(messages).and_then(|b| blocks_to_text(&b))
+}
+
+// ── blocks_to_text（末条 user 消息文本提取）──
 
 #[test]
 fn 提取输入_末条user消息文本() {
     let messages = vec![
-        AguiMessage { role: "user".into(), content: Some("第一轮".into()) },
-        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
-        AguiMessage { role: "user".into(), content: Some("第二轮".into()) },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "第一轮".into() }] },
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "第二轮".into() }] },
     ];
-    assert_eq!(extract_input_text(&messages).as_deref(), Some("第二轮"));
+    assert_eq!(last_user_text(&messages).as_deref(), Some("第二轮"));
 }
 
 #[test]
 fn 提取输入_无user消息返回none() {
     let messages = vec![
-        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
     ];
-    assert!(extract_input_text(&messages).is_none());
+    assert!(last_user_text(&messages).is_none());
 }
 
 #[test]
 fn 提取输入_空消息列表返回none() {
     let messages: Vec<AguiMessage> = vec![];
-    assert!(extract_input_text(&messages).is_none());
+    assert!(last_user_text(&messages).is_none());
 }
 
 #[test]
 fn 提取输入_user消息content为空时返回none() {
     let messages = vec![
-        AguiMessage { role: "user".into(), content: Some("".into()) },
+        AguiMessage { role: "user".into(), content: vec![] },
     ];
-    assert!(extract_input_text(&messages).is_none());
+    assert!(last_user_text(&messages).is_none());
 }
 
 #[test]
 fn 提取输入_user消息content为none时返回none() {
     let messages = vec![
-        AguiMessage { role: "user".into(), content: None },
+        AguiMessage { role: "user".into(), content: vec![] },
     ];
-    assert!(extract_input_text(&messages).is_none());
+    assert!(last_user_text(&messages).is_none());
 }
 
 #[test]
 fn 提取输入_多条user取最后一条() {
     let messages = vec![
-        AguiMessage { role: "user".into(), content: Some("A".into()) },
-        AguiMessage { role: "user".into(), content: Some("B".into()) },
-        AguiMessage { role: "user".into(), content: Some("C".into()) },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "A".into() }] },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "B".into() }] },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "C".into() }] },
     ];
-    assert_eq!(extract_input_text(&messages).as_deref(), Some("C"));
+    assert_eq!(last_user_text(&messages).as_deref(), Some("C"));
+}
+
+#[test]
+fn 提取输入_混合块只取text块() {
+    let messages = vec![AguiMessage {
+        role: "user".into(),
+        content: vec![
+            ContentBlock::Text { text: "帮我看看这个文件".into() },
+            ContentBlock::File { path: "uploads/report.md".into() },
+        ],
+    }];
+    assert_eq!(last_user_text(&messages).as_deref(), Some("帮我看看这个文件"));
+}
+
+#[test]
+fn 提取输入_仅有file块时文本为空() {
+    let messages = vec![AguiMessage {
+        role: "user".into(),
+        content: vec![ContentBlock::File { path: "uploads/report.md".into() }],
+    }];
+    assert!(last_user_text(&messages).is_none());
+}
+
+// ── extract_input_blocks ──
+
+#[test]
+fn 提取块_末条user返回全部块含file() {
+    let messages = vec![
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
+        AguiMessage {
+            role: "user".into(),
+            content: vec![
+                ContentBlock::Text { text: "分析这个文件".into() },
+                ContentBlock::File { path: "uploads/report.md".into() },
+            ],
+        },
+    ];
+    let blocks = extract_input_blocks(&messages).unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert!(matches!(blocks[0], ContentBlock::Text { .. }));
+    assert!(matches!(blocks[1], ContentBlock::File { ref path } if path == "uploads/report.md"));
+}
+
+#[test]
+fn 提取块_无user消息返回none() {
+    let messages = vec![
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
+    ];
+    assert!(extract_input_blocks(&messages).is_none());
+}
+
+#[test]
+fn 提取块_user消息content为空返回none() {
+    let messages = vec![
+        AguiMessage { role: "user".into(), content: vec![] },
+    ];
+    assert!(extract_input_blocks(&messages).is_none());
+}
+
+// ── augment_file_blocks ──
+
+#[test]
+fn 补齐文件块_无file块时原样返回() {
+    let blocks = vec![ContentBlock::Text { text: "你好".into() }];
+    let out = augment_file_blocks(blocks);
+    assert_eq!(out.len(), 1);
+    assert!(matches!(out[0], ContentBlock::Text { ref text } if text == "你好"));
+}
+
+#[test]
+fn 补齐文件块_纯file块追加兜底文本() {
+    let blocks = vec![ContentBlock::File { path: "uploads/report.md".into() }];
+    let out = augment_file_blocks(blocks);
+    assert_eq!(out.len(), 2);
+    // 首个仍为 file 块（引用保留），末尾为兜底 text 块
+    assert!(matches!(&out[0], ContentBlock::File { path } if path == "uploads/report.md"));
+    assert!(matches!(&out[1], ContentBlock::Text { text } if text == "用户传了个文件在uploads/report.md但是什么都没说"));
+    // 兜底文本经 blocks_to_text 后非空 → job.input_text 非空（batch 语义完整）
+    assert_eq!(blocks_to_text(&out).as_deref(), Some("用户传了个文件在uploads/report.md但是什么都没说"));
+}
+
+#[test]
+fn 补齐文件块_有text块追加路径提示() {
+    let blocks = vec![
+        ContentBlock::Text { text: "帮我看看这个文件".into() },
+        ContentBlock::File { path: "uploads/data.csv".into() },
+    ];
+    let out = augment_file_blocks(blocks);
+    assert_eq!(out.len(), 3);
+    // 原 text 与追加提示经 blocks_to_text 以 \n 拼接
+    assert_eq!(
+        blocks_to_text(&out).as_deref(),
+        Some("帮我看看这个文件\n用户上传文件在：uploads/data.csv")
+    );
+}
+
+#[test]
+fn 补齐文件块_多file块路径拼接() {
+    let blocks = vec![
+        ContentBlock::File { path: "uploads/a.md".into() },
+        ContentBlock::File { path: "uploads/b.md".into() },
+    ];
+    let out = augment_file_blocks(blocks);
+    assert_eq!(blocks_to_text(&out).as_deref(), Some("用户传了个文件在uploads/a.md、uploads/b.md但是什么都没说"));
 }
 
 // ── build_extra ──
@@ -148,7 +258,7 @@ fn job_type判定_run场景() {
         run_id: None,
         parent_run_id: None,
         state: None,
-        messages: vec![AguiMessage { role: "user".into(), content: Some("你好".into()) }],
+        messages: vec![AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "你好".into() }] }],
         tools: None,
         context: None,
         forwarded_props: None,

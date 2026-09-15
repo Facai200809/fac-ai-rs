@@ -402,6 +402,19 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 }
 ```
 
+> **`messages[].content` 格式（ADR-053，兼容两种形态）**：
+> - **旧格式（保留兼容）**：纯字符串，如 `"content": "你好"` → 服务端包装为单个 text 块。
+> - **新格式（AG-UI content blocks）**：对象数组，支持 `text` / `file` 块，如：
+>   ```json
+>   "content": [
+>     { "type": "text", "text": "帮我看看这个文件" },
+>     { "type": "file", "path": "uploads/report.md" }
+>   ]
+>   ```
+>   `file` 块的 `path` 为 `POST /upload/{conversationId}` 返回的 workspace 相对路径（ADR-053）。
+>   服务端把 file 块转为提示文本引导模型调 `read_file` 工具读取分析（模型侧 `content` 存储为
+>   `ContentBlock` 数组，`file` 块序列化为 `{"type":"file","path":"..."}`）。
+
 **POST /chat 响应**：`200 application/json`——JSON 受理响应（ADR-026 纯触发，不再返回 SSE 流）：
 
 ```json
@@ -422,7 +435,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 >
 > **字段映射**：
 > - `threadId` = conversation_id 十进制字符串
-> - `messages` 末条 user 消息 content → `input_text`（完整历史从 DB 加载）
+> - `messages` 末条 user 消息 content → `input_text`（完整历史从 DB 加载）。**file 块自动补齐路径提示**（ADR-053 决策 6）：当 content 含 `file` 块时，服务端在落盘前追加一个 text 块——已有 text 块 → 追加 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的 `input_text` 非空（纯 file 消息也正常触发，batch 语义完整），完整块（file 引用 + 提示 text）落库。
 > - `resume` 存在 → `job_type = "resume"`（走挂起恢复流程）
 > - `tools` / `state` / `context` / `forwardedProps` → 接收并存储到 `job.extra`，当前不消费
 > - `runId` / `parentRunId` → 存储为 `run_id_hint`（agent 实际 runId 由 sink 分配）
@@ -477,6 +490,21 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
 - **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物**展示**白名单（md / json / html / svg / pptx / ppt / xlsx / xls / pdf / docx / doc，排除 ts/tsx/js/py/pyc 脚本类，ADR-044）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
+
+### 用户文件上传（`/upload`，ADR-053）
+
+用户上传文件到会话工作空间的独立 axum handler（multipart/form-data，不经过声明式 Endpoint 框架）。
+
+| 方法 | 路径 | 认证 | 请求 | 响应 |
+|------|------|------|------|------|
+| POST | `/upload/{conversation_id}` | 需要 | multipart/form-data（字段 `file`，单个文件） | `200 application/json`（UploadFileResponse） |
+
+- **流程**：前端先上传文件拿到 `path`，再在 `POST /chat` 的 `messages[].content` 里放 `{ "type": "file", "path": "..." }`，AI 据此调 `read_file` 读取分析。
+- **鉴权**：JWT + 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免对齐 `/media`）。
+- **落盘位置**：`{workspace_root}/conv-{conversation_id}/uploads/<文件名>`；返回的 `path` 为 workspace 相对路径（如 `uploads/report.md`）。
+- **产物隔离**：`uploads/` 目录**不参与** agent 产物登记（workspace walker 排除，ADR-053 决策 7）——上传材料非 agent 产物，不进入 `conversation.artifacts`。
+- **响应体**：`UploadFileResponse { path: string, filename: string, size: string }`。
+- **安全**：文件名仅保留 basename（防路径注入）+ `resolve_workspace_path` 越界防护 + 扩展名白名单（`ALLOWED_ARTIFACT_EXTENSIONS`，同 `write_file` 写入口径）+ 单文件 10MB 上限 + 重名追加雪花 ID 后缀防覆盖。
 
 ### `/chat/stop` 停止语义（ADR-025）
 

@@ -11,6 +11,7 @@ use crate::shared::schema::agui::{
     subscription_ready_raw, AguiEnvelope, AguiEvent, AguiOutcome, RunAgentInput,
     SUBSCRIPTION_READY_EVENT_TYPE,
 };
+use crate::shared::schema::chat::ContentBlock;
 
 // ── 事件 type 与字段命名验证 ──
 
@@ -202,7 +203,7 @@ fn 就绪事件_序列化为raw且内层type正确() {
     //   json["event"]["type"] == "subscription-ready"（SUBSCRIPTION_READY_EVENT_TYPE）
     //   json["event"]["conversationId"] == "42"（string，ADR-015 一致性）
     //   json["source"] == "gateway"
-    let ready = subscription_ready_raw(42);
+    let ready = subscription_ready_raw(42.into());
     let json = serde_json::to_value(&ready).unwrap();
     assert_eq!(json["type"], "RAW");
     assert_eq!(json["event"]["type"], SUBSCRIPTION_READY_EVENT_TYPE);
@@ -214,7 +215,7 @@ fn 就绪事件_序列化为raw且内层type正确() {
 fn 就绪事件_不携带sequence扩展字段() {
     // 序列化结果不含 "sequence" / "sessionId" / "turn" 键
     // （就绪事件为订阅首事件，不编排序键，见计划步骤 01 设计要点 5）
-    let ready = subscription_ready_raw(42);
+    let ready = subscription_ready_raw(42.into());
     let json = serde_json::to_value(&ready).unwrap();
     assert!(json.get("sequence").is_none());
     assert!(json.get("sessionId").is_none());
@@ -342,7 +343,13 @@ fn 输入契约_最简run请求反序列化() {
     assert!(input.resume.is_none());
     assert_eq!(input.messages.len(), 1);
     assert_eq!(input.messages[0].role, "user");
-    assert_eq!(input.messages[0].content.as_deref(), Some("你好"));
+    // 旧纯字符串格式 → 包装为单个 Text 块（ADR-053 向后兼容）
+    assert_eq!(input.messages[0].content.len(), 1);
+    assert!(matches!(input.messages[0].content[0], ContentBlock::Text { .. }));
+    let ContentBlock::Text { text } = &input.messages[0].content[0] else {
+        unreachable!()
+    };
+    assert_eq!(text, "你好");
 }
 
 #[test]
@@ -413,19 +420,80 @@ fn 输入契约_消息content可空() {
     });
     let input: RunAgentInput = serde_json::from_value(json).unwrap();
     assert_eq!(input.messages[0].role, "assistant");
-    assert!(input.messages[0].content.is_none());
+    // content 缺省 → 空 Vec（适配 Role 消息只带 toolCalls 场景）
+    assert!(input.messages[0].content.is_empty());
+}
+
+#[test]
+fn 输入契约_content为纯字符串兼容() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [{"role": "user", "content": "纯文本旧格式"}]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    let ContentBlock::Text { text } = &input.messages[0].content[0] else {
+        unreachable!()
+    };
+    assert_eq!(text, "纯文本旧格式");
+}
+
+#[test]
+fn 输入契约_content为空字符串为空块() {
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [{"role": "user", "content": ""}]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    assert!(input.messages[0].content.is_empty());
+}
+
+#[test]
+fn 输入契约_content块数组支持text与file() {
+    // ADR-053：新格式 —— content 为块数组，含 text 与 file 块
+    let json = serde_json::json!({
+        "threadId": "42",
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "帮我看看这个文件"},
+                {"type": "file", "path": "uploads/report.md"}
+            ]
+        }]
+    });
+    let input: RunAgentInput = serde_json::from_value(json).unwrap();
+    let blocks = &input.messages[0].content;
+    assert_eq!(blocks.len(), 2);
+    assert!(matches!(blocks[0], ContentBlock::Text { .. }));
+    assert!(matches!(blocks[1], ContentBlock::File { .. }));
+    let ContentBlock::File { path } = &blocks[1] else {
+        unreachable!()
+    };
+    assert_eq!(path, "uploads/report.md");
 }
 
 #[test]
 fn 输入契约_从末条user消息提取文本() {
     use crate::shared::schema::agui::AguiMessage;
     let messages = vec![
-        AguiMessage { role: "user".into(), content: Some("第一轮".into()) },
-        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
-        AguiMessage { role: "user".into(), content: Some("第二轮".into()) },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "第一轮".into() }] },
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
+        AguiMessage { role: "user".into(), content: vec![ContentBlock::Text { text: "第二轮".into() }] },
     ];
-    // extract_input_text 在 chat handler 中是私有函数，这里验证 messages 逆序查找逻辑
-    let text = messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.clone());
+    // 逆序查找逻辑（extract_input_text 在 chat handler 中是私有函数，这里验证定位）
+    let text = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| {
+            m.content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
     assert_eq!(text.as_deref(), Some("第二轮"));
 }
 
@@ -433,9 +501,9 @@ fn 输入契约_从末条user消息提取文本() {
 fn 输入契约_无user消息时返回none() {
     use crate::shared::schema::agui::AguiMessage;
     let messages = vec![
-        AguiMessage { role: "assistant".into(), content: Some("回答".into()) },
+        AguiMessage { role: "assistant".into(), content: vec![ContentBlock::Text { text: "回答".into() }] },
     ];
-    let text = messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.clone());
+    let text = messages.iter().rev().find(|m| m.role == "user");
     assert!(text.is_none());
 }
 

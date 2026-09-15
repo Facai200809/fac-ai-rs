@@ -825,9 +825,10 @@ impl LoopEngine {
         message_id
     }
 
-    /// 迭代式递归扫描 workspace（排除 `.agents` 目录），返回白名单文件清单（按相对路径排序）
+    /// 迭代式递归扫描 workspace（排除 `.agents` 与 `uploads` 目录），返回白名单文件清单（按相对路径排序）
     ///
     /// - 跳过 `.agents/`：绑定技能沙箱等系统文件不计入产物（ADR-028 决策 5 修订）
+    /// - 跳过 `uploads/`：用户经 POST /upload 上传的输入材料，非 agent 产物（ADR-053）
     /// - 仅收集 [`is_allowed_display_artifact_extension`] 白名单类型文件（展示侧：排除 ts/tsx/js/py/pyc 脚本类，ADR-044）
     /// - 不存在的目录 / 无权限目录静默跳过（不阻断 batch 收口）
     /// - 用显式栈迭代（避免 async 递归的 Box 未来），结果排序保证遍历顺序确定（测试可断言）
@@ -845,6 +846,10 @@ impl LoopEngine {
                 let name = name.to_string_lossy();
                 // 跳过 .agents 内部（绑定技能沙箱等系统文件不计产物）
                 if name == ".agents" {
+                    continue;
+                }
+                // 跳过 uploads/（用户经 POST /upload 上传的输入材料，非 agent 产物，ADR-053）
+                if name == "uploads" {
                     continue;
                 }
                 let path = entry.path();

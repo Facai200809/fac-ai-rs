@@ -69,7 +69,7 @@ pub fn create_agui_sse_stream(
 
     tokio::spawn(async move {
         // 1) 订阅建立 → 注入订阅就绪 RAW 事件（ADR-026，尽力而为）
-        let ready = subscription_ready_raw(conversation_id);
+        let ready = subscription_ready_raw(conversation_id.into());
         let _ = tx
             .send(Ok(Event::default().data(
                 serde_json::to_string(&ready).unwrap_or_default(),

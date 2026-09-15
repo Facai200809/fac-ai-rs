@@ -11,6 +11,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::shared::schema::chat::ContentBlock;
+
 /// 订阅就绪确认事件的内层 type（ADR-026）
 ///
 /// Gateway GET /chat/stream 建立 Redis 订阅后注入的 RAW 事件内层 type，
@@ -30,7 +32,7 @@ pub const SUBSCRIPTION_READY_EVENT_TYPE: &str = "subscription-ready";
 /// 就绪事件不携带 `sequence` / `sessionId` / `turn` 扩展字段——它是订阅通道的
 /// 首事件（先于任何 run 事件），前端按到达顺序消费即可；若强行编 sequence 会与
 /// sink 侧 `AtomicU64::new(0)` 起始序号（RUN_STARTED 为 0）冲突，破坏严格排序器。
-pub fn subscription_ready_raw(conversation_id: i64) -> AguiEvent {
+pub fn subscription_ready_raw(conversation_id: crate::shared::schema::SnowflakeId) -> AguiEvent {
     AguiEvent::Raw {
         event: serde_json::json!({
             "type": SUBSCRIPTION_READY_EVENT_TYPE,
@@ -310,14 +312,41 @@ pub struct RunAgentInput {
     pub resume: Option<Vec<ResumeEntry>>,
 }
 
-/// AG-UI 消息（简化版，只需提取文本内容）
+/// AG-UI 消息（ADR-053 改造：content 支持块数组，向后兼容旧纯字符串格式）
+///
+/// `content` 接受两种形态（serde untagged 自动分发）：
+/// - 旧格式：纯字符串 `"帮我分析这个文件"` → 包装为 `[Text { text }]`
+/// - 新格式：块数组 `[{type:"text",text:"..."},{type:"file",path:"uploads/xxx.md"}]` → 原样
+/// 空字符串 → 空 `Vec`。缺省字段 → 空 `Vec`。
+/// 用户上传文件场景：把 POST /upload 返回的相对路径放进 file 块，AI 据此调 read_file 读取。
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct AguiMessage {
     /// 消息角色（user / assistant / system / ...）
     pub role: String,
-    /// 文本内容（可空——assistant 可只带 toolCalls）
-    #[serde(default)]
-    pub content: Option<String>,
+    /// 消息内容块（兼容字符串 / 块数组两种 wire 形态）
+    #[serde(default, deserialize_with = "deserialize_content")]
+    pub content: Vec<ContentBlock>,
+}
+
+/// 兼容反序列化：`content` 既可能是旧版纯字符串，也可能是新版块数组。
+fn deserialize_content<'de, D>(deserializer: D) -> Result<Vec<ContentBlock>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum ContentWrapper {
+        /// 旧格式：纯字符串
+        Text(String),
+        /// 新格式：内容块数组
+        Blocks(Vec<ContentBlock>),
+    }
+
+    Ok(match ContentWrapper::deserialize(deserializer)? {
+        ContentWrapper::Text(s) if s.is_empty() => Vec::new(),
+        ContentWrapper::Text(s) => vec![ContentBlock::Text { text: s }],
+        ContentWrapper::Blocks(blocks) => blocks,
+    })
 }
 
 /// AG-UI 中断恢复条目（对应 RUN_FINISHED.outcome.interrupts 的 resume 回复）

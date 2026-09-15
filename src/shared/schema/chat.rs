@@ -60,6 +60,17 @@ pub enum ContentBlock {
         #[serde(default)]
         size: String,
     },
+    /// 用户上传文件引用块（ADR-053）
+    ///
+    /// 仅存储 workspace 相对路径（如 "uploads/report.md"），**不嵌入文件内容**。
+    /// 用户先经 POST /upload 上传文件落盘到会话工作空间 uploads/ 目录，再把相对路径
+    /// 放进消息的 file 块；构建 LLM 上下文时转成提示文本引导模型调用 read_file 读取
+    /// （区别于 Artifact 块——后者是 agent 产物、不进 LLM 上下文）。
+    /// 序列化 tag = `file`：`{ "type": "file", "path": "uploads/xxx.md" }`
+    File {
+        /// workspace 相对路径（conv-{id}/ 下，即 "uploads/xxx.md"）
+        path: String,
+    },
 }
 
 /// 消息角色
@@ -153,6 +164,16 @@ impl Message {
         Self {
             role: MessageRole::User,
             content: vec![ContentBlock::Text { text: text.into() }],
+            batch: None,
+            turn: None,
+        }
+    }
+
+    /// 用户消息（多个内容块，如 text + file 混合；ADR-053 用户上传文件场景）
+    pub fn user_content(blocks: Vec<ContentBlock>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: blocks,
             batch: None,
             turn: None,
         }
@@ -431,6 +452,21 @@ pub struct UpdateMessageRequest {
     pub role: Option<String>,
     pub content: Option<Vec<ContentBlock>>,
     pub token_count: Option<i32>,
+}
+
+/// 用户文件上传响应（POST /upload/{conversation_id}，ADR-053）
+///
+/// 前端得到 `path`（workspace 相对路径，如 `uploads/report.md`）后，
+/// 在 POST /chat 消息的 file 块中引用该路径，AI 据此调 read_file 读取分析。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadFileResponse {
+    /// workspace 相对路径（前端放入消息 file 块的 path 字段）
+    pub path: String,
+    /// 原始文件名（清洗后 basename）
+    pub filename: String,
+    /// 文件大小智能单位字符串（如 "50B" / "32K" / "64M"）
+    pub size: String,
 }
 
 /// 创建对话请求

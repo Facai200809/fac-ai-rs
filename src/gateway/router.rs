@@ -15,7 +15,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::gateway::handler::business::{
     agent, auth, chat, conversation, group, llm, log, mcp, media, memory, message, skill, tenant,
-    user,
+    upload, user,
 };
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::auth::role_auth;
@@ -23,7 +23,7 @@ use crate::gateway::middleware::jwt::jwt_auth;
 use crate::gateway::AppState;
 use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
-    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery,
+    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery, UploadFileResponse,
 };
 use crate::shared::schema::llm::ModelOption;
 use crate::shared::schema::mcp::McpApiDTO;
@@ -81,6 +81,14 @@ pub fn build_router(state: AppState) -> Router {
     router = router.route(
         "/media/{conversation_id}/{*path}",
         axum::routing::get(media::get_media),
+    );
+
+    // user 文件上传独立路由（multipart/form-data，不经过 Endpoint 框架）
+    // ADR-053：POST /upload/{conversation_id} 上传文件到会话工作空间 uploads/ 目录，
+    // 返回 workspace 相对路径供 chat file 块引用
+    router = router.route(
+        "/upload/{conversation_id}",
+        axum::routing::post(upload::upload_file),
     );
 
     // llm 独立路由：GET /models（登录用户可见的三字段精简列表，不走 /llm 超管前缀，
@@ -393,14 +401,36 @@ fn agent_mcps_get_doc() {}
 )]
 fn models_list_doc() {}
 
+// upload::upload_file 的 OpenAPI 文档存根（multipart：无 JSON 请求体 schema）
+#[allow(dead_code)] // 仅由 utoipa 宏在编译期消费
+#[utoipa::path(
+    post,
+    path = "/upload/{conversation_id}",
+    tag = "upload",
+    operation_id = "upload_file",
+    description = "上传用户文件到会话工作空间 uploads/ 目录（multipart/form-data，字段：file，单个文件）。返回 workspace 相对路径（如 uploads/report.md），前端将其放入 POST /chat 消息的 file 块（content: [{type:'file', path}]），AI 据此调 read_file 工具读取分析（ADR-053）。鉴权=JWT+会话归属（管理员豁免）；安全=扩展名白名单+越界防护+10MB 上限+重名防覆盖。",
+    params(
+        ("conversation_id" = i64, Path, description = "会话 ID（雪花 ID 十进制）"),
+    ),
+    responses(
+        (status = 200, description = "上传成功，返回 workspace 相对路径", body = UploadFileResponse, content_type = "application/json"),
+        (status = 422, description = "参数错误：缺文件 / 文件过大 / 扩展名不在白名单 / multipart 解析失败"),
+        (status = 401, description = "未登录或无权上传到该 conversation"),
+        (status = 404, description = "conversation 不存在"),
+        (status = 500, description = "落盘失败（创建目录 / 写入文件）"),
+    ),
+    security(("bearer_jwt" = []))
+)]
+fn upload_file_doc() {}
+
 /// 框架承载不了的接口独立 OpenAPI spec——聚合上述文档存根。
 ///
 /// `skill` / `agent` tag 已由对应 Namespace 发出，这里不再重复声明，避免合并后 tags 列表出现同名重复项。
 /// `llm` tag 由 /llm Namespace 发出，此处复用不重复声明。
 #[derive(OpenApiDerive)]
 #[openapi(
-    paths(skill_upload_doc, skill_preview_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc),
-    components(schemas(SkillImportAcceptResponse, SkillPreviewResponse, SkillApiDTO, McpApiDTO, ModelOption))
+    paths(skill_upload_doc, skill_preview_doc, agent_skills_get_doc, agent_mcps_get_doc, models_list_doc, upload_file_doc),
+    components(schemas(SkillImportAcceptResponse, SkillPreviewResponse, SkillApiDTO, McpApiDTO, ModelOption, UploadFileResponse))
 )]
 struct FallbackOpenApi;
 

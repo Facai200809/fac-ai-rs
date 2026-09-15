@@ -27,4 +27,7 @@ pub mod conversation_create_agent_binding;
 pub mod skill_import_smoke;
 
 #[cfg(test)]
+pub mod upload_file_smoke;
+
+#[cfg(test)]
 pub mod mcp_sse_smoke;

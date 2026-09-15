@@ -749,6 +749,11 @@ pub(crate) fn convert_blocks_to_parts(blocks: &[ContentBlock]) -> Vec<ContentPar
             ContentBlock::Reasoning { reasoning } => {
                 ContentPart::ReasoningContent(reasoning.clone())
             }
+            // ADR-053：用户上传文件引用块——不嵌入内容，转为提示文本引导模型调用 read_file
+            // （File 块必须进入上下文，区别于下方被过滤的 Artifact 块）
+            ContentBlock::File { path } => ContentPart::Text(format!(
+                "[用户附带了文件: {path}，请使用 read_file 工具读取该文件内容后进行分析]"
+            )),
             // 已被上方 filter 剔除，不可达（保持 exhaustive match 完整性）
             ContentBlock::Artifact { .. } => unreachable!("Artifact 块已在过滤中剔除"),
         })
