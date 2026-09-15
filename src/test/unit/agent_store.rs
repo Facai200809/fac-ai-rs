@@ -405,3 +405,75 @@ async fn checkpoint空paths不改变列() {
 
     cleanup(&db, conv_id).await;
 }
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn load_recent_messages_同毫秒tool结果按id决胜保证assistant在前() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+    let ctx = ConversationContext::new(db.clone(), conv_id)
+        .await
+        .expect("ConversationContext::new 失败");
+
+    // 构造同 batch(1)/turn(0)/created_at 的 (assistant, tool) 对：
+    // assistant 先 insert（id 更小），tool 结果后 insert（id 更大）。
+    // 若排序缺少 id 决胜键，DB 按 created_at 只读一行时物理序不确定，tool 可能被读在 assistant 前；
+    // 修复后必须严格 assistant 在前。
+    let assistant_content = serde_json::json!([{
+        "type": "tool_use", "id": "call_1", "name": "web_search", "input": {"query": "x"}
+    }]);
+    let tool_content = serde_json::json!([{
+        "type": "tool_result", "content": "result", "is_error": false, "tool_use_id": "call_1"
+    }]);
+
+    let now = crate::shared::models::base::now_millis();
+    // 直接 ActiveModel 写入，显式控制 created_at 相同；insert 时 id 仍按雪花递增
+    message::ActiveModel {
+        tenant_id: Set(0),
+        conversation_id: Set(conv_id),
+        role: Set("assistant".into()),
+        content: Set(assistant_content),
+        token_count: Set(None),
+        batch: Set(Some(1)),
+        turn: Set(Some(0)),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("插入 assistant 消息失败");
+    message::ActiveModel {
+        tenant_id: Set(0),
+        conversation_id: Set(conv_id),
+        role: Set("tool".into()),
+        content: Set(tool_content),
+        token_count: Set(None),
+        batch: Set(Some(1)),
+        turn: Set(Some(0)),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("插入 tool 消息失败");
+
+    let messages = crate::agent::store::load_recent_messages(&db, conv_id, 10)
+        .await
+        .expect("load_recent_messages 失败");
+    // 过滤掉系统/用户消息后，同 (batch,turn) 内应是 assistant 在前、tool 在后
+    let pair: Vec<&Message> = messages.iter().filter(|m| m.batch == Some(1)).collect();
+    assert_eq!(pair.len(), 2, "应恢复出 assistant 与 tool 两条消息");
+    assert!(
+        matches!(pair[0].role, MessageRole::Assistant),
+        "同毫秒下 assistant 应排在 tool 之前（id 决胜）"
+    );
+    assert!(
+        matches!(pair[1].role, MessageRole::Tool),
+        "tool 结果应紧随对应 assistant 之后"
+    );
+
+    cleanup(&db, conv_id).await;
+}
