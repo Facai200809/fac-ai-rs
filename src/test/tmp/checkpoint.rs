@@ -73,6 +73,7 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
         total_turns: turn,
         cost_usd: cost,
         state: None,
+        summary: None,
     }
 }
 

@@ -12,15 +12,15 @@
 //! - 不同操作对身份的依赖不同：save_msg 只需 tenant_id，save_memory 还需 user_id
 
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter,
-    QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, ExprTrait,
+    QueryFilter, QueryOrder, Set,
 };
 
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::db::operator;
 use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution};
 use crate::shared::models::base;
-use crate::shared::models::chat::{conversation, message};
+use crate::shared::models::chat::{compaction_summary, conversation, message};
 use crate::shared::models::memory::{cold, hot, warm};
 use crate::shared::schema::chat::{
     ContentBlock, ConversationArtifact, Message, MessageRole,
@@ -73,6 +73,14 @@ pub struct ToolExecRecord {
     pub duration_ms: i64,
 }
 
+/// 本轮刚生成的压缩摘要草稿（ADR-052）
+///
+/// 仅触发压缩的当轮 `Some`；坐标复用 `CheckpointDelta.batch/turn`（压缩点坐标）。
+#[derive(Debug, Clone)]
+pub struct CompactionSummaryDraft {
+    pub summary: String,
+}
+
 /// 一轮 checkpoint 的写入载荷（LoopEngine 在 StepEnd 组装）
 #[derive(Debug, Clone)]
 pub struct CheckpointDelta {
@@ -94,6 +102,8 @@ pub struct CheckpointDelta {
     pub cost_usd: f64,
     /// 扩展状态（挂起调用清单等，演进重构步骤 4 使用）
     pub state: Option<serde_json::Value>,
+    /// 本轮刚生成的压缩摘要（None = 本轮未压缩；随本事务落 chat_compaction_summaries，ADR-052）
+    pub summary: Option<CompactionSummaryDraft>,
 }
 
 /// checkpoint 的对称读结果——崩溃恢复的执行现场
@@ -113,6 +123,19 @@ pub struct CheckpointRestore {
     pub state: Option<serde_json::Value>,
     /// 最近窗口消息（时间正序，不含首条 system）
     pub messages: Vec<Message>,
+    /// 该会话最后一条压缩摘要文本（None = 从未压缩；有值时含摘要点坐标收口，见 load_checkpoint）
+    pub summary: Option<String>,
+}
+
+/// 一条压缩摘要记录（读取结果，附压缩点坐标供重建分界用，ADR-052）
+#[derive(Debug, Clone)]
+pub(crate) struct CompactionSummaryRecord {
+    /// 压缩点批次
+    pub batch: i32,
+    /// 压缩点轮次（batch 内相对）
+    pub turn: i32,
+    /// 摘要文本
+    pub summary: String,
 }
 
 /// 冷/温记忆查询结果（MemoryInjector 只消费此结构做格式化）
@@ -443,6 +466,34 @@ impl ConversationContext {
                 .await?;
         }
 
+        // 6. 压缩摘要落库（同事务）：当轮刚生成摘要时按 (conversation_id, batch, turn) upsert
+        //    坐标复用 delta.batch / turn（触发当轮，ADR-052 决策 3）；多轮压缩分别留档，
+        //    同坐标幂等更新（防重放/异常重复）。与消息落盘同事务——压缩点坐标与该轮消息强一致。
+        if let Some(draft) = &delta.summary {
+            let existing = compaction_summary::Entity::find()
+                .filter(compaction_summary::Column::ConversationId.eq(self.conversation_id))
+                .filter(compaction_summary::Column::Batch.eq(delta.batch))
+                .filter(compaction_summary::Column::Turn.eq(delta.turn))
+                .filter(compaction_summary::Column::DeletedAt.is_null())
+                .one(&tx)
+                .await?;
+            if let Some(model) = existing {
+                let mut active: compaction_summary::ActiveModel = model.into();
+                active.summary = Set(draft.summary.clone());
+                compaction_summary::ActiveModel::update(active, &tx).await?;
+            } else {
+                let active = compaction_summary::ActiveModel {
+                    tenant_id: Set(self.tenant_id),
+                    conversation_id: Set(self.conversation_id),
+                    batch: Set(delta.batch),
+                    turn: Set(delta.turn),
+                    summary: Set(draft.summary.clone()),
+                    ..Default::default()
+                };
+                compaction_summary::ActiveModel::insert(active, &tx).await?;
+            }
+        }
+
         tx.commit().await?;
         Ok(())
     }
@@ -534,6 +585,26 @@ impl ConversationContext {
         })
     }
 
+    /// 读该会话最后一条压缩摘要（含压缩点坐标；None = 从未压缩）
+    ///
+    /// 按 batch / turn / id 三重降序取最新一条（多轮压缩分别留档，取坐标最大的一轮）。
+    /// 供 [`load_checkpoint`](Self::load_checkpoint) 计算重建分界坐标并注入摘要文本。
+    pub(crate) async fn load_last_summary(&self) -> anyhow::Result<Option<CompactionSummaryRecord>> {
+        let row = compaction_summary::Entity::find()
+            .filter(compaction_summary::Column::ConversationId.eq(self.conversation_id))
+            .filter(compaction_summary::Column::DeletedAt.is_null())
+            .order_by_desc(compaction_summary::Column::Batch)
+            .order_by_desc(compaction_summary::Column::Turn)
+            .order_by_desc(compaction_summary::Column::Id)
+            .one(&self.db)
+            .await?;
+        Ok(row.map(|m| CompactionSummaryRecord {
+            batch: m.batch,
+            turn: m.turn,
+            summary: m.summary,
+        }))
+    }
+
     /// 对称读——恢复最新 checkpoint（run 快照 + 最近窗口消息）
     ///
     /// 无快照（旧会话 / 首次运行）时返回默认执行现场（status=active、batch=0、turn=0、cost=0），
@@ -541,6 +612,10 @@ impl ConversationContext {
     ///
     /// batch 归一规则（ADR-006 兼容旧数据）：有快照时旧快照 `batch = 0` 归一为 1
     /// （旧数据视为 batch 1，后续新输入从 batch 2 起）；无快照保持 0（尚无输入，首次输入 = batch 1）。
+    ///
+    /// 摘要承接（ADR-052）：读最后一条压缩摘要，若有则把重建分界坐标 `(batch, turn)`
+    /// 交给 `load_recent_messages` —— 只拉摘要点之后的完整轮次，摘要文本随 `CheckpointRestore.summary`
+    /// 返回，供 `session.restore_from_snapshot` 写回 `Session.compaction_summary`。
     pub async fn load_checkpoint(
         &self,
         max_window_turns: usize,
@@ -552,8 +627,17 @@ impl ConversationContext {
             .one(&self.db)
             .await?;
 
-        let messages =
-            load_recent_messages(&self.db, self.conversation_id, max_window_turns).await?;
+        // 读最后一条摘要 → 计算重建分界坐标（无摘要 = None，走既有最近窗口）
+        let summary_row = self.load_last_summary().await?;
+        let cutoff = summary_row.as_ref().map(|r| (r.batch, r.turn));
+
+        let messages = load_recent_messages(
+            &self.db,
+            self.conversation_id,
+            max_window_turns,
+            cutoff,
+        )
+        .await?;
 
         Ok(CheckpointRestore {
             status: snap
@@ -566,6 +650,7 @@ impl ConversationContext {
             cost_usd: snap.as_ref().map(|s| s.cost_usd).unwrap_or(0.0),
             state: snap.and_then(|s| s.state),
             messages,
+            summary: summary_row.map(|r| r.summary),
         })
     }
 
@@ -700,18 +785,45 @@ pub(crate) fn truncate_json(v: &serde_json::Value, max_bytes: usize) -> serde_js
 ///    否则恢复序列可能出现 tool 先于其 tool_calls 声明，触发 LLM API 400
 ///    "Messages with role 'tool' must be a response to a preceding message with 'tool_calls'"）
 /// 首条 system 消息会被丢弃（调用方会注入新的 system_prompt）。
+///
+/// `cutoff`：重建分界坐标（ADR-052）——
+/// - `Some((sb, st))`：只拉摘要点之后的完整轮次（分界内所有轮整轮重放，不受 `max_window_turns`
+///   限制），取代"最近 N 轮窗口"；避免全量重建 + 长序列同毫秒错序 400。
+/// - `None`：走既有最近窗口（从未压缩会话，零行为变化）。
 pub(crate) async fn load_recent_messages(
     db: &DatabaseConnection,
     conversation_id: i64,
     max_window_turns: usize,
+    cutoff: Option<(i32, i32)>,
 ) -> anyhow::Result<Vec<Message>> {
     use std::collections::HashSet;
 
     // 1. 查询该 conversation 下所有未删除消息，按 batch DESC + turn DESC + created_at ASC + id ASC 排序
     //    （id 决胜键：assistant 与 tool 结果同毫秒落盘时，保证 assistant（id 更小）始终在前）
-    let all_rows: Vec<message::Model> = message::Entity::find()
+    let mut query = message::Entity::find()
         .filter(message::Column::ConversationId.eq(conversation_id))
-        .filter(message::Column::DeletedAt.is_null())
+        .filter(message::Column::DeletedAt.is_null());
+
+    // 分界过滤（有摘要时）：batch > sb；或 batch == sb 且 turn >= st（turn 为 NULL 的旧/用户消息
+    // 仅当所在 batch > sb 保留）。整轮收口落在分界内，配对数闭合，永不半途截断诱发 tool 孤儿。
+    let cutoff = match cutoff {
+        Some((sb, st)) => {
+            query = query.filter(
+                Condition::any()
+                    .add(message::Column::Batch.gt(sb))
+                    .add(
+                        Condition::all()
+                            .add(message::Column::Batch.eq(sb))
+                            .add(message::Column::Turn.is_not_null())
+                            .add(message::Column::Turn.gte(st)),
+                    ),
+            );
+            Some((sb, st))
+        }
+        None => None,
+    };
+
+    let all_rows: Vec<message::Model> = query
         .order_by_desc(message::Column::Batch)
         .order_by_desc(message::Column::Turn)
         .order_by_asc(message::Column::CreatedAt)
@@ -719,16 +831,26 @@ pub(crate) async fn load_recent_messages(
         .all(db)
         .await?;
 
-    // 2. 从最新消息向前扫描，收集最近 max_window_turns 个 distinct (batch, turn)
+    // 2. 收集待恢复坐标
     let mut coords_to_include = HashSet::new();
-    for row in &all_rows {
-        if let Some(t) = row.turn {
-            let coord = (row.batch, t);
-            if coords_to_include.len() < max_window_turns {
-                coords_to_include.insert(coord);
-            } else if !coords_to_include.contains(&coord) {
-                // 已收集足够的 distinct 坐标，且这是一个更早的坐标，停止
-                break;
+    if cutoff.is_some() {
+        // 有分界：分界内所有轮整轮重放（不再受 max_window_turns 限制）
+        for row in &all_rows {
+            if let Some(t) = row.turn {
+                coords_to_include.insert((row.batch, t));
+            }
+        }
+    } else {
+        // 无分界：从最新消息向前扫描，收集最近 max_window_turns 个 distinct (batch, turn)
+        for row in &all_rows {
+            if let Some(t) = row.turn {
+                let coord = (row.batch, t);
+                if coords_to_include.len() < max_window_turns {
+                    coords_to_include.insert(coord);
+                } else if !coords_to_include.contains(&coord) {
+                    // 已收集足够的 distinct 坐标，且这是一个更早的坐标，停止
+                    break;
+                }
             }
         }
     }

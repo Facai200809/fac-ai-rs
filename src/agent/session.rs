@@ -364,8 +364,10 @@ impl Session {
         history.extend(restore.messages);
         self.history = history;
 
-        // DB 恢复的是完整历史，清除压缩摘要（下一轮按完整历史重新评估是否需要压缩）
-        self.compaction_summary = None;
+        // 恢复压缩摘要（ADR-052）：load_checkpoint 已返回该会话最后一条摘要（分界后历史 + 摘要，
+        // 而非 DB 全量），写回 compaction_summary 供 ContextBuilder 注入 system，并在再次超阈值时
+        // 作为 prior_summary 承接。从未压缩的会话 restore.summary = None，保持既有行为。
+        self.compaction_summary = restore.summary.clone();
     }
 
     /// 获取最近一条 user 消息的文本内容（任务锚点来源）

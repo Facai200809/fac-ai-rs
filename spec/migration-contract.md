@@ -81,6 +81,8 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260903_000001 | `m20260903_000001_skill_import_jobs.rs` | 增量：技能导入异步队列（ADR 决策），建 `skill_import_jobs` 表（含固定四字段 + `user_id` / `status` / `filename` / `staging_zip_path` / `description` / `skill_name` / `file_count` / `error_message` / `claimed_at` / `completed_at`，承接 zip 压缩包异步解压校验、落库 `agent_skills`）+ 1 条复合索引 `idx_skill_import_jobs_status`（`status` + `created_at`，队列领取最早 pending） |
 | m20260908_000001 | `m20260908_000001_agent_skills_allowed_tools.rs` | 增量：`agent_skills` 新增 `allowed_tools` JSONB 列（可空，激活期间允许使用的工具白名单字符串数组，`NULL` = 未声明按默认策略；前端表单 create / preview / update 维护，ADR-040）+ 无新索引 |
 
+| m20260915_000001 | `m20260915_000001_chat_compaction_summaries.rs` | 增量：上下文摘要压缩持久化（ADR-052），建 `chat_compaction_summaries` 表（含固定四字段 + `conversation_id` / `batch`（压缩点批次）/ `turn`（压缩点轮次）/ `summary`（摘要文本，LLM 压缩产物））+ 1 条会话维度索引 `idx_compaction_summaries_conv`（`conversation_id`）+ 1 条复合唯一索引 `uq_compaction_summaries_conv_turn`（`conversation_id` + `batch` + `turn`，压缩点幂等防重） |
+
 ### 初始迁移（m000001）覆盖范围
 
 - 全部 11 张表的 `CREATE TABLE`

@@ -176,15 +176,29 @@ pub(crate) fn extract_last_user_message(history: &ConversationHistory) -> Option
 /// 由调用方存储到 `Session.compaction_summary`（不能拼进 system 消息——
 /// ContextBuilder 每轮覆盖 system 消息会导致摘要在下一 turn 丢失）。
 ///
+/// `prior_summary`：上一次压缩生成的摘要（`session.compaction_summary`），需纳入本次
+/// 压缩输入，防止多轮压缩历史连续性断裂（ADR-052 决策 4）。它此前不在 `history` 中：
+/// 旧摘要在 `compaction_summary` 而非 system 消息，故须经本参数显式补位。
 /// `provider`：用于生成摘要的 LLM（通常与主推理 Provider 相同）。
 /// `base_prompt`：原始 system prompt 的角色定义部分，作为压缩后 history 的首条 system 消息。
 pub async fn compact_history(
     history: &ConversationHistory,
     provider: &dyn LlmProvider,
     base_prompt: &str,
+    prior_summary: Option<&str>,
 ) -> anyhow::Result<(ConversationHistory, String)> {
     let last_user = extract_last_user_message(history);
     let serialized = serialize_history_for_summary(history);
+
+    // 若存在上次摘要，作为独立前置段落拼入 LLM 摘要输入，再接（序列化后的）后续对话
+    // （history[0] 是 system(base)，serialize 会跳过；上次摘要在 compaction_summary、
+    //   不同步在 system 里，须单独在此补位承接）
+    let summary_input = match prior_summary {
+        Some(prev) => format!(
+            "--- 此前已摘要的历史 ---\n{prev}\n--- 摘要之后的对话 ---\n{serialized}"
+        ),
+        None => serialized,
+    };
 
     let summary_prompt = format!(
         r#"你是一个对话摘要助手。请将以下对话历史浓缩为一条简洁的 system 消息，保留：
@@ -196,7 +210,7 @@ pub async fn compact_history(
 要求：中文回答，不超过 2000 字，直接输出摘要内容（不要加"摘要："等前缀）。
 
 --- 对话历史 ---
-{serialized}
+{summary_input}
 --- 历史结束 ---"#
     );
 

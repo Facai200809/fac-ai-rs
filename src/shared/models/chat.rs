@@ -68,3 +68,37 @@ pub mod message {
         Tenant,
     }
 }
+
+/// 上下文压缩摘要表——压缩产物落库留档（ADR-052）
+///
+/// 每 `(conversation_id, batch, turn)` 一条，标记压缩点坐标；多次压缩分别留档，
+/// 重建时取最后一条摘要并从压缩点之后的完整轮次拉取真实消息。
+pub mod compaction_summary {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("chat_compaction_summaries", {
+        conversation_id: i64,
+        /// 压缩点批次（触发压缩那一轮的 batch）
+        batch: i32,
+        /// 压缩点轮次（触发压缩那一轮的 turn）
+        turn: i32,
+        /// 摘要文本（LLM 压缩产物）
+        summary: String,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::conversation::Entity",
+            from = "Column::ConversationId",
+            to = "super::conversation::Column::Id"
+        )]
+        Conversation,
+        #[sea_orm(
+            belongs_to = "crate::shared::models::system::tenant::Entity",
+            from = "Column::TenantId",
+            to = "crate::shared::models::system::tenant::Column::Id"
+        )]
+        Tenant,
+    }
+}

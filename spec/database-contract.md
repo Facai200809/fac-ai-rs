@@ -100,6 +100,7 @@
 |------|------|----------|
 | `chat_conversations` | 多租户 | `user_id`, `title`, `model_id`（bigint，可空；`NULL`/`0` = 未绑定 → 走 `llm_models.is_default` 兜底，ADR-033 决策 5/6；对应原字符串 `model`，存量值已丢弃不回填）, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifacts`（JSONB，默认 `'[]'` 空数组，会话级产物索引——数组元素 `{path, suffix, size}`，对齐 artifact 事件字段；由 batch 末 workspace walker 以合并后全量覆盖落库，ADR-028 决策 5 修订 + ADR-034 + ADR-037）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
+| `chat_compaction_summaries` | 多租户 | `conversation_id`, `batch`（压缩点批次）, `turn`（压缩点轮次）, `summary`（摘要文本，LLM 压缩产物） —— 压缩摘要落库留档（ADR-052）；每 `(conversation_id, batch, turn)` 一条（唯一约束），多次压缩分别留档，重建取最后一条摘要并从压缩点之后的完整轮次拉取真实消息 |
 
 #### `chat_conversations.status` 值域
 
@@ -184,6 +185,8 @@
 | `chat_conversations` | `agent_id`（`idx_chat_conversations_agent`，ADR-031） |
 | `chat_messages` | `conversation_id` |
 | `chat_messages` | `tenant_id` |
+| `chat_compaction_summaries` | `conversation_id` |
+| `chat_compaction_summaries` | `conversation_id`, `batch`, `turn`（唯一，`uq_compaction_summaries_conv_turn`） |
 | `mem_cold` | `entity_id`, `entity_type`（复合） |
 | `mem_cold` | `tenant_id` |
 | `mem_warm` | `entity_id`, `entity_type`（复合） |

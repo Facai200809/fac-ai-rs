@@ -149,6 +149,10 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
   - 压缩失败时仅 warn 日志，不中断 loop（宁可用未压缩历史继续，也不能崩溃）。
 
+  - **摘要持久化（ADR-052）**：压缩产物 **MUST** 随触发压缩当轮的 StepEnd `checkpoint()` 同事务落库到 `chat_compaction_summaries`，坐标复用当轮 `(batch, turn)`；同 `(conversation_id, batch, turn)` 幂等更新（唯一约束）。非压缩轮 **MUST** 传 `summary = None`，不重复落旧摘要。
+
+  - **压缩连续性（ADR-052 决策 4）**：`compact_history` **MUST** 把上一次压缩摘要（`Session.compaction_summary`）作为 `prior_summary` 纳入本次压缩输入，保证多轮压缩历史连续性不断裂。
+
   - **不再使用滑动窗口裁剪**（`trim_to_window` / `prune_orphaned_tool_results` 已废弃）：窗口裁剪按 turn 坐标截断消息会导致 tool\_call / tool\_result 配对断裂，触发 LLM API 400 错误。
 
 ### 恢复语义（checkpoint 对称读）
@@ -157,7 +161,11 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 - 旧快照 `batch = 0` **MUST** 归一为 batch 1（旧数据视为 batch 1，后续新输入从 batch 2 起）；无快照保持 0（首次输入 = batch 1）。
 
-- `restore_from_snapshot()` **MUST** 将 batch / turns / total\_turns / cost\_usd 全部还原到 `Budget`。
+- **摘要承接恢复（ADR-052）**：`load_checkpoint()` **MUST** 读该会话最后一条压缩摘要（`load_last_summary`，按 batch/turn/id 降序取最新），若有则把分界坐标 `(batch, turn)` 交给 `load_recent_messages` —— **MUST** 只拉摘要点之后的完整轮次（`batch > sb`，或 `batch == sb && turn >= st`），摘要文本随 `CheckpointRestore.summary` 返回。
+
+- `restore_from_snapshot()` **MUST** 将 batch / turns / total\_turns / cost\_usd 全部还原到 `Budget`，并将 `CheckpointRestore.summary` 写回 `Session.compaction_summary`（取代清空）。从未压缩的会话 `summary = None`，保持全量恢复。
+
+- 分界后任务锚点可能为空（摘要点前 batch 内的最新 user 输入被摘要承接，ADR-052 决策 6 取舍），恢复逻辑 **MUST NOT** 据此视为 bug。
 
 ### 首轮 batch 自动标题（ADR-023）
 
@@ -635,9 +643,9 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
 
-- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_usd / state）。产物不随 checkpoint 写（ADR-037：产物由 batch 末 workspace walker 单独落盘）。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_usd / state）、压缩摘要（`summary`，仅压缩当轮 `Some`）。产物不随 checkpoint 写（ADR-037：产物由 batch 末 workspace walker 单独落盘）。
 
-- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态；任一失败 **MUST** 整体回滚。（`chat_conversations.artifacts` 不再由 checkpoint 维护，改由 walker 的 `persist_artifact_batch` 单事务全量覆盖，ADR-037。）
+- `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（压缩当轮）`chat_compaction_summaries`；任一失败 **MUST** 整体回滚。（`chat_conversations.artifacts` 不再由 checkpoint 维护，改由 walker 的 `persist_artifact_batch` 单事务全量覆盖，ADR-037。）
 
 - `chat_conversations.total_turns` **MUST** 始终写会话级累计值（`Budget.total_turns`），语义不随 turn 归零变化。
 
