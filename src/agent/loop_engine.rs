@@ -21,7 +21,9 @@ use crate::agent::external::mcp::McpRuntimeConfig;
 use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest};
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
-use crate::agent::store::{CheckpointDelta, ConversationContext, ToolExecRecord};
+use crate::agent::store::{
+    CheckpointDelta, CompactionSummaryDraft, ConversationContext, ToolExecRecord,
+};
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
 use crate::shared::schema::chat::{
@@ -391,7 +393,7 @@ impl LoopEngine {
                     }
                 }
                 // conversation/snapshot → stopped（唯一写入口 checkpoint）
-                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None, None).await?;
                 return Ok(LoopOutcome::Stopped { partial: None });
             }
         }
@@ -428,6 +430,7 @@ impl LoopEngine {
                             total_turns: session.budget.total_turns as i32,
                             cost_usd: session.budget.cost_usd,
                             state: None,
+                            summary: None,
                         })
                         .await;
                 }
@@ -639,6 +642,7 @@ impl LoopEngine {
                         total_turns,
                         cost_usd: cost,
                         state: None,
+                        summary: None,
                     })
                     .await?;
             }
@@ -689,10 +693,12 @@ impl LoopEngine {
     /// `[system(base_prompt), user(最新输入)]`，摘要存入 `session.compaction_summary`
     /// 由 ContextBuilder 每轮注入 system prompt（防止 ContextBuilder 覆盖 system 消息时丢失摘要）。
     ///
-    /// 压缩失败时仅 warn 日志，不中断 loop（宁可用未压缩的历史继续，也不能崩溃）。
-    async fn maybe_compact(&self, session: &mut Session) -> anyhow::Result<()> {
+    /// 返回本轮是否发生了压缩（true = 生成了新摘要，需随当轮 checkpoint 落库）。仅当
+    /// 本轮 `did_compact=true` 时 `persist_step` 才携带摘要草稿，否则不重复落旧摘要。
+    /// 失败（Err 分支）返回 false：回退未压缩历史，不落摘要，保持既有行为。
+    async fn maybe_compact(&self, session: &mut Session) -> anyhow::Result<bool> {
         if !compactor::needs_compaction(&session.history, self.compaction_threshold) {
-            return Ok(());
+            return Ok(false);
         }
 
         let est_tokens = compactor::estimate_history_tokens(&session.history);
@@ -706,7 +712,14 @@ impl LoopEngine {
         // 避免把工具清单 / 记忆段等动态内容固化进压缩后的 system 消息
         let base_prompt = &self.context_builder.base_prompt_str();
 
-        match compactor::compact_history(&session.history, self.provider.as_ref(), base_prompt).await {
+        match compactor::compact_history(
+            &session.history,
+            self.provider.as_ref(),
+            base_prompt,
+            session.compaction_summary.as_deref(),
+        )
+        .await
+        {
             Ok((new_history, summary_text)) => {
                 let new_tokens = compactor::estimate_history_tokens(&new_history);
                 tracing::info!(
@@ -717,15 +730,16 @@ impl LoopEngine {
                 );
                 session.history = new_history;
                 session.compaction_summary = Some(summary_text);
+                Ok(true)
             }
             Err(e) => {
                 tracing::warn!(
                     error = %format!("{e:#}"),
                     "上下文压缩失败，继续使用未压缩历史"
                 );
+                Ok(false)
             }
         }
-        Ok(())
     }
 
     /// StepEnd 持久化（演进重构步骤 3）——唯一写入口 `checkpoint()` 的薄封装
@@ -742,6 +756,7 @@ impl LoopEngine {
         artifacts: Vec<ConversationArtifact>,
         status: &'static str,
         state: Option<serde_json::Value>,
+        summary: Option<CompactionSummaryDraft>, // 本轮刚生成的压缩摘要（None = 未压缩）
     ) -> anyhow::Result<()> {
         if let Some(ref store) = self.store {
             let delta = CheckpointDelta {
@@ -754,6 +769,7 @@ impl LoopEngine {
                 total_turns: session.budget.total_turns as i32,
                 cost_usd: session.budget.cost_usd,
                 state,
+                summary,
             };
             store.checkpoint(&delta).await?;
             // ADR-049：turn 已落库（checkpoint）成功之后，删除当前单 turn 未落盘事件流。
@@ -1052,7 +1068,7 @@ impl LoopEngine {
             None
         };
         let status = if still_suspended { "waiting" } else { "running" };
-        self.persist_step(session, messages, execs, Vec::new(), status, state)
+        self.persist_step(session, messages, execs, Vec::new(), status, state, None)
             .await?;
 
         // 消费决策（软删）
@@ -1082,7 +1098,7 @@ impl LoopEngine {
             // （首轮即停时用户消息不能丢）；次轮起 seed_messages 已空，幂等无害。
             if self.cancel_requested() {
                 let delta = std::mem::take(&mut seed_messages);
-                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None, None).await?;
                 return Ok(LoopOutcome::Stopped { partial: None });
             }
 
@@ -1157,6 +1173,7 @@ impl LoopEngine {
                         Vec::new(), // 本轮产物路径（LLM 失败兜底：无新产物登记）
                         "failed",
                         None,
+                        None,
                     )
                     .await?;
 
@@ -1214,7 +1231,7 @@ impl LoopEngine {
                 // turn 计数照常递增（计划 06 设计要点 4：停止收口不依赖成本——
                 // 成本 0 但 turn 计数不跳过，会话级 total_turns 不因停止而漏记）
                 session.consume_turn(0.0);
-                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None).await?;
+                self.persist_step(session, delta, Vec::new(), Vec::new(), "stopped", None, None).await?;
                 return Ok(LoopOutcome::Stopped {
                     partial: response.text,
                 });
@@ -1260,6 +1277,7 @@ impl LoopEngine {
                     Vec::new(),
                     "running",
                     None,
+                    None,
                 )
                 .await?;
                 return Ok(LoopOutcome::Completed {
@@ -1275,6 +1293,7 @@ impl LoopEngine {
                     delta_execs,
                     Vec::new(),
                     "running",
+                    None,
                     None,
                 )
                 .await?;
@@ -1293,6 +1312,7 @@ impl LoopEngine {
                     delta_execs,
                     Vec::new(),
                     "running",
+                    None,
                     None,
                 )
                 .await?;
@@ -1346,6 +1366,7 @@ impl LoopEngine {
                     Vec::new(),
                     "waiting",
                     Some(serde_json::json!({ "suspended_calls": suspended_calls })),
+                    None,
                 )
                 .await?;
                 return Ok(LoopOutcome::Suspended { text, suspended_calls });
@@ -1441,12 +1462,14 @@ impl LoopEngine {
 
                         // StepEnd checkpoint：finish 轮 assistant + tool_result（+ 兜底物化消息）全量落库
                         // status = "running"（与 EndTurn 路径一致）；最终 "completed" 由 run_core 末尾 checkpoint 落
+                        // finish 在压缩检查（见下）之前 return，不触发压缩，摘要恒为 None
                         self.persist_step(
                             session,
                             delta_messages,
                             delta_execs,
                             Vec::new(),
                             "running",
+                            None,
                             None,
                         )
                         .await?;
@@ -1457,10 +1480,21 @@ impl LoopEngine {
             }
 
             // ── 上下文压缩检查（每 turn 结束后）──
-            // 预估 session.history token 数，超阈值时调 LLM 摘要压缩
-            self.maybe_compact(session).await?;
+            // 预估 session.history token 数，超阈值时调 LLM 摘要压缩；
+            // 返回是否本次发生了压缩（did_compact=true → 新摘要随当轮 checkpoint 落库）
+            let did_compact = self.maybe_compact(session).await?;
 
             // ── StepEnd checkpoint（唯一写入口）──
+            // 仅压缩当轮携带摘要草稿（summary ∈ CheckpointDelta.summary），非压缩轮传 None，
+            // 不重复落旧摘要（session.compaction_summary 恢复来的旧值不在此落库）
+            let summary_draft = if did_compact {
+                session
+                    .compaction_summary
+                    .clone()
+                    .map(|s| CompactionSummaryDraft { summary: s })
+            } else {
+                None
+            };
             self.persist_step(
                 session,
                 delta_messages,
@@ -1468,6 +1502,7 @@ impl LoopEngine {
                 Vec::new(),
                 "running",
                 None,
+                summary_draft,
             )
             .await?;
         }

@@ -38,6 +38,7 @@ pub mod m20260826_000001_llm_resources;
 pub mod m20260826_000002_artifacts_jsonb;
 pub mod m20260903_000001_skill_import_jobs;
 pub mod m20260908_000001_agent_skills_allowed_tools;
+pub mod m20260915_000001_chat_compaction_summaries;
 
 use sea_orm_migration::prelude::*;
 
@@ -70,6 +71,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260826_000002_artifacts_jsonb::Migration),
             Box::new(m20260903_000001_skill_import_jobs::Migration),
             Box::new(m20260908_000001_agent_skills_allowed_tools::Migration),
+            Box::new(m20260915_000001_chat_compaction_summaries::Migration),
         ]
     }
 }

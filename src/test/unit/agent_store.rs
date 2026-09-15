@@ -131,6 +131,7 @@ fn batch_delta() -> CheckpointDelta {
         total_turns: 5,
         cost_usd: 0.03,
         state: None,
+        summary: None,
     }
 }
 
@@ -324,6 +325,7 @@ fn artifact_delta(paths: Vec<&str>) -> CheckpointDelta {
         total_turns: 1,
         cost_usd: 0.0,
         state: None,
+        summary: None,
     }
 }
 
@@ -460,7 +462,7 @@ async fn load_recent_messages_同毫秒tool结果按id决胜保证assistant在�
     .await
     .expect("插入 tool 消息失败");
 
-    let messages = crate::agent::store::load_recent_messages(&db, conv_id, 10)
+    let messages = crate::agent::store::load_recent_messages(&db, conv_id, 10, None)
         .await
         .expect("load_recent_messages 失败");
     // 过滤掉系统/用户消息后，同 (batch,turn) 内应是 assistant 在前、tool 在后
@@ -474,6 +476,86 @@ async fn load_recent_messages_同毫秒tool结果按id决胜保证assistant在�
         matches!(pair[1].role, MessageRole::Tool),
         "tool 结果应紧随对应 assistant 之后"
     );
+
+    cleanup(&db, conv_id).await;
+}
+
+/// 直接写一条消息（显式控制坐标与 created_at，供分界排序回归用）
+async fn insert_msg(
+    db: &sea_orm::DatabaseConnection,
+    conv_id: i64,
+    role: &str,
+    content: serde_json::Value,
+    batch: Option<i32>,
+    turn: Option<i32>,
+    created_at: i64,
+) {
+    message::ActiveModel {
+        tenant_id: Set(0),
+        conversation_id: Set(conv_id),
+        role: Set(role.into()),
+        content: Set(content),
+        token_count: Set(None),
+        batch: Set(batch),
+        turn: Set(turn),
+        created_at: Set(created_at),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("插入测试消息失败");
+}
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL，手动运行"]
+async fn load_recent_messages_分界cutoff排除摘要点前整轮且保留摘要点() {
+    let cfg = load_config();
+    let db = connector::connect(&cfg.database)
+        .await
+        .expect("数据库连接失败");
+    let conv_id = insert_test_conversation(&db).await;
+
+    let now = crate::shared::models::base::now_millis();
+    // 摘要点前一轮 (1,0)：同毫秒 (assistant, tool) 对，不应被恢复（整轮收口在分界前）
+    let tool_use = serde_json::json!([{
+        "type": "tool_use", "id": "call_old", "name": "web_search", "input": {"query": "old"}
+    }]);
+    let tool_res = serde_json::json!([{
+        "type": "tool_result", "content": "old", "is_error": false, "tool_use_id": "call_old"
+    }]);
+    insert_msg(&db, conv_id, "assistant", tool_use, Some(1), Some(0), now).await;
+    insert_msg(&db, conv_id, "tool", tool_res, Some(1), Some(0), now).await;
+
+    // 摘要点轮 (1,5) 本身：分界按 turn >= st 重放
+    let p5 = serde_json::json!([{ "type": "text", "text": "摘要点轮文本" }]);
+    insert_msg(&db, conv_id, "assistant", p5, Some(1), Some(5), now + 1).await;
+
+    // 摘要点后 batch 2：用户消息（batch 有值、turn=None）+ assistant
+    let u2 = serde_json::json!([{ "type": "text", "text": "后续用户输入" }]);
+    let a2 = serde_json::json!([{ "type": "text", "text": "后续回答" }]);
+    insert_msg(&db, conv_id, "user", u2, Some(2), None, now + 2).await;
+    insert_msg(&db, conv_id, "assistant", a2, Some(2), Some(0), now + 3).await;
+
+    // 分界 (1,5)：batch > 1 或 (batch == 1 && turn >= 5)
+    let messages = crate::agent::store::load_recent_messages(&db, conv_id, 10, Some((1, 5)))
+        .await
+        .expect("load_recent_messages 失败");
+
+    // 摘要点前整轮 (1,0) 被排除（含其同毫秒 assistant/tool 对）
+    assert!(
+        messages.iter().all(|m| !(m.batch == Some(1) && m.turn == Some(0))),
+        "摘要点前整轮 (1,0) 不应被恢复"
+    );
+    // 摘要点轮 (1,5) 本身重放（turn >= st）
+    assert!(
+        messages.iter().any(|m| m.batch == Some(1) && m.turn == Some(5)),
+        "摘要点轮 (1,5) 应被重放"
+    );
+    // 摘要点后 batch 2 的用户与 assistant 均保留，且时间正序（user 在 assistant 前）
+    let b2: Vec<&Message> = messages.iter().filter(|m| m.batch == Some(2)).collect();
+    assert_eq!(b2.len(), 2, "batch 2 应恢复出用户与 assistant 两条");
+    assert!(matches!(b2[0].role, MessageRole::User), "batch 2 时间正序 user 在前");
+    assert!(matches!(b2[1].role, MessageRole::Assistant), "batch 2 assistant 在后");
 
     cleanup(&db, conv_id).await;
 }

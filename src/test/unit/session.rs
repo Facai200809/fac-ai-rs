@@ -457,6 +457,7 @@ fn restore_from_snapshot恢复预算与消息窗口() {
         cost_usd: 0.05,
         state: None,
         messages: vec![Message::assistant_text("恢复的消息")],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -485,6 +486,7 @@ fn restore_from_snapshot无system时仍保留快照消息() {
         cost_usd: 0.01,
         state: None,
         messages: vec![Message::user("恢复的消息")],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -572,6 +574,7 @@ fn restore_from_snapshot_恢复batch与total_turns() {
         cost_usd: 0.5,
         state: None,
         messages: vec![],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -594,6 +597,7 @@ fn restore_from_snapshot_旧快照batch0保持0首次输入置1() {
         cost_usd: 0.0,
         state: None,
         messages: vec![],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
     assert_eq!(session.budget.batch, 0);
@@ -628,6 +632,7 @@ fn restore_from_snapshot_waiting时恢复run_status与挂起清单() {
             ]
         })),
         messages: vec![Message::assistant_text("等待决策")],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -653,6 +658,7 @@ fn restore_from_snapshot_waiting但state无挂起时清单为空() {
         cost_usd: 0.01,
         state: Some(serde_json::json!({"other": 1})),
         messages: vec![],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -673,6 +679,7 @@ fn restore_from_snapshot终态映射为Done() {
         cost_usd: 0.05,
         state: None,
         messages: vec![],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
@@ -692,6 +699,7 @@ fn restore_from_snapshot运行中状态映射为Running() {
         cost_usd: 0.01,
         state: None,
         messages: vec![],
+        summary: None,
     };
     session.restore_from_snapshot(restore);
 
