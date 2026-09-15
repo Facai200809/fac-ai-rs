@@ -30,7 +30,7 @@ use crate::shared::models::chat::{conversation, message};
 use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
-    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery, Message,
+    ChatAcceptResponse, ChatStopInput, ChatStopResponse, ChatStreamQuery, ContentBlock, Message,
 };
 
 /// POST /chat — 启动 agent run（AG-UI 协议入口，纯触发，ADR-026）
@@ -87,12 +87,15 @@ pub async fn chat_run(
     //    决策 5「入口 DEL 只可能消费本次入队之后写入的合法停止标志」论断以入队清除成功为前提。
     cancel_flag::clear_cancel_flag(&state.redis_pool, conversation_id).await?;
 
-    // 6. 提取 input_text（run 模式从 messages 末条 user 消息提取）
-    let input_text = if job_type == "run" {
-        extract_input_text(&input.messages)
+    // 6. 提取输入（run 模式）：末条 user 内容块 → 补齐文件路径提示（ADR-053），派生 input_text。
+    //    输入块与 input_text 同源，保证纯 file 消息（无 text 块）也能派生出非空 input_text
+    //    （job.input_text 非空 → worker has_input=true → batch 语义完整）。
+    let input_blocks = if job_type == "run" {
+        extract_input_blocks(&input.messages).map(augment_file_blocks)
     } else {
         None
     };
+    let input_text = input_blocks.as_deref().and_then(blocks_to_text);
 
     // 7. 构造 extra（forwardedProps / tools / state / context，原样 JSONB 存储）
     let extra = build_extra(&input);
@@ -105,7 +108,7 @@ pub async fn chat_run(
     //     start_batch() 后取到的 batch 一致；LoopEngine 恢复历史检测到该消息后幂等跳过
     //     （不重复写）。resume 不新增用户消息，不落盘。
     if job_type == "run" {
-        if let Some(text) = &input_text {
+        if let Some(blocks) = &input_blocks {
             let next_batch = run_snapshot::Entity::find()
                 .filter(run_snapshot::Column::ConversationId.eq(conversation_id))
                 .filter(run_snapshot::Column::DeletedAt.is_null())
@@ -113,7 +116,7 @@ pub async fn chat_run(
                 .await?
                 .map(|s| s.batch + 1)
                 .unwrap_or(1);
-            let user_msg = Message::user(text.clone());
+            let user_msg = Message::user_content(blocks.clone());
             let active = message::ActiveModel {
                 tenant_id: sea_orm::Set(auth.tenant_id),
                 conversation_id: sea_orm::Set(conversation_id),
@@ -325,17 +328,77 @@ pub(crate) async fn validate_conversation_ownership(
     Ok(conv)
 }
 
-/// 从 messages 末条 user 消息提取文本内容
+/// 从 `content` 块数组合并文本（仅取 `Text` 块，`\n` 拼接），空则返回 `None`
+pub(crate) fn blocks_to_text(blocks: &[ContentBlock]) -> Option<String> {
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// 从 messages 末条 user 消息提取完整内容块（text + file 等；ADR-053）
 ///
-/// AG-UI 协议的 messages 是完整对话历史，MAS 仅取末条 user 消息作为本轮输入
-/// （完整历史从 DB 加载，客户端传入的历史不覆盖 DB）。
-pub(crate) fn extract_input_text(messages: &[crate::shared::schema::agui::AguiMessage]) -> Option<String> {
-    messages
+/// 与 [`blocks_to_text`] 共用末条 user 消息定位逻辑，但返回全部内容块（含 File 块），
+/// 供用户消息持久化时完整落盘（File 块必须保存，否则历史加载后丢失文件引用）。
+/// 调用方通常进一步经 [`augment_file_blocks`] 补齐文件路径提示文本块。
+/// 返回 `None` 表示没有末条 user 消息或其 content 为空。
+pub(crate) fn extract_input_blocks(
+    messages: &[crate::shared::schema::agui::AguiMessage],
+) -> Option<Vec<ContentBlock>> {
+    let blocks = messages
         .iter()
         .rev()
         .find(|m| m.role == "user")
-        .and_then(|m| m.content.clone())
-        .filter(|s| !s.is_empty())
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(blocks)
+    }
+}
+
+/// 为内容块补齐「文件路径提示」文本块（ADR-053 用户上传文件场景）
+///
+/// 前端可能只传 `file` 块（无 `text` 块）。为保证 LLM 明确感知用户上传了文件，
+/// 自动追加一个携带路径的 `Text` 块：
+/// - 已有 `Text` 块 → 追加 `用户上传文件在：{路径}`（与原文本经 [`blocks_to_text`]
+///   以 `\n` 拼接，等价于前端约定 `"{user_input} \n 用户上传文件在：{路径}"`）
+/// - 无 `Text` 块（缺省）→ 追加兜底 `用户传了个文件在{路径}但是什么都没说`
+///
+/// 路径提示作为 `Text` 块进入 `input_text`，保证纯 file 消息 `job.input_text` 非空、
+/// batch 语义完整（`start_batch` 正常触发）。不改动既有块，`File` 块引用原样保留
+/// （持久化全量落盘）。
+pub(crate) fn augment_file_blocks(blocks: Vec<ContentBlock>) -> Vec<ContentBlock> {
+    let paths: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::File { path } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return blocks;
+    }
+    let hint = paths.join("、");
+    let has_text = blocks.iter().any(|b| matches!(b, ContentBlock::Text { .. }));
+    let text = if has_text {
+        format!("用户上传文件在：{hint}")
+    } else {
+        format!("用户传了个文件在{hint}但是什么都没说")
+    };
+    let mut out = blocks;
+    out.push(ContentBlock::Text { text });
+    out
 }
 
 /// 将 AG-UI 扩展字段（tools / state / context / forwardedProps）打包为 extra JSON

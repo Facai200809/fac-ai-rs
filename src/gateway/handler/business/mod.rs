@@ -21,4 +21,5 @@ pub mod message;
 pub mod llm;
 pub mod skill;
 pub mod tenant;
+pub mod upload;
 pub mod user;

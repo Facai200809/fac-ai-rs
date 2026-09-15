@@ -906,6 +906,8 @@ fn format_message(m: &Message) -> String {
             ContentBlock::Reasoning { .. } => String::new(),
             // 产物文件块——REPL history 命令可见（保留展示，ADR-028 决策 6 只过滤推理上下文）
             ContentBlock::Artifact { path, .. } => format!("[artifact] {path}"),
+            // 用户上传文件引用块（ADR-053）
+            ContentBlock::File { path } => format!("[file] {path}"),
         })
         .collect();
     format!("[{:>4}] {:<10} {}", m.turn.unwrap_or(-1), role, body.join(" | "))

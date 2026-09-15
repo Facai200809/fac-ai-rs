@@ -45,7 +45,7 @@ use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::redis::connector as redis_connector;
 use crate::shared::redis::publisher;
 use crate::shared::schema::agui::{AguiMessage, RunAgentInput};
-use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse};
+use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse, ContentBlock};
 use crate::shared::schema::system::UserRole;
 
 /// 冒烟套件共享 Tokio 运行时（多线程，存活至进程退出）
@@ -386,7 +386,7 @@ fn post_chat_用户消息即时落盘() {
             state: None,
             messages: vec![AguiMessage {
                 role: "user".into(),
-                content: Some("立即保存我".into()),
+                content: vec![ContentBlock::Text { text: "立即保存我".into() }],
             }],
             tools: None,
             context: None,

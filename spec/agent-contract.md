@@ -502,7 +502,7 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
     与旧 ArtifactSink DSL 三段式事件在 `event_type` 与载荷上天然区分（前端按 `source + event_type` 路由）。
 
 - **walker 语义（ADR-037）**：
-  - 扫描范围：工作目录全量递归，**排除 `.agents` 子目录**（绑定技能沙箱等系统文件不计产物）。
+  - 扫描范围：工作目录全量递归，**排除 `.agents` 子目录**（绑定技能沙箱等系统文件不计产物）与 **`uploads/` 子目录**（用户经 POST /upload 上传的输入材料，非 agent 产物，ADR-053 决策 7）。
   - 类型白名单用 `is_allowed_display_artifact_extension`（展示侧，**排除 ts/tsx/js/py/pyc 脚本类**，ADR-044；ADR-043 迁入 `shared/policy/artifact.rs`）——脚本类可写但**不作为产物展示**给用户。
   - 基线加载：从 `conversations.artifacts` 反序列化（`load_artifacts`）作为比对基准；比对按 `path` 精确匹配，`size` 变化即视为「更新」。
   - 派发粒度：**每个变更文件对应一条产物消息 + 一条 RAW 事件**（坐标为当前 `(batch, turn)`；`turn` 取 batch 内已消耗轮次投影）。
@@ -796,7 +796,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - **触发条件（ADR-037 修订）**：工具层不再做产物登记（移除 `produces_artifact()` 声明与即时登记逻辑）。产物登记改由 LoopEngine **每批 batch 结束**的 **workspace walker** 统一完成：
 
-  - **扫描**：迭代式递归扫描 `session.workspace`（排除 `.agents` 子目录），按 `is_allowed_display_artifact_extension` 展示白名单（排除 ts/tsx/js/py/pyc 脚本类，ADR-044）收集文件相对路径。
+  - **扫描**：迭代式递归扫描 `session.workspace`（排除 `.agents` 与 `uploads/` 子目录），按 `is_allowed_display_artifact_extension` 展示白名单（排除 ts/tsx/js/py/pyc 脚本类，ADR-044）收集文件相对路径。
 
   - **比对**：以 `load_artifacts()`（从 `conversations.artifacts` 反序列化）结果为基线，按 `path` 精确匹配：
     - `path` 未登记 → **新增**；
@@ -828,6 +828,18 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
   - `convert_history_to_genai` 对块级过滤后 parts 为空的非 System 消息**整条跳过**（不产生 `content: []` 的 assistant 请求）。
 
 - 展示 / 回放路径（REPL history、gateway `MessageRecord`）**保留** Artifact 块（前端展示 + 历史回放用途）。
+
+### file 块转提示文本注入 LLM（ADR-053）
+
+- `ContentBlock::File { path }` 是**用户上传文件引用**（区别于 Artifact——产物不进 LLM，file 引用**必须进入** LLM 上下文）。
+
+- **落盘前路径提示自动补齐（ADR-053 决策 6）**：用户在 `POST /chat` 传含 file 块的消息时，服务端在落盘前经 `augment_file_blocks` 追加一个携带路径的 text 块——已有 text 块 → 追加 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的文本进入 `job.input_text`（纯 file 消息 `input_text` 非空 → batch 语义完整），完整块（file 引用 + 提示 text）落库。前端**不强制**带 text 块。
+
+- `convert_blocks_to_parts` 将 file 块映射为提示文本：`[用户附带了文件: {path}，请使用 read_file 工具读取该文件内容后进行分析]`，引导模型调用 `read_file` 按 workspace 相对路径读取。
+
+- 上下文压缩摘要（`serialize_history_for_summary`）以 `[用户附带了文件: {path}]` 保留 file 引用语义，不丢失文件引用。
+
+- 展示 / 回放路径（REPL history）以 `[file] {path}` 展示。
 
 ### 注册保证
 

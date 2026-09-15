@@ -2219,9 +2219,12 @@ async fn walker_排除agents与非白名单() {
     );
     let mut session = make_session(50);
     session.ensure_workspace().await.unwrap();
-    // .agents 内的白名单 md → 排除；非白名单 txt → 排除；白名单 json → 收录
+    // .agents 内的白名单 md → 排除；非白名单 txt → 排除；白名单 json → 收录；
+    // uploads/ 下的白名单 md → 排除（用户上传材料非产物，ADR-053）
     tokio::fs::create_dir_all(session.workspace.join(".agents/skills/x")).await.unwrap();
     tokio::fs::write(session.workspace.join(".agents/skills/x/note.md"), "skill").await.unwrap();
+    tokio::fs::create_dir_all(session.workspace.join("uploads")).await.unwrap();
+    tokio::fs::write(session.workspace.join("uploads/uploaded.md"), "input").await.unwrap();
     tokio::fs::write(session.workspace.join("notes.txt"), "plain").await.unwrap();
     tokio::fs::write(session.workspace.join("out.json"), "{}").await.unwrap();
 
@@ -2231,7 +2234,7 @@ async fn walker_排除agents与非白名单() {
     assert_eq!(
         artifact_events(&sink.snapshot()),
         vec!["out.json".to_string()],
-        "应排除 .agents 内部与非白名单文件"
+        "应排除 .agents 内部、uploads/ 与非白名单文件"
     );
 }
 
