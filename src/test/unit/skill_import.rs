@@ -54,6 +54,10 @@ fn skip_metadata_junk() {
     // AppleDouble 资源分支：._ 开头
     assert!(should_skip("__MACOSX/._pptx"));
     assert!(should_skip("scripts/._tool.ts"));
+    // macOS Finder 元数据：.DS_Store 完全匹配
+    assert!(should_skip(".DS_Store"));
+    assert!(should_skip("exam-student-analysis/.DS_Store"));
+    assert!(should_skip("scripts/.DS_Store"));
     // 合法文件不跳过
     assert!(!should_skip("SKILL.md"));
     assert!(!should_skip("scripts/tool.ts"));
