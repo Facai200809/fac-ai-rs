@@ -833,7 +833,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - `ContentBlock::File { path }` 是**用户上传文件引用**（区别于 Artifact——产物不进 LLM，file 引用**必须进入** LLM 上下文）。
 
-- **落盘前路径提示自动补齐（ADR-053 决策 6）**：用户在 `POST /chat` 传含 file 块的消息时，服务端在落盘前经 `augment_file_blocks` 追加一个携带路径的 text 块——已有 text 块 → 追加 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的文本进入 `job.input_text`（纯 file 消息 `input_text` 非空 → batch 语义完整），完整块（file 引用 + 提示 text）落库。前端**不强制**带 text 块。
+- **路径提示仅进 LLM 提示词（ADR-053 决策 6 修订）**：用户在 `POST /chat` 传含 file 块的消息时，服务端**落库保存原始块原样**（不掺拼接文本，前端按用户输入展示）；`job.input_text`（worker 的 `effective_input`，即发给 LLM 的提示词）在派生时自动补齐——已有 text 块 → 拼接 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后 `input_text` 非空（纯 file 消息 → `has_input` → batch 语义完整）。前端**不强制**带 text 块。
 
 - `convert_blocks_to_parts` 将 file 块映射为提示文本：`[用户附带了文件: {path}，请使用 read_file 工具读取该文件内容后进行分析]`，引导模型调用 `read_file` 按 workspace 相对路径读取。
 

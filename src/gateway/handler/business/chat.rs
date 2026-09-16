@@ -87,15 +87,20 @@ pub async fn chat_run(
     //    决策 5「入口 DEL 只可能消费本次入队之后写入的合法停止标志」论断以入队清除成功为前提。
     cancel_flag::clear_cancel_flag(&state.redis_pool, conversation_id).await?;
 
-    // 6. 提取输入（run 模式）：末条 user 内容块 → 补齐文件路径提示（ADR-053），派生 input_text。
-    //    输入块与 input_text 同源，保证纯 file 消息（无 text 块）也能派生出非空 input_text
+    // 6. 提取输入（run 模式）：末条 user 内容块。
+    //    落库用**原始块**（原样保存，前端按用户输入展示，不掺拼接文本）；
+    //    input_text 用补齐文件路径提示后的文本（仅作为发给 LLM 的提示词，
+    //    不落库、不展示），保证纯 file 消息（无 text 块）也派生非空 input_text
     //    （job.input_text 非空 → worker has_input=true → batch 语义完整）。
-    let input_blocks = if job_type == "run" {
-        extract_input_blocks(&input.messages).map(augment_file_blocks)
+    let raw_blocks = if job_type == "run" {
+        extract_input_blocks(&input.messages)
     } else {
         None
     };
-    let input_text = input_blocks.as_deref().and_then(blocks_to_text);
+    let input_text = raw_blocks
+        .as_ref()
+        .map(|b| augment_file_blocks(b.clone()))
+        .and_then(|b| blocks_to_text(&b));
 
     // 7. 构造 extra（forwardedProps / tools / state / context，原样 JSONB 存储）
     let extra = build_extra(&input);
@@ -105,10 +110,11 @@ pub async fn chat_run(
 
     // 8a. 用户消息即时落盘（run 模式 + 有输入，与 job 同事务，失败整体回滚）：
     //     坐标 batch = run_snapshot.batch + 1（无快照 → 1）、turn = None，与 run_core
-    //     start_batch() 后取到的 batch 一致；LoopEngine 恢复历史检测到该消息后幂等跳过
-    //     （不重复写）。resume 不新增用户消息，不落盘。
+    //     start_batch() 后取到的 batch 一致；LoopEngine 恢复历史按 batch 命中该消息后
+    //     幂等跳过（不重复写）。resume 不新增用户消息，不落盘。
+    //     content 保存**原始块**（原样），文件路径提示只在 input_text（LLM 提示词）中拼接。
     if job_type == "run" {
-        if let Some(blocks) = &input_blocks {
+        if let Some(blocks) = &raw_blocks {
             let next_batch = run_snapshot::Entity::find()
                 .filter(run_snapshot::Column::ConversationId.eq(conversation_id))
                 .filter(run_snapshot::Column::DeletedAt.is_null())
@@ -367,7 +373,7 @@ pub(crate) fn extract_input_blocks(
     }
 }
 
-/// 为内容块补齐「文件路径提示」文本块（ADR-053 用户上传文件场景）
+/// 为内容块派生「文件路径提示」文本（ADR-053 用户上传文件场景）
 ///
 /// 前端可能只传 `file` 块（无 `text` 块）。为保证 LLM 明确感知用户上传了文件，
 /// 自动追加一个携带路径的 `Text` 块：
@@ -375,9 +381,9 @@ pub(crate) fn extract_input_blocks(
 ///   以 `\n` 拼接，等价于前端约定 `"{user_input} \n 用户上传文件在：{路径}"`）
 /// - 无 `Text` 块（缺省）→ 追加兜底 `用户传了个文件在{路径}但是什么都没说`
 ///
-/// 路径提示作为 `Text` 块进入 `input_text`，保证纯 file 消息 `job.input_text` 非空、
-/// batch 语义完整（`start_batch` 正常触发）。不改动既有块，`File` 块引用原样保留
-/// （持久化全量落盘）。
+/// **仅用于派生 `job.input_text`（发给 LLM 的提示词）**，返回结果**不落库**——
+/// messages 表保存原始块原样（前端按用户输入展示，不掺拼接文本，ADR-053 决策 6 修订）。
+/// 保证纯 file 消息 `input_text` 非空、batch 语义完整（`start_batch` 正常触发）。
 pub(crate) fn augment_file_blocks(blocks: Vec<ContentBlock>) -> Vec<ContentBlock> {
     let paths: Vec<&str> = blocks
         .iter()

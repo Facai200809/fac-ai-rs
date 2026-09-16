@@ -435,7 +435,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 >
 > **字段映射**：
 > - `threadId` = conversation_id 十进制字符串
-> - `messages` 末条 user 消息 content → `input_text`（完整历史从 DB 加载）。**file 块自动补齐路径提示**（ADR-053 决策 6）：当 content 含 `file` 块时，服务端在落盘前追加一个 text 块——已有 text 块 → 追加 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的 `input_text` 非空（纯 file 消息也正常触发，batch 语义完整），完整块（file 引用 + 提示 text）落库。
+> - `messages` 末条 user 消息 content → `input_text`（完整历史从 DB 加载）。**file 块路径提示仅进 LLM 提示词**（ADR-053 决策 6 修订）：服务端**落库保存原始块原样**（不掺拼接文本，前端按用户输入展示）；`input_text`（发给 worker 的 LLM 提示词）在派生时自动补齐——含 `file` 块时：已有 text 块 → 拼接 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的 `input_text` 非空（纯 file 消息也正常触发，batch 语义完整），但**不写入 messages 表**。
 > - `resume` 存在 → `job_type = "resume"`（走挂起恢复流程）
 > - `tools` / `state` / `context` / `forwardedProps` → 接收并存储到 `job.extra`，当前不消费
 > - `runId` / `parentRunId` → 存储为 `run_id_hint`（agent 实际 runId 由 sink 分配）

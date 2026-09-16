@@ -1744,21 +1744,20 @@ fn value_to_text(v: serde_json::Value) -> String {
 /// 判断用户输入是否已随 POST /chat 即时落盘并被 checkpoint 恢复进历史（ADR-048）
 ///
 /// 持久化模式下，`load_checkpoint` 会把 DB 已落盘的消息并入 `session.history`——
-/// 若历史最后一条 user 消息的文本与本次输入相同，说明该消息已由 POST /chat 保存，
+/// 若历史末条 user 消息已由 POST /chat 以**当前 batch** 即时落盘（ADR-048），
 /// 调用方应跳过 append / seed，避免重复写入。未落盘（直接调 `run()` 的非 POST 路径，
 /// 如测试 / 未来入口）返回 `false`，由调用方按旧行为兜底落盘。
-fn user_input_in_history(session: &Session, effective_input: &str) -> bool {
+///
+/// 按 **batch 坐标**而非文本相等判定：POST /chat 落库坐标 batch = 快照.batch + 1，
+/// 与 `start_batch()` 后当前 batch 一致；而 `effective_input` 是补齐文件路径提示后的
+/// 拼接文本（ADR-053），与历史原样文本必然不相等，文本匹配会误判失配导致重复追加。
+fn user_input_in_history(session: &Session, _effective_input: &str) -> bool {
+    let current_batch = session.budget.batch as i32;
     session
         .history
         .messages
         .iter()
         .rev()
         .find(|m| matches!(m.role, MessageRole::User))
-        .and_then(|m| {
-            m.content.iter().find_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-        })
-        .is_some_and(|t| t == effective_input)
+        .is_some_and(|m| m.batch == Some(current_batch))
 }
