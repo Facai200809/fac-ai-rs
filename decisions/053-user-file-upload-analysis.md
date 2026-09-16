@@ -19,7 +19,7 @@
 3. **wire 格式对齐 AG-UI content blocks**：`AguiMessage.content` 从 `Option<String>` 改造为块数组 `Vec<ContentBlock>`，接受 `[{type:"text",...},{type:"file",path:"..."}]`；新增 `ContentBlock::File { path }` 变体（序列化 `{"type":"file","path":"..."}`）。**旧纯字符串格式向后兼容**（serde untagged 分发：字符串 → 单 Text 块）。
 4. **File 块不进上下文而是转提示**：区别于 Artifact 块（ADR-028 决策 6 在 `convert_blocks_to_parts` 中被过滤），File 块**必须进入** LLM 上下文，映射为 `[用户附带了文件: {path}，请使用 read_file 工具读取该文件内容后进行分析]`。
 5. **安全复用**：扩展名白名单复用 `ALLOWED_ARTIFACT_EXTENSIONS`（`is_allowed_artifact_extension`，写入口径）；路径越界防护复用 `resolve_workspace_path`；10MB 单文件上限；重名追加雪花 ID 后缀防覆盖。
-6. **文件路径提示自动补齐**：前端**不强制**带 text 块。服务端对末条 user 消息在落盘前统一经 `augment_file_blocks` 补齐一个携带路径的 text 块——已有 text 块 → 追加 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后的文本进入 `job.input_text`（保证纯 file 消息 `input_text` 非空、`start_batch` 正常触发、batch 语义完整），完整块（含 file 引用 + 提示 text）落盘。
+6. **落库原样 + 路径提示仅进 LLM 提示词**：前端**不强制**带 text 块。`messages` 表**保存原始块原样**（file 引用 + 用户 text，不掺拼接文本——避免前端展示出现系统提示泄漏与重复）。`job.input_text`（worker 的 `effective_input`，即发给 LLM 的提示词）在派生时自动补齐：已有 text 块 → 拼接 `用户上传文件在：{路径}`；无 text 块（缺省）→ 兜底 `用户传了个文件在{路径}但是什么都没说`。补齐后 `input_text` 非空（纯 file 消息 → `has_input` → batch 语义完整）。
 7. **uploads/ 目录不计产物**：workspace walker（`collect_artifact_files`）排除 `uploads/` 目录——用户上传输入材料非 agent 产物，避免产物列表污染。
 
 ### 备选方案对比
@@ -57,3 +57,4 @@
 |------|---------|
 | 2026-09-15 | 初次建档 |
 | 2026-09-15 | 补决策 6（文件路径提示自动补齐）与决策 7（uploads/ 不计产物） |
+| 2026-09-16 | 修订决策 6：落库改存**原始块原样**（前端展示不掺拼接文本），路径提示仅进 `input_text`（LLM 提示词）；`user_input_in_history` 幂等判定改按 batch 坐标（文本匹配因拼接必然失配） |
