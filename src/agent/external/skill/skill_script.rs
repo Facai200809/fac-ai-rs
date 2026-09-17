@@ -30,9 +30,6 @@ use crate::shared::schema::chat::ToolResult;
 /// 脚本执行超时上限（与 run_script_by_deno 对齐，120 秒）
 const SKILL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 输出截断上限（10KB，复用一个公共截断阈值风格）
-const MAX_OUTPUT_BYTES: usize = 10 * 1024;
-
 /// 命令 + 结构化 argv（MUST1：以数组形式传给 Command，绝不拼 shell 字符串）
 pub(crate) struct RoutedCommand {
     pub(crate) program: String,
@@ -324,16 +321,25 @@ pub(crate) async fn run_command(
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     if output.status.success() {
-        Ok(truncate(&stdout))
+        Ok(truncate(&stdout, workspace))
     } else {
         anyhow::bail!(
             "{}",
-            truncate(&format!("{}\n--- stderr ---\n{}", stdout, stderr))
+            truncate(&format!("{}\n--- stderr ---\n{}", stdout, stderr), workspace)
         )
     }
 }
 
-/// 截断输出（复用 tool/builtin 的公共截断函数，不新造）
-fn truncate(s: &str) -> String {
-    crate::agent::tool::builtin::truncate_text(s, MAX_OUTPUT_BYTES)
+/// 脚本输出的超限处置：全量落盘 + 首尾各半 + `read_file` 续读指引（ADR-055）
+///
+/// 复用 `tool::builtin` 的公共实现，与其它脚本类工具保持同一阈值、同一落盘目录、
+/// 同一指引措辞。
+fn truncate(s: &str, workspace: &Path) -> String {
+    crate::agent::tool::builtin::spill_truncate(
+        "run_skill_script",
+        s,
+        workspace,
+        crate::agent::tool::builtin::TOOL_OUTPUT_SPILL_BYTES,
+    )
+    .text
 }

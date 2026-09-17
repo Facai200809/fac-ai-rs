@@ -26,9 +26,6 @@ const MAX_DEPTH: usize = 8;
 /// 重复折叠阈值：连续相同签名的 sibling 数量 >= 该值即折叠
 const REPEAT_THRESHOLD: usize = 2;
 
-/// 结构输出截断上限（10KB）
-const MAX_OUTPUT_BYTES: usize = 10_240;
-
 /// 展示用关键属性（定位 + 语义 + 值样本；`data-*` 前缀匹配，其余精确匹配）
 const SIGNIFICANT_ATTRS: &[&str] = &[
     "href", "src", "alt", "name", "type", "value",
@@ -295,10 +292,16 @@ impl Tool for WebStructureTool {
         };
 
         let structure = html_to_structure(&html);
-        let truncated = crate::agent::tool::builtin::truncate_text(&structure, MAX_OUTPUT_BYTES);
+        // 超阈值不丢弃：全量落盘 .agents/tool-result-cache/ + read_file 续读指引（ADR-055）
+        let spilled = crate::agent::tool::builtin::spill_truncate(
+            "web_structure",
+            &structure,
+            &ctx.workspace,
+            crate::agent::tool::builtin::TOOL_OUTPUT_SPILL_BYTES,
+        );
         ToolResult::ok(
             &ctx.session_id,
-            format!("HTTP {status}\n\n{truncated}"),
+            format!("HTTP {status}\n\n{}", spilled.text),
         )
     }
 }

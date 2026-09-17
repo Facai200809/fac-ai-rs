@@ -24,10 +24,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::agent::tool::builtin::{spill_truncate, TOOL_OUTPUT_SPILL_BYTES};
 use crate::agent::tool::ToolContext;
-
-/// 脚本输出最大长度（截断阈值，10KB，对齐 DenoRunner）
-const MAX_OUTPUT_BYTES: usize = 10_240;
 
 /// 一次性引导码：在目标脚本内设置资源限制后 exec 移交控制权
 ///
@@ -99,7 +97,8 @@ impl PythonRunner {
     /// # 执行流程
     /// 1. 用 `tokio::time::timeout` 包裹 python 进程
     /// 2. 收集 stdout / stderr
-    /// 3. 返回截断后的输出（上限 10KB）
+    /// 3. 返回处置后的输出：超 [`TOOL_OUTPUT_SPILL_BYTES`] 时全量落盘
+    ///    `.agents/tool-result-cache/` 并附 `read_file` 续读指引（ADR-055）
     pub async fn run(&self, script_path: &Path, ctx: &ToolContext) -> anyhow::Result<String> {
         let workspace = &ctx.workspace;
 
@@ -113,14 +112,15 @@ impl PythonRunner {
         match result {
             Ok(Ok(output)) => {
                 if output.status.success() {
-                    Ok(truncate_output(&String::from_utf8_lossy(&output.stdout)))
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    Ok(python_spill(&stdout, workspace))
                 } else {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     anyhow::bail!(
                         "{}\n--- stdout ---\n{}",
                         stderr,
-                        truncate_output(&stdout)
+                        python_spill(&stdout, workspace)
                     )
                 }
             }
@@ -166,21 +166,9 @@ impl PythonRunner {
     }
 }
 
-/// 截断输出到最大长度，超长时附加截断提示
-fn truncate_output(s: &str) -> String {
-    if s.len() <= MAX_OUTPUT_BYTES {
-        return s.to_string();
-    }
-
-    let mut end = MAX_OUTPUT_BYTES;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!(
-        "{}...（输出已截断，共 {} 字节）",
-        &s[..end],
-        s.len()
-    )
+/// 脚本输出的超限处置：全量落盘 + 首尾各半 + `read_file` 续读指引（ADR-055）
+fn python_spill(s: &str, workspace: &Path) -> String {
+    spill_truncate("run_python_script", s, workspace, TOOL_OUTPUT_SPILL_BYTES).text
 }
 
 /// 解析 Python 可执行路径（对齐 [`super::script::runner::resolve_deno_path`]）

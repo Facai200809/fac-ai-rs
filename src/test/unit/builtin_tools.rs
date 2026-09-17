@@ -17,7 +17,9 @@ use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
 use crate::agent::tool::builtin::web::{WebFetchTool, WebSearchTool};
 use crate::agent::tool::builtin::truncate_text;
-use crate::agent::tool::builtin::register_builtin_tools;
+use crate::agent::tool::builtin::{
+    register_builtin_tools, spill_truncate, TOOL_OUTPUT_SPILL_BYTES, TOOL_RESULT_CACHE_DIR,
+};
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
 
 use serde_json::json;
@@ -953,4 +955,145 @@ fn truncate_text_utf8字符边界安全() {
     let result = truncate_text(&input, 10); // 在字符中间截断
     // 不应 panic（UTF-8 边界安全）
     assert!(result.contains("截断"));
+}
+
+// ════════════════════════════════════════════════════════════════
+// spill_truncate 测试（ADR-055：脚本类工具输出落盘自治）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn spill_truncate未超限原样返回且不落盘() {
+    let ws = make_temp_workspace();
+    let out = spill_truncate("run_script_by_deno", "短输出", &ws, TOOL_OUTPUT_SPILL_BYTES);
+
+    assert_eq!(out.text, "短输出");
+    assert!(!out.was_truncated, "未超限不应标记截断");
+    assert!(out.relative_path.is_none());
+    assert!(
+        !ws.join(TOOL_RESULT_CACHE_DIR).exists(),
+        "未超限不应创建落盘目录"
+    );
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate超限落盘全量且返回首尾各半() {
+    let ws = make_temp_workspace();
+    // 构造 ~120KB 输出，首尾用可辨识标记
+    let content = format!("HEAD_MARK_{}_TAIL_MARK", "x".repeat(120_000));
+    let out = spill_truncate("run_script_by_deno", &content, &ws, TOOL_OUTPUT_SPILL_BYTES);
+
+    assert!(out.was_truncated, "超限应标记截断");
+    assert!(out.text.len() < content.len(), "返回内容应短于全量");
+
+    // 落盘文件存在且内容为全量（这是本决策的核心：截断不等于丢弃）
+    let full = out.full_path.as_ref().expect("超限必须落盘");
+    let saved = std::fs::read_to_string(full).expect("落盘文件应可读");
+    assert_eq!(saved.len(), content.len(), "落盘内容必须是全量");
+
+    // 首尾各半：头部与尾部标记都应保留
+    assert!(out.text.starts_with("HEAD_MARK_"), "应保留头部");
+    assert!(out.text.ends_with("_TAIL_MARK"), "应保留尾部");
+
+    let rel = out.relative_path.expect("应给出相对路径");
+    assert!(
+        rel.starts_with(TOOL_RESULT_CACHE_DIR),
+        "相对路径应位于 {TOOL_RESULT_CACHE_DIR}，实际：{}",
+        rel.display()
+    );
+    assert!(
+        full.starts_with(&ws),
+        "落盘文件必须位于会话 workspace 内"
+    );
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate返回文本包含read_file续读指引() {
+    let ws = make_temp_workspace();
+    let out = spill_truncate("run_python_script", &"y".repeat(60_000), &ws, TOOL_OUTPUT_SPILL_BYTES);
+
+    assert!(out.text.contains("read_file"), "指引必须点名 read_file 工具");
+    assert!(out.text.contains("offset"), "指引必须点明 offset 参数");
+    assert!(out.text.contains("limit"), "指引必须点明 limit 参数");
+    assert!(
+        out.text.contains(TOOL_RESULT_CACHE_DIR),
+        "指引必须包含落盘文件的相对路径"
+    );
+    assert!(
+        out.text.contains("run_python_script_"),
+        "文件名应带工具名前缀，便于识别来源"
+    );
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate返回总长小于外层默认阈值() {
+    // 内层阈值 + 指引必须 < 外层 agent.tool-output-max-bytes 默认值（51200），
+    // 否则内层已落盘的输出会被 OutputTruncator 二次截断并重复落盘（ADR-055 决策 6）
+    let ws = make_temp_workspace();
+    let out = spill_truncate(
+        "run_script_by_deno",
+        &"z".repeat(10_000_000),
+        &ws,
+        TOOL_OUTPUT_SPILL_BYTES,
+    );
+
+    assert!(
+        out.text.len() < 51_200,
+        "截断后返回 {} 字节，超出外层默认阈值 51200",
+        out.text.len()
+    );
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate零阈值不截断() {
+    let ws = make_temp_workspace();
+    let out = spill_truncate("run_script_by_deno", &"a".repeat(200_000), &ws, 0);
+
+    assert!(!out.was_truncated, "0 表示不截断");
+    assert_eq!(out.text.len(), 200_000);
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate_多字节截断边界安全() {
+    let ws = make_temp_workspace();
+    // 中文每字 3 字节，阈值取奇数使其落在字符中间
+    let content = "中文脚本输出".repeat(2_000);
+    let out = spill_truncate("web_structure", &content, &ws, 5_001);
+
+    assert!(out.was_truncated);
+    assert!(out.text.contains("截断"));
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn spill_truncate落盘失败降级不抛错() {
+    // workspace 指向一个已存在的普通文件 → create_dir_all 必然失败
+    let dir = make_temp_workspace();
+    let blocker = dir.join("blocker.txt");
+    std::fs::write(&blocker, "x").expect("写占位文件失败");
+
+    let out = spill_truncate("run_script_by_deno", &"b".repeat(64_000), &blocker, TOOL_OUTPUT_SPILL_BYTES);
+
+    assert!(out.was_truncated, "落盘失败仍是截断状态");
+    assert!(out.relative_path.is_none(), "落盘失败不应给出续读路径");
+    assert!(out.text.contains("落盘失败"), "应提示已丢弃原因");
+    cleanup_workspace(&dir);
+}
+
+#[test]
+fn spill_truncate线上16KB脚本输出不再截断() {
+    // 回归：线上会话 7505898707594907675 中 12–16KB 的脚本切片输出曾被 10KB 阈值硬砍
+    let ws = make_temp_workspace();
+    let content = "line of script output\n".repeat(700); // 约 16KB
+    assert!(content.len() > 10_240 && content.len() < TOOL_OUTPUT_SPILL_BYTES);
+
+    let out = spill_truncate("run_script_by_deno", &content, &ws, TOOL_OUTPUT_SPILL_BYTES);
+
+    assert!(!out.was_truncated, "16KB 输出应完整返回");
+    assert_eq!(out.text.len(), content.len());
+    cleanup_workspace(&ws);
 }
