@@ -151,22 +151,108 @@ clean_target_keep_binary() {
 }
 
 # ────────────────────────────── 配置准备 ──────────────────────────────
-prepare_config() {
-    if [ -f "${CONFIG_PATH}" ]; then
-        info "生产配置已存在: ${CONFIG_PATH}（跳过生成）"
+
+# 读取配置中某字段的当前值（已去引号与空格）；字段不存在则输出空串
+config_value() {
+    local key="$1"
+    local line
+    line="$(grep -m1 "^${key} = " "${CONFIG_PATH}" 2>/dev/null || true)"
+    if [ -z "${line}" ]; then
         return 0
     fi
-    local example="${REPO_ROOT}/src/shared/config/config.example.toml"
-    [ -f "${example}" ] || err "config 模板缺失: ${example}"
-    info "生成生产配置: ${CONFIG_PATH}（基于 config.example.toml）"
-    cp "${example}" "${CONFIG_PATH}"
-    # 注入沙箱二进制路径（deno / python venv）到新生成的配置
-    sed -i.bak \
-        -e "s|^deno-path = .*|deno-path = \"${DENO_PATH}\"|" \
-        -e "s|^python-path = .*|python-path = \"${VENV_DIR}/bin/python\"|" \
-        "${CONFIG_PATH}"
-    rm -f "${CONFIG_PATH}.bak"
-    warn "已生成 ${CONFIG_PATH}，请务必编辑填入：数据库/Redis/密码、JWT 密钥、LLM 公钥等生产值，再运行 start"
+    printf '%s' "${line#*=}" | tr -d ' "'
+}
+
+# 判断某沙箱路径字段是否需要补齐；返回 0 = 需要，1 = 无需改动
+#   - 整行缺失        → 需要
+#   - 仍是模板裸名     → 需要
+#   - 已自定义（如绝对路径）→ 不需要，绝不覆盖管理员的定制
+sandbox_path_needs_fix() {
+    local key="$1"
+    local template="$2"
+    local cur
+    cur="$(config_value "${key}")"
+    if [ -z "${cur}" ]; then
+        return 0
+    fi
+    if [ "${cur}" = "${template}" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# 在首个匹配 anchor（awk 正则）的行之后插入一行；无匹配则返回 1 且不改动文件
+#
+# 注意：anchor 与插入内容一律经 ENVIRON 传入 —— awk 的 -v 赋值会解释反斜杠转义
+# 序列，`^\[agent\]$` 这类正则会被吃坏（gawk 把 `\[` 当普通 `[`），导致锚点失配。
+insert_after() {
+    local anchor="$1"
+    local line="$2"
+    local tmp
+    tmp="$(mktemp)"
+    if ! ANCHOR="${anchor}" LINE="${line}" awk \
+        '$0 ~ ENVIRON["ANCHOR"] && !done { print $0; print ENVIRON["LINE"]; done = 1; next } { print }
+         END { if (!done) exit 1 }' \
+        "${CONFIG_PATH}" > "${tmp}"; then
+        rm -f "${tmp}"
+        return 1
+    fi
+    mv "${tmp}" "${CONFIG_PATH}"
+}
+
+# 幂等补齐 [agent] 段的沙箱二进制路径
+#
+# 为什么不能只在「生成配置」那一次注入：ADR-041 引入 python-path 时，既有部署的
+# config.toml 早已存在，旧版 prepare_config 见文件已存在即 return，新字段永远补不
+# 进去 —— 线上因此静默回落到 serde 默认值裸名 "python"，run_python_script 全部
+# spawn 失败（探测表只找 .../python，Linux 上通常只有 python3）。
+# deno 没暴露同一问题纯属侥幸：探测表恰好含 ~/.deno/bin/deno。
+ensure_sandbox_path() {
+    local key="$1"
+    local value="$2"
+    local template="$3"
+    local cur
+    cur="$(config_value "${key}")"
+
+    if [ -z "${cur}" ]; then
+        info "补齐缺失字段: ${key} = \"${value}\""
+        if [ -n "$(config_value "deno-path")" ]; then
+            insert_after '^deno-path = ' "${key} = \"${value}\"" \
+                || err "在 deno-path 之后插入 ${key} 失败"
+        else
+            insert_after '^\[agent\]$' "${key} = \"${value}\"" \
+                || err "在 [agent] 段内插入 ${key} 失败"
+        fi
+    elif [ "${cur}" = "${template}" ]; then
+        info "修正模板默认值: ${key} \"${template}\" → \"${value}\""
+        sed -i.bak "s|^${key} = .*|${key} = \"${value}\"|" "${CONFIG_PATH}"
+        rm -f "${CONFIG_PATH}.bak"
+    else
+        info "保留既有自定义值: ${key} = \"${cur}\""
+    fi
+}
+
+prepare_config() {
+    if [ ! -f "${CONFIG_PATH}" ]; then
+        local example="${REPO_ROOT}/src/shared/config/config.example.toml"
+        [ -f "${example}" ] || err "config 模板缺失: ${example}"
+        info "生成生产配置: ${CONFIG_PATH}（基于 config.example.toml）"
+        cp "${example}" "${CONFIG_PATH}"
+        warn "已生成 ${CONFIG_PATH}，请务必编辑填入：数据库/Redis/密码、JWT 密钥、LLM 公钥等生产值，再运行 start"
+    else
+        info "生产配置已存在: ${CONFIG_PATH}（逐字段校验沙箱路径）"
+    fi
+
+    # 无论新建还是既有，都幂等补齐沙箱路径 —— 这正是旧版漏配 python-path 的破口。
+    # 仅在确有改动时备份，避免每次 start 都堆一个 .bak。
+    if sandbox_path_needs_fix "deno-path" "deno" \
+        || sandbox_path_needs_fix "python-path" "python"; then
+        local backup="${CONFIG_PATH}.bak.$(date +%Y%m%d-%H%M%S)"
+        cp -a "${CONFIG_PATH}" "${backup}"
+        info "改动前备份 → ${backup}"
+    fi
+    ensure_sandbox_path "deno-path" "${DENO_PATH}" "deno"
+    ensure_sandbox_path "python-path" "${VENV_DIR}/bin/python" "python"
 }
 
 # ────────────────────────────── 进程管理 ──────────────────────────────
