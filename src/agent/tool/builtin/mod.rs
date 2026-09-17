@@ -46,6 +46,9 @@ pub mod control;
 /// - `Some`（持久化模式）→ memory_read / memory_write 读写 mem_hot 表
 /// - `None`（纯内存模式）→ 降级为空读/跳过（不连 DB）
 ///
+/// `tool_output_max_bytes` 为单次工具输出的全局字节预算（`agent.tool-output-max-bytes`），
+/// 作为 `read_file` 的字节安全阀注入——常规体量由行分页控制，该值仅防御单行超长（ADR-054）。
+///
 /// # 注册清单
 /// | 工具 | 模块 | read_only | terminal | 条件 |
 /// |------|------|:-:|:-:|------|
@@ -69,6 +72,7 @@ pub fn register_builtin_tools(
     python_path: &Path,
     db: Option<DatabaseConnection>,
     searxng_url: Option<String>,
+    tool_output_max_bytes: usize,
 ) {
     // 脚本运行时（步骤 7）
     registry.register(Arc::new(script::ScriptTool::new(
@@ -81,7 +85,8 @@ pub fn register_builtin_tools(
     )));
 
     // 文件读写 + 目录树
-    registry.register(Arc::new(data::ReadFileTool));
+    // read_file 的字节安全阀取全局工具输出预算（ADR-054：不再持有独立的 10KB 上限）
+    registry.register(Arc::new(data::ReadFileTool::new(tool_output_max_bytes)));
     registry.register(Arc::new(data::WriteFileTool));
     registry.register(Arc::new(data::EditFileTool));
     registry.register(Arc::new(data::LsDirTool));

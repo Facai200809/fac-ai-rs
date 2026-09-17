@@ -422,6 +422,7 @@ fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::Tool
         &python_path,
         db,
         cfg.agent.searxng_url.clone(),
+        cfg.agent.tool_output_max_bytes,
     );
     registry
 }

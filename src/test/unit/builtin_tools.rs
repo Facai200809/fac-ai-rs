@@ -1,7 +1,7 @@
 //! 内置工具集单元测试（步骤 8）
 //!
 //! 测试覆盖：
-//! - ReadFileTool / WriteFileTool：文件读写、路径越界、截断、文件类型限制
+//! - ReadFileTool / WriteFileTool：文件读写、路径越界、行分页与续读回执、文件类型限制
 //! - HttpRequestTool：域名白名单拒绝、参数校验
 //! - WebFetchTool：url 参数校验
 //! - MemoryReadTool / MemoryWriteTool：纯内存模式降级
@@ -63,7 +63,7 @@ async fn read_file读取已有文件() {
     let ctx = make_ctx(ws.clone());
     std::fs::write(ws.join("data.json"), r#"{"key":"value"}"#).unwrap();
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool
         .call(json!({"path": "data.json"}), &ctx)
         .await;
@@ -78,7 +78,7 @@ async fn read_file文件不存在返回错误() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool.call(json!({"path": "missing.txt"}), &ctx).await;
 
     assert!(result.is_error, "文件不存在应为 is_error");
@@ -91,7 +91,7 @@ async fn read_file路径越界被拒绝() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool.call(json!({"path": "../../../etc/passwd"}), &ctx).await;
 
     assert!(result.is_error, "路径越界应为 is_error");
@@ -104,7 +104,7 @@ async fn read_file绝对路径被拒绝() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool.call(json!({"path": "/etc/passwd"}), &ctx).await;
 
     assert!(result.is_error, "绝对路径应为 is_error");
@@ -116,7 +116,7 @@ async fn read_file缺少path参数() {
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool.call(json!({}), &ctx).await;
 
     assert!(result.is_error);
@@ -131,7 +131,7 @@ async fn read_file工作区内绝对路径允许() {
     let ctx = make_ctx(ws.clone());
     std::fs::write(ws.join("abs.txt"), "绝对路径内容").unwrap();
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let abs = ws.join("abs.txt");
     let result = tool
         .call(json!({ "path": abs.to_str().unwrap() }), &ctx)
@@ -199,18 +199,208 @@ async fn ls_dir路径越界被拒绝() {
 }
 
 #[tokio::test]
-async fn read_file大文件截断() {
+async fn read_file不再按10KB硬截断() {
+    // ADR-054：取消 10KB 硬截断，20KB 内容在行分页（默认 2000 行）范围内应完整返回
     let ws = make_temp_workspace();
     let ctx = make_ctx(ws.clone());
-    // 写入 20KB 数据（超过 10KB 阈值）
     let big_content = "A".repeat(20_000);
     std::fs::write(ws.join("big.txt"), &big_content).unwrap();
 
-    let tool = ReadFileTool;
+    let tool = ReadFileTool::new(51200);
     let result = tool.call(json!({"path": "big.txt"}), &ctx).await;
 
     assert!(!result.is_error);
-    assert!(result.content.contains("截断"), "大文件应提示截断");
+    assert_eq!(result.content, big_content, "20KB 内容应完整返回，不再被 10KB 阈值截断");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file中文长文不再被10KB阈值折半() {
+    // 中文 UTF-8 为 3 字节/字符：12000 字节超过旧 10KB 阈值，旧逻辑只能返回约 3400 字
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = "中".repeat(4000);
+    std::fs::write(ws.join("cn.md"), &content).unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "cn.md"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert_eq!(result.content.chars().count(), 4000, "12000 字节中文应完整返回");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file按行分页并给出续读回执() {
+    // 3000 行文件：默认上限 2000 行 → 返回 1–2000 行 + 可续读回执
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = (1..=3000)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(ws.join("many.txt"), &content).unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "many.txt"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert!(result.content.starts_with("line1\n"), "应从第 1 行开始");
+    assert!(result.content.contains("line2000"), "应含第 2000 行");
+    assert!(
+        result.content.contains("已返回第 1–2000 行，共 3000 行"),
+        "回执应给出已返回行区间与总行数：{}",
+        result.content
+    );
+    assert!(
+        result.content.contains("offset=2001"),
+        "回执应给出下次续读的 offset：{}",
+        result.content
+    );
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file按offset续读至末尾无回执() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = (1..=3000)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(ws.join("many.txt"), &content).unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "many.txt", "offset": 2001}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert!(result.content.starts_with("line2001\n"), "应从第 2001 行开始：{}", result.content);
+    assert!(result.content.ends_with("line3000"), "应读到末行");
+    assert!(!result.content.contains("已返回第"), "读完不应再给续读回执");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file显式limit按行截断() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = (1..=100)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(ws.join("t.txt"), &content).unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "t.txt", "limit": 10}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert!(result.content.contains("已返回第 1–10 行，共 100 行"), "{}", result.content);
+    assert!(result.content.contains("offset=11"), "{}", result.content);
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file字节安全阀截断给出续读回执() {
+    // 安全阀设为 40 字节：仅返回能容纳的前几行，并给出行区间与续读参数
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = (1..=50)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(ws.join("small.txt"), &content).unwrap();
+
+    let tool = ReadFileTool::new(40);
+    let result = tool.call(json!({"path": "small.txt"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert!(result.content.starts_with("line1\n"), "{}", result.content);
+    assert!(result.content.contains("已返回第 1–"), "{}", result.content);
+    assert!(result.content.contains("共 50 行"), "{}", result.content);
+    assert!(result.content.contains("offset="), "应给出续读参数：{}", result.content);
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file单行超长时至少返回该行() {
+    // 单行自身超过安全阀：仍返回该行（超长内容交外层截断器兜底），避免模型读不到任何内容而空转
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::write(ws.join("one.txt"), "X".repeat(500)).unwrap();
+
+    let tool = ReadFileTool::new(10);
+    let result = tool.call(json!({"path": "one.txt"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert_eq!(result.content, "X".repeat(500), "单行超长时应返回该行本体");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file_offset越界给出提示() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::write(ws.join("t.txt"), "l1\nl2\nl3\n").unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "t.txt", "offset": 99}), &ctx).await;
+
+    assert!(!result.is_error, "越界应为提示而非错误");
+    assert!(result.content.contains("共 3 行"), "应提示总行数：{}", result.content);
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file完整读取不含续读回执() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::write(ws.join("small.md"), "# 标题\n\n正文\n").unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "small.md"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert_eq!(
+        result.content, "# 标题\n\n正文\n",
+        "完整读取应原样返回（含结尾换行），且不追加回执"
+    );
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn read_file线上样本规格50KB文档一次读完() {
+    // 回归：复现线上会话 7505898707594907675 的样本规格（963 行 / 约 50KB 中文文档）。
+    // 修复前只返回前 10240 字节（20%），模型被迫用 11 个 turn 自建脚本分页；
+    // 修复后默认行上限 2000、字节安全阀 51200 → 应一次完整返回。
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let content = (1..=963)
+        .map(|i| {
+            let mut line = format!("第{i}行");
+            while line.len() < 47 {
+                line.push('中');
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(
+        content.len() > 10_240 && content.len() < 51_200,
+        "样本应落在「旧 10KB 阈值」与「新安全阀」之间，实际 {} 字节",
+        content.len()
+    );
+    std::fs::write(ws.join("样本.md"), &content).unwrap();
+
+    let tool = ReadFileTool::new(51200);
+    let result = tool.call(json!({"path": "样本.md"}), &ctx).await;
+
+    assert!(!result.is_error);
+    assert_eq!(result.content, content, "约 50KB / 963 行的文档应一次完整返回");
+    assert!(
+        !result.content.contains("已返回第"),
+        "一次读完不应出现续读回执"
+    );
     cleanup_workspace(&ws);
 }
 
@@ -678,7 +868,7 @@ fn edit_file行区间非法范围报错() {
 
 #[tokio::test]
 async fn 普通工具is_terminal默认false() {
-    let read_tool = ReadFileTool;
+    let read_tool = ReadFileTool::new(51200);
     let write_tool = WriteFileTool;
     let http_tool = HttpRequestTool::new();
     let fetch_tool = WebFetchTool::new();
@@ -709,6 +899,7 @@ fn register_builtin_tools注册内置工具() {
         std::path::Path::new("python"),
         None,
         None,
+        51_200,
     );
 
     assert_eq!(registry.len(), 14, "应注册 14 个内置工具");
