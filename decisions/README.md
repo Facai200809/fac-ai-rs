@@ -71,6 +71,7 @@
 | 052 | [上下文摘要压缩持久化与重建恢复](./052-context-summary-persistence.md) | Accepted | 2026-09-15 | 摘要落库留档，重建从压缩点完整turn分界拉取，根治恢复重复压缩 |
 | 053 | [用户文件上传与文件引用消息](./053-user-file-upload-analysis.md) | Accepted | 2026-09-15 | 新增上传接口落盘 uploads/，file 块仅存路径引导 read_file |
 | 054 | [read_file 行分页与截断策略补正](./054-read-file-pagination-truncation.md) | Accepted | 2026-09-17 | read_file 增行分页与续读回执，阈值对齐全局配置 |
+| 055 | [脚本类工具输出落盘自治与续读指引](./055-script-output-spill-threshold.md) | Accepted | 2026-09-17 | 脚本类工具阈值 10KB→50KB，超限全量落盘 + 首尾各半 + read_file 续读指引 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

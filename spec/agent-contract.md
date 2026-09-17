@@ -748,13 +748,14 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 | 工具                 | 模块      | `read_only` | `is_terminal` | 安全约束                                                                                                                                                                                                                                     |
 | ------------------ | ------- | :---------: | :-----------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_script`       | script  |      ✗      |     <br />    | Deno 沙箱 + 依赖白名单 + 静态校验；收 `file_path` 运行 workspace 内 `.ts`/`.tsx` 脚本，路径读取前校验、内容读取后校验（ADR-038）                                                                                                                  |
+| `run_script`       | script  |      ✗      |     <br />    | Deno 沙箱 + 依赖白名单 + 静态校验；收 `file_path` 运行 workspace 内 `.ts`/`.tsx` 脚本，路径读取前校验、内容读取后校验（ADR-038）；输出截断与落盘见"工具输出截断与落盘"                                                                                                                                          |
+| `run_python_script` | python |      ✗      |     <br />    | uv venv 沙箱 + 静态校验 + setrlimit；收 `file_path` 运行 workspace 内 `.py` 脚本；输出截断与落盘见"工具输出截断与落盘"（ADR-041 / ADR-055）                                                                                                                                              |
 | `read_file`        | data    |      ✓      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接（不限文件类型）；按行分页：`offset`（起始行，1-based，默认 1）+ `limit`（最多行数，默认 2000、上限 5000），行号口径与 `edit_file` 的 `start_line`/`end_line` 一致；**MUST NOT** 再以固定字节阈值（原 10KB）丢弃超限文件内容，常规体量由行分页控制、单行超长由字节安全阀（`agent.tool-output-max-bytes`）兜底；任一次被截断的返回 **MUST** 给出已返回行区间、文件总行数与续读 `offset`（ADR-054） |
 | `write_file`       | data    |      ✗      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接；仅允许 md / json / html / ts / tsx / svg 文件类型；**不即时登记产物**——落盘后由 batch 末 workspace walker 统一扫描派发（ADR-037 解耦，移除 `produces_artifact()` 绑定）                                                                      |
 | `edit_file`        | data    |      ✗      |     <br />    | 精准编辑 workspace 内已有文件（md / json / html / ts / tsx / svg，白名单与 write\_file 同一套）；两种互斥模式：① 查找替换（`old` 必须命中否则报错，`replace_all` 控制全替换/仅首个）；② 行区间替换（`start_line`/`end_line` 1-based 含端点，`new` 可为多行、空串即删行）；**不即时登记产物**，size 变化由 batch 末 walker 判定为 `artifact-updated`（ADR-037） |
 | `ls_dir`           | data    |      ✓      |     <br />    | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内                                                                                                                                                                                                       |
 | `http_request`     | http    |      ✗      |     <br />    | 域名白名单（支持子域名后缀匹配）                                                                                                                                                                                                                         |
-| `web_structure`    | web     |      ✓      |     <br />    | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文                                                                                                                                                                                                       |
+| `web_structure`    | web     |      ✓      |     <br />    | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文；输出截断与落盘见"工具输出截断与落盘"                                                                                                                                                                          |
 | `web_fetch`        | web     |      ✓      |     <br />    | 抓取 URL，HTML → Markdown 压缩（200KB 上限，超限引导）                                                                                                                                                                                                 |
 | `web_search`       | web     |      ✓      |     <br />    | 调用自托管 SearXNG 元搜索 API（未配置后端时降级报错）                                                                                                                                                                                                        |
 | `memory_read`      | memory  |      ✓      |     <br />    | 按 `tenant_id` + `user_id` scope；持久化模式注入 DB（mem\_hot），纯内存模式降级为空读                                                                                                                                                                          |
@@ -762,7 +763,22 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `finish`           | control |      ✗      |       ✓       | 终止循环；summary 物化为独立 assistant text 消息并走 TEXT\_MESSAGE 三段式事件                                                                                                                                                                               |
 | `ask_user`         | control |      ✗      |       ✗       | 挂起循环，等待用户决策（见"工具挂起信号"）                                                                                                                                                                                                                   |
 | `activate_skill`   | skill   |      ✓      |     <br />    | catalog 非空时注册；`name` 参数 schema 用 enum 枚举全部技能名（防幻觉）；激活幂等只读                                                                                                                                                                                |
-| `run_skill_script` | skill   |      ✗      |     <br />    | catalog 非空时注册；执行技能 `scripts/` 下捆绑脚本（`.py`/`.sh`/`.swift`，白名单技能名+文件名+命令）；结构化 argv 绝不拼 shell；`skills/` 目录只读，CWD 与产物落 workspace（ADR-035 三 MUST）                                                                                             |
+| `run_skill_script` | skill   |      ✗      |     <br />    | catalog 非空时注册；执行技能 `scripts/` 下捆绑脚本（`.py`/`.sh`/`.swift`，白名单技能名+文件名+命令）；结构化 argv 绝不拼 shell；`skills/` 目录只读，CWD 与产物落 workspace（ADR-035 三 MUST）；输出截断与落盘见"工具输出截断与落盘"                                                                                             |
+
+### 工具输出截断与落盘
+
+**脚本类工具**（`run_script` / `run_python_script` / `web_structure` / `run_skill_script`）的输出处置遵循「截断但不丢弃」（ADR-055）：
+
+- 输出超过阈值 **50,000 字节**（硬编码常量 `TOOL_OUTPUT_SPILL_BYTES`，不新增配置项）时，完整输出 **MUST** 落盘至
+  `{ctx.workspace}/.agents/tool-result-cache/{tool_name}_{timestamp}.txt`。
+- 返回给 LLM 的内容 **MUST** 按阈值**首尾各半**截断（保留头部与尾部），中间以占位符标注被截断字节数。
+- 返回文本 **MUST** 包含落盘文件的 **workspace 相对路径**，并点名 `read_file` 工具及其 `offset` / `limit` 参数，引导模型按需读取全貌；
+  **MUST NOT** 使用「Read 工具」等可能被误解析为外部工具的措辞。
+- 超限内容 **MUST NOT** 被静默丢弃；落盘失败时降级为「已丢弃」占位符 + `warn!` 日志，**MUST NOT** 向上抛错阻断 loop。
+- 阈值取值 **MUST** 保证「正文 + 指引」总长小于外层 `agent.tool-output-max-bytes`（默认 51200），否则内层已落盘的输出会被外层
+  `OutputTruncator` 二次截断并重复落盘。
+- `read_file` **不适用**本条：其输出源（workspace 内文件）可复现，采用行分页 + 行号续读回执（ADR-054），**MUST NOT** 额外落盘。
+- 外层 `OutputTruncator`（StepEnd / checkpoint 组装期，ADR-002 决策 1）**MUST** 保留为最终兜底，覆盖未走内层截断的路径（如脚本失败时的 stderr）。
 
 ### 终止工具行为
 
