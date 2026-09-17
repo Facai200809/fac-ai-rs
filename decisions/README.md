@@ -70,6 +70,7 @@
 | 051 | [turn 事件流短 TTL 自然过期](./051-turn-stream-ttl-expiry.md) | Accepted | 2026-09-13 | turn 落库不再立即 DEL，改 60s TTL 自然过期，根治实时吞收尾事件（修订 049 清理策略） |
 | 052 | [上下文摘要压缩持久化与重建恢复](./052-context-summary-persistence.md) | Accepted | 2026-09-15 | 摘要落库留档，重建从压缩点完整turn分界拉取，根治恢复重复压缩 |
 | 053 | [用户文件上传与文件引用消息](./053-user-file-upload-analysis.md) | Accepted | 2026-09-15 | 新增上传接口落盘 uploads/，file 块仅存路径引导 read_file |
+| 054 | [read_file 行分页与截断策略补正](./054-read-file-pagination-truncation.md) | Accepted | 2026-09-17 | read_file 增行分页与续读回执，阈值对齐全局配置 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

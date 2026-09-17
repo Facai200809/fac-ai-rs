@@ -18,14 +18,106 @@ use crate::shared::schema::chat::ToolResult;
 
 use serde_json::json;
 
-/// 文件内容截断阈值（10KB）
-const MAX_CONTENT_BYTES: usize = 10_240;
+/// read_file 默认返回行数（未显式传 `limit` 时）
+///
+/// 取 2000 行：绝大多数文档一次读完，避免大文件被拆成多轮续读；
+/// 单次体量的最终兜底由「字节安全阀」（`agent.tool-output-max-bytes`）承担。
+const READ_FILE_DEFAULT_LIMIT: usize = 2000;
+
+/// read_file 显式传 `limit` 时的封顶行数
+const READ_FILE_MAX_LIMIT: usize = 5000;
 
 /// 读取 workspace 内的文件（不限文件类型）
 ///
-/// 返回文件内容（大文件自动截断到 10KB）。
+/// 按行分页返回：`offset`（起始行，1-based）与 `limit`（最多行数），行号口径
+/// 与 [`EditFileTool`] 的 `start_line` / `end_line` 一致。
+/// 被行分页或字节安全阀截断时，回执**MUST** 给出已返回的行区间、文件总行数与
+/// 续读参数（ADR-054）——模型据此一次调用即可精确续读，无需自建脚本分页。
 /// workspace 从 [`ToolContext`] 动态获取（per-conversation 隔离）。
-pub struct ReadFileTool;
+pub struct ReadFileTool {
+    /// 字节安全阀：单次返回的字节上限，取自全局配置 `agent.tool-output-max-bytes`
+    ///
+    /// 仅用于防御单行超长（压缩后的 JSON、单行 MB 级日志），**不作**常规截断手段；
+    /// 常规体量由行分页控制。0 表示不限制。
+    max_bytes: usize,
+}
+
+impl ReadFileTool {
+    /// 创建 read_file 工具
+    ///
+    /// `max_bytes` 为字节安全阀，由注册处传入全局 `agent.tool-output-max-bytes`。
+    pub fn new(max_bytes: usize) -> Self {
+        Self { max_bytes }
+    }
+
+    /// 按行分页裁剪内容并生成返回文本（纯函数，便于单测）
+    ///
+    /// - `offset`：起始行（1-based，默认 1）；超出总行数时返回提示而非报错
+    /// - `limit`：最多返回行数（默认 [`READ_FILE_DEFAULT_LIMIT`]，封顶 [`READ_FILE_MAX_LIMIT`]）
+    /// - 返回末行之后仍有剩余时，追加续读回执（含下次调用应传的 offset）
+    fn paginate(content: &str, path: &str, args: &serde_json::Value, max_bytes: usize) -> String {
+        // 与 edit_file::apply_line_range 同一口径：结尾换行产生的空元素不计入真实行数
+        let lines: Vec<&str> = content.split('\n').collect();
+        let total = if content.ends_with('\n') && lines.len() > 1 {
+            lines.len() - 1
+        } else {
+            lines.len()
+        };
+
+        let offset = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
+        let limit = args["limit"]
+            .as_u64()
+            .map(|v| v as usize)
+            .unwrap_or(READ_FILE_DEFAULT_LIMIT)
+            .clamp(1, READ_FILE_MAX_LIMIT);
+
+        if offset > total {
+            return format!(
+                "[读取提示：offset={offset} 超出文件范围，`{path}` 共 {total} 行；\
+                 起始行请取 1–{total} 之间]"
+            );
+        }
+
+        let start = offset - 1;
+        let end = (start + limit).min(total);
+
+        // 字节安全阀：逐行回退到能容纳的最大行数。单行自身即超限时至少返回该行
+        // （超长内容交由外层 OutputTruncator 落盘兜底），避免模型读不到任何内容而反复重试。
+        let mut fit_end = start;
+        if max_bytes > 0 {
+            let mut acc = 0usize;
+            for i in start..end {
+                let add = lines[i].len() + usize::from(i > start); // 非首行需多算一个换行符
+                if acc + add > max_bytes {
+                    break;
+                }
+                acc += add;
+                fit_end = i + 1;
+            }
+            if fit_end == start {
+                fit_end = start + 1;
+            }
+        } else {
+            fit_end = end;
+        }
+
+        let mut text = lines[start..fit_end].join("\n");
+        // 读到文件末尾时还原原文的结尾换行，避免续读拼接时内容漂移
+        if fit_end == total && content.ends_with('\n') {
+            text.push('\n');
+        }
+
+        if fit_end < total {
+            text.push_str(&format!(
+                "\n\n[已返回第 {}–{} 行，共 {total} 行；续读请调用 read_file(path=\"{path}\", offset={})]",
+                start + 1,
+                fit_end,
+                fit_end + 1
+            ));
+        }
+        text
+    }
+}
 
 #[async_trait::async_trait]
 impl Tool for ReadFileTool {
@@ -34,8 +126,9 @@ impl Tool for ReadFileTool {
     }
 
     fn description(&self) -> &str {
-        "读取 workspace 内的文件（不限文件类型）。\
-         大文件（超过 10KB）会自动截断。"
+        "读取 workspace 内的文件（不限文件类型），按行分页返回。\
+         可用 offset（起始行，1-based）与 limit（最多行数，默认 2000）接续读取；\
+         被截断时回执会给出已返回的行区间与下次续读的 offset。"
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -45,6 +138,14 @@ impl Tool for ReadFileTool {
                 "path": {
                     "type": "string",
                     "description": "workspace 内的相对路径"
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "起始行号（1-based，默认 1）；接续读取上次返回之后的内容时传入"
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "最多返回行数（默认 2000，最大 5000）"
                 }
             },
             "required": ["path"]
@@ -68,10 +169,10 @@ impl Tool for ReadFileTool {
         };
 
         match tokio::fs::read_to_string(&full).await {
-            Ok(content) => {
-                let truncated = super::truncate_text(&content, MAX_CONTENT_BYTES);
-                ToolResult::ok(&ctx.session_id, truncated)
-            }
+            Ok(content) => ToolResult::ok(
+                &ctx.session_id,
+                Self::paginate(&content, path, &args, self.max_bytes),
+            ),
             Err(e) => ToolResult::error(
                 &ctx.session_id,
                 format!("读取失败：{e}"),
