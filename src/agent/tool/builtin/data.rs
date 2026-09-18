@@ -3,20 +3,32 @@
 //! workspace 内的文件读写。`read_file` / `ls_dir` 是只读工具（可并行），
 //! `write_file` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
 //! 并做路径边界检查，防止 `../` 穿越。
-//! `write_file` 仅允许写入 md / json / html / ts / tsx / js / svg 文件。
+//! `write_file` / `edit_file` 的可写类型取自 `shared/policy/artifact.rs` 的
+//! `ALLOWED_ARTIFACT_EXTENSIONS`，提示词与报错文案由该清单拼接生成（ADR-043）。
 //!
 //! 路径校验工具已下沉 `shared/schema/artifact.rs`（方案 A，用户已确认）——
 //! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验；
 //! 类型白名单自 ADR-043 迁入 `shared/policy/artifact.rs`。
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::agent::tool::{Tool, ToolContext};
 use crate::shared::policy::artifact::is_allowed_artifact_extension;
+use crate::shared::policy::artifact::ALLOWED_ARTIFACT_EXTENSIONS;
+use crate::shared::policy::join_list;
 use crate::shared::schema::artifact::resolve_workspace_path;
 use crate::shared::schema::chat::ToolResult;
 
 use serde_json::json;
+
+/// 可写/可编辑的扩展名清单文本（从 [`ALLOWED_ARTIFACT_EXTENSIONS`] 拼接，ADR-043）
+///
+/// 提示词与运行时判定同源：清单增删即文案同步，杜绝硬编码第二份清单漂移。
+fn allowed_exts_text() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| join_list(ALLOWED_ARTIFACT_EXTENSIONS))
+}
 
 /// read_file 默认返回行数（未显式传 `limit` 时）
 ///
@@ -251,7 +263,7 @@ impl Tool for LsDirTool {
     }
 }
 
-/// 写入文件到 workspace（仅支持 md / json / html / ts / tsx / js / svg）
+/// 写入文件到 workspace（可写类型见 [`allowed_exts_text`]）
 ///
 /// 将内容写入 workspace 内的指定路径。workspace 从 [`ToolContext`] 动态获取。
 /// 产物事件 / 消息不在此处即时登记——由 LoopEngine 每批 batch 结束后的
@@ -265,8 +277,14 @@ impl Tool for WriteFileTool {
     }
 
     fn description(&self) -> &str {
-        "写入文件到 workspace。仅支持 md / json / html / ts / tsx / js / svg 文件类型。\
-         用于在工具间传递中间结果或保存处理后的数据。"
+        static DESC: OnceLock<String> = OnceLock::new();
+        DESC.get_or_init(|| {
+            format!(
+                "写入文件到 workspace。仅支持 {} 文件类型。\
+                 用于在工具间传递中间结果或保存处理后的数据。",
+                allowed_exts_text()
+            )
+        })
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -306,11 +324,11 @@ impl Tool for WriteFileTool {
             None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
         };
 
-        // 文件类型限制：仅允许 md / json / html / ts / tsx / js / svg（与 media 读取白名单同一份集合）
+        // 文件类型限制：仅允许写入 ALLOWED_ARTIFACT_EXTENSIONS（与 media 读取白名单同一份集合）
         if !is_allowed_artifact_extension(path) {
             return ToolResult::error(
                 &ctx.session_id,
-                "文件类型不支持：仅允许写入 md / json / html / ts / tsx / js / svg 文件",
+                format!("文件类型不支持：仅允许写入 {} 文件", allowed_exts_text()),
             );
         }
 
@@ -337,7 +355,7 @@ impl Tool for WriteFileTool {
     }
 }
 
-/// 精准编辑 workspace 内的已有文件（仅支持 md / json / html / ts / tsx / js / svg）
+/// 精准编辑 workspace 内的已有文件（可编辑类型见 [`allowed_exts_text`]）
 ///
 /// 支持两种**互斥**编辑模式（ADR-034 决策 3）：
 /// ① **查找替换**：传 `old` + `new`，`old` 必须命中（否则报错），`replace_all` 控制全替换 / 仅首个；
@@ -355,9 +373,15 @@ impl Tool for EditFileTool {
     }
 
     fn description(&self) -> &str {
-        "修改 workspace 内的已有文件（md / json / html / ts / tsx / js / svg）。\
-         支持两种互斥编辑模式：① 查找替换：传 old+new（old 必须命中，replace_all 控制全替换/仅首个）；\
-         ② 行区间替换：传 start_line+end_line+new（1-based 含端点），将这几行替换为 new（可为多行，空串即删行）。"
+        static DESC: OnceLock<String> = OnceLock::new();
+        DESC.get_or_init(|| {
+            format!(
+                "修改 workspace 内的已有文件（{}）。\
+                 支持两种互斥编辑模式：① 查找替换：传 old+new（old 必须命中，replace_all 控制全替换/仅首个）；\
+                 ② 行区间替换：传 start_line+end_line+new（1-based 含端点），将这几行替换为 new（可为多行，空串即删行）。",
+                allowed_exts_text()
+            )
+        })
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -412,7 +436,7 @@ impl Tool for EditFileTool {
         if !is_allowed_artifact_extension(path) {
             return ToolResult::error(
                 &ctx.session_id,
-                "文件类型不支持：仅允许编辑 md / json / html / ts / tsx / js / svg 文件",
+                format!("文件类型不支持：仅允许编辑 {} 文件", allowed_exts_text()),
             );
         }
 

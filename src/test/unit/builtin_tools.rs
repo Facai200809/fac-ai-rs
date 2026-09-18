@@ -21,6 +21,7 @@ use crate::agent::tool::builtin::{
     register_builtin_tools, spill_truncate, TOOL_OUTPUT_SPILL_BYTES, TOOL_RESULT_CACHE_DIR,
 };
 use crate::agent::tool::{Tool, ToolContext, ToolRegistry};
+use crate::shared::policy::artifact::ALLOWED_ARTIFACT_EXTENSIONS;
 
 use serde_json::json;
 use std::path::PathBuf;
@@ -495,7 +496,8 @@ async fn write_file允许的文件类型全部放行() {
     let ctx = make_ctx(ws.clone());
     let tool = WriteFileTool;
 
-    for ext in ["md", "json", "html", "ts", "tsx", "js", "svg"] {
+    // 直接遍历白名单常量：清单增删即测试同步，避免第三份硬编码清单漂移（ADR-043）
+    for &ext in ALLOWED_ARTIFACT_EXTENSIONS {
         let path = format!("out.{ext}");
         let result = tool.call(json!({"path": path, "content": "x"}), &ctx).await;
         assert!(!result.is_error, "{ext} 应被允许，实际：{}", result.content);

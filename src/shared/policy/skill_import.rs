@@ -5,9 +5,12 @@
 //! `._` 资源分支）静默跳过规则同步集中。
 
 /// 技能上传文件扩展名白名单（gateway 预览/上传与 worker 解压落盘共用同一份）
+///
+/// 2026-09-18 扩项（ADR-043 修订记录）：新增 `js` / `css` / `less` / `scss` / `jsx`，
+/// 补齐前端类技能所需的脚本、样式与 JSX 源文件，15 → 20 项。
 pub const SKILL_IMPORT_EXTENSIONS: &[&str] = &[
     "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html", "py",
-    "sh", "swift", "tsx", "xsd",
+    "sh", "swift", "tsx", "xsd", "js", "css", "less", "scss", "jsx",
 ];
 
 /// 压缩包内静默跳过条目的路径前缀黑名单（如 `__MACOSX/` 整目录）
