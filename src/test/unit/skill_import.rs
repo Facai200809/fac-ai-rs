@@ -41,6 +41,14 @@ fn extension_whitelist() {
     assert!(is_allowed_extension("scripts/deploy.sh"));
     assert!(is_allowed_extension("scripts/pdf2png.swift"));
     assert!(is_allowed_extension("component.tsx"));
+    // 2026-09-18 扩项（ADR-043）：前端类脚本 / 样式 / JSX 源文件放行
+    assert!(is_allowed_extension("scripts/render.js"));
+    assert!(is_allowed_extension("assets/theme.css"));
+    assert!(is_allowed_extension("assets/theme.less"));
+    assert!(is_allowed_extension("assets/theme.scss"));
+    assert!(is_allowed_extension("components/Card.jsx"));
+    // 大写扩展名归一放行
+    assert!(is_allowed_extension("assets/THEME.CSS"));
     assert!(!is_allowed_extension("run.sh.example"));
     assert!(!is_allowed_extension("photo.png"));
     assert!(!is_allowed_extension("noext"));
