@@ -58,7 +58,7 @@
 | 040 | [技能表单直填创建/预览/更新 + allowed-tools](./040-skill-form-create-preview-update.md) | Accepted | 2026-09-08 | 补 create/preview/update 三接口，新增 allowed_tools 白名单列 |
 | 041 | [run_python 虚拟环境沙箱工具](./041-run-python-venv-sandbox.md) | Accepted | 2026-09-09 | 新增 run_python 独立工具，uv venv+预装白名单库，权限模型对齐 run_script |
 | 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
-| 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Accepted | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
+| 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Superseded by 056 | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
 | 044 | [拆分写入与产物展示白名单](./044-split-write-vs-display-whitelist.md) | Accepted | 2026-09-10 | 脚本类(ts/tsx/js/py/pyc)可写但不上产物展示 |
 | 045 | [工具调用 comment 字段](./045-tool-call-comment-field.md) | Accepted | 2026-09-12 | 工具参数加 comment 说明调用意图（软必填：措辞必填、不进 required、不校验）；豁免三类/MCP同名透传 |
 | 046 | [finish summary 拼接最终输出](./046-finish-summary-concatenation.md) | Accepted | 2026-09-12 | Completed.text 恒拼 summary（正文+\n\n+summary，无正文直接summary）；物化仍限无正文兜底 |
@@ -72,6 +72,7 @@
 | 053 | [用户文件上传与文件引用消息](./053-user-file-upload-analysis.md) | Accepted | 2026-09-15 | 新增上传接口落盘 uploads/，file 块仅存路径引导 read_file |
 | 054 | [read_file 行分页与截断策略补正](./054-read-file-pagination-truncation.md) | Accepted | 2026-09-17 | read_file 增行分页与续读回执，阈值对齐全局配置 |
 | 055 | [脚本类工具输出落盘自治与续读指引](./055-script-output-spill-threshold.md) | Accepted | 2026-09-17 | 脚本类工具阈值 10KB→50KB，超限全量落盘 + 首尾各半 + read_file 续读指引 |
+| 056 | [策略清单配置化覆盖](./056-policy-config-override.md) | Accepted | 2026-09-22 | 白名单经 config.toml 覆盖重启生效，缺省回退硬编码（取代043） |
 
 ## 历史决策前身（docs/design/，不迁移）
 

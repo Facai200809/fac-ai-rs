@@ -73,6 +73,7 @@ fn valid_config() -> AppConfig {
         },
         doc_mcp: None,
         llm: None,
+        policy: None,
     }
 }
 

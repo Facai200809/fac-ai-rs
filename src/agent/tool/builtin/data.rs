@@ -10,6 +10,8 @@
 //! write_file/read_file/ls_dir 与 gateway media 路由共用同一套越界校验；
 //! 类型白名单自 ADR-043 迁入 `shared/policy/artifact.rs`。
 
+// selfcheck:ignore-contract  // 本次改动仅 `ALLOWED_ARTIFACT_EXTENSIONS` 去引用（LazyLock deref），工具行为/白名单集合无变化，无契约变更
+
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -27,7 +29,7 @@ use serde_json::json;
 /// 提示词与运行时判定同源：清单增删即文案同步，杜绝硬编码第二份清单漂移。
 fn allowed_exts_text() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();
-    TEXT.get_or_init(|| join_list(ALLOWED_ARTIFACT_EXTENSIONS))
+    TEXT.get_or_init(|| join_list(&ALLOWED_ARTIFACT_EXTENSIONS))
 }
 
 /// read_file 默认返回行数（未显式传 `limit` 时）
