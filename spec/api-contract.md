@@ -505,6 +505,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 - **产物隔离**：`uploads/` 目录**不参与** agent 产物登记（workspace walker 排除，ADR-053 决策 7）——上传材料非 agent 产物，不进入 `conversation.artifacts`。
 - **响应体**：`UploadFileResponse { path: string, filename: string, size: string }`。
 - **安全**：文件名仅保留 basename（防路径注入）+ `resolve_workspace_path` 越界防护 + 扩展名白名单（`ALLOWED_ARTIFACT_EXTENSIONS`，同 `write_file` 写入口径）+ 单文件 10MB 上限 + 重名追加雪花 ID 后缀防覆盖。
+- **传输层 body 上限**：本端点与 `POST /skill/upload`、`POST /skill/preview` 同组 multipart 子路由，统一抬高请求体上限为 **100MB**（`DefaultBodyLimit::max(100MB)`，axum Multipart 默认仅 2MB）——故 >2MB 的用户文件 / 技能包（如 html-report.zip）可上传；单文件 10MB 上限仍由 handler 内校验，与传输层无关。
 
 ### `/chat/stop` 停止语义（ADR-025）
 

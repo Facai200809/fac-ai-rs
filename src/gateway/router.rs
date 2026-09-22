@@ -58,11 +58,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat/stream", axum::routing::get(chat::chat_stream))
         .route("/chat/health", axum::routing::get(chat::chat_health));
 
-    // skill 独立路由：仅 upload / preview（multipart/form-data）不走 Endpoint 框架。
-    // enable / disable / visibility / create / update 均已回归框架，由 /skill Namespace 自动注册。
-    router = router
+    // multipart/form-data 独立路由（不走 Endpoint 框架）：技能 upload / preview + 用户文件 upload。
+    // 注意：axum 的 Multipart 提取器会在 with_limited_body() 处应用 DefaultBodyLimit，默认上限 2MB，
+    // 上传达较大的 zip/技能包时会因超限在 field.bytes() 处报 "Error parsing `multipart/form-data` request"。
+    // 故这三个 multipart 路由统一抬高 body 上限（仅作用于本子路由，不影响聊天/JSON 等其余路由）。
+    // skill 的 enable / disable / visibility / create / update 均已回归框架，由 /skill Namespace 自动注册。
+    let multipart_router = Router::new()
         .route("/skill/upload", axum::routing::post(skill::upload_skill))
-        .route("/skill/preview", axum::routing::post(skill::preview_skill));
+        .route("/skill/preview", axum::routing::post(skill::preview_skill))
+        // ADR-053：POST /upload/{conversation_id} 上传文件到会话工作空间 uploads/ 目录，
+        // 返回 workspace 相对路径供 chat file 块引用
+        .route(
+            "/upload/{conversation_id}",
+            axum::routing::post(upload::upload_file),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024));
+    router = router.merge(multipart_router);
 
     // agent 独立路由：仅 /agent/{id}/skills 与 /agent/{id}/mcps（返回 Vec 顶层列表，
     // 框架 Res 泛型不直接支持 Vec 顶层返回）。get_def / bind / unbind 均已回归框架。
@@ -83,13 +94,7 @@ pub fn build_router(state: AppState) -> Router {
         axum::routing::get(media::get_media),
     );
 
-    // user 文件上传独立路由（multipart/form-data，不经过 Endpoint 框架）
-    // ADR-053：POST /upload/{conversation_id} 上传文件到会话工作空间 uploads/ 目录，
-    // 返回 workspace 相对路径供 chat file 块引用
-    router = router.route(
-        "/upload/{conversation_id}",
-        axum::routing::post(upload::upload_file),
-    );
+    // 注：/upload/{conversation_id}（ADR-053）已并入上方 multipart_router 以统一抬高 body 上限。
 
     // llm 独立路由：GET /models（登录用户可见的三字段精简列表，不走 /llm 超管前缀，
     // 避免最小暴露被超管白名单误挡；返回 Vec 顶层列表，不在 /llm Namespace 挂载）
