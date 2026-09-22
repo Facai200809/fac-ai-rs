@@ -73,6 +73,9 @@ enum Commands {
 pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    // 配置加载后、任何策略清单被读取前注入覆盖（无 [policy] 段时回退硬编码默认）。
+    crate::shared::policy::init(cfg.policy.as_ref());
+
     init_snowflake_per_role(&cfg, &cli.command);
 
     match cli.command {

@@ -497,7 +497,7 @@ async fn write_file允许的文件类型全部放行() {
     let tool = WriteFileTool;
 
     // 直接遍历白名单常量：清单增删即测试同步，避免第三份硬编码清单漂移（ADR-043）
-    for &ext in ALLOWED_ARTIFACT_EXTENSIONS {
+    for &ext in ALLOWED_ARTIFACT_EXTENSIONS.iter() {
         let path = format!("out.{ext}");
         let result = tool.call(json!({"path": path, "content": "x"}), &ctx).await;
         assert!(!result.is_error, "{ext} 应被允许，实际：{}", result.content);

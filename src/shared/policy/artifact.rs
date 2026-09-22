@@ -8,17 +8,28 @@
 //! 展示给用户。故展示侧 = 写入侧集合 − 脚本类扩展名（派生态，避免第二份常量漂移）。
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// 产物/文件类型白名单（write_file 写入 + edit_file 编辑 + media 读取共用；
 /// 原名 schema/artifact.rs 私有，下沉时统一命名）。含脚本类扩展名，允许大模型写入。
-pub const ALLOWED_ARTIFACT_EXTENSIONS: &[&str] = &[
-    "md", "json", "html", "ts", "tsx", "js", "svg", "pptx", "py", "pyc", "ppt", "xlsx", "xls",
-    "pdf", "docx", "doc",
-];
+pub static ALLOWED_ARTIFACT_EXTENSIONS: LazyLock<&'static [&'static str]> = LazyLock::new(|| {
+    super::strings_or(
+        super::get().map(|c| c.allowed_artifact_extensions.as_slice()),
+        &[
+            "md", "json", "html", "ts", "tsx", "js", "svg", "pptx", "py", "pyc", "ppt", "xlsx", "xls",
+            "pdf", "docx", "doc",
+        ],
+    )
+});
 
 /// 展示侧需排除的脚本类扩展名（写入口径放行、展示口径剔除）。
 /// 与 `policy::script` 的 `DENO_ALLOWED_SCRIPT_EXTENSIONS`（ts/tsx/js）+ `PY_ALLOWED_SCRIPT_EXTENSIONS`（py/pyc）语义一致 = 可执行脚本全集合。
-const SCRIPT_DISPLAY_EXCLUDED_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "py", "pyc"];
+static SCRIPT_DISPLAY_EXCLUDED_EXTENSIONS: LazyLock<&'static [&'static str]> = LazyLock::new(|| {
+    super::strings_or(
+        super::get().map(|c| c.script_display_excluded_extensions.as_slice()),
+        &["ts", "tsx", "js", "py", "pyc"],
+    )
+});
 
 /// 扩展名是否在 ALLOWED_ARTIFACT_EXTENSIONS 白名单内（write_file 写入校验 + media 读取校验共用）
 pub fn is_allowed_artifact_extension(path: &str) -> bool {

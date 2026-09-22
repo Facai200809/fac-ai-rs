@@ -88,6 +88,7 @@ fn test_config() -> AppConfig {
         },
         doc_mcp: None,
         llm: None,
+        policy: None,
     }
 }
 

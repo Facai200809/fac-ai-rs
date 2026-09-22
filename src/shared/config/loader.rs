@@ -18,6 +18,9 @@ pub struct AppConfig {
     /// gateway 持公钥、agent/worker 持私钥，单进程只加载所需那一把，可空）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmKeyConfig>,
+    /// `[policy]` 策略清单覆盖段（ADR-043）——可覆盖各白名单/黑名单，重启生效；缺省 None 回退硬编码默认
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::shared::policy::PolicyConfig>,
 }
 
 /// `[llm]` RSA 公私钥配置段（ADR-033 决策 2）。

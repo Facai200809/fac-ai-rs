@@ -86,6 +86,7 @@ pub mod mcp;
 pub mod mcp_store;
 pub mod agentdef;
 pub mod agent_runtime_cfg;
+pub mod policy;
 pub mod migration_agent_def;
 pub mod chat_handler;
 pub mod sse_bridge;
