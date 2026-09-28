@@ -9,7 +9,7 @@ workspace
 /openapi.yaml
 .vscode
 .qoder-cn
-skills
+/skills
 # skill 导入异步队列的 staging 目录（接收 zip 落盘 + 解压工作区，运行时产物）
 .skill-import-staging
 # 生产部署运行产物（nohup 管理的 gateway/worker 独立进程）
