@@ -3,9 +3,9 @@ trigger: model_decision
 description: 当需要编写测试代码时必看
 ---
 
-# MAS 测试代码规范
+# FacAI 测试代码规范
 
-> 本规则始终生效。编写或修改任何测试代码（`#[test]` / `#[cfg(test)]` 模块）前，必须遵守以下全部指令。
+> 触发方式 `model_decision`（见 frontmatter）：编写或修改任何测试代码（`#[test]` / `#[cfg(test)]` 模块）时必看，并遵守以下全部指令。
 > 与 `coding-rule.md` 配套：后者约束业务代码，本文件约束测试代码。
 
 ---
@@ -35,7 +35,7 @@ description: 当需要编写测试代码时必看
 - 单元测试放 `src/test/unit/`，集成测试放 `src/test/integration/`（或 `tests/` 目录），端到端放 `src/test/e2e/`。
 - 新增测试文件必须在对应 `mod.rs` 中 `pub mod xxx;` 登记，未登记的文件不会被编译，也不得被引用。
 - 测试函数用中文命名，描述被测行为，如 `合法配置通过校验`、`字符串字段为空时收集错误`。
-- 复用已有 fixture / 工厂函数，禁止每个测试重复构造完整结构（遵循 `coding-rule.md` 第 9 条复用原则）。
+- 复用已有 fixture / 工厂函数，禁止每个测试重复构造完整结构（遵循 `coding-rule.md` §8 复用与代码组织）。
 - 断言走 `assert_eq!` / `assert!`，明确断言点；测试代码内允许 `.unwrap()` / `.expect()`。
 - 运行时边界用例（checkpoint 事务回滚、挂起/恢复路径、Hook 决策优先级合并、推理相位注入）**MUST** 按功能点拆入 `src/test/unit/` 对应文件，禁止内联在业务源码散落（对齐 `coding-rule.md` §10）。
 

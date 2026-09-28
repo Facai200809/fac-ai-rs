@@ -1,6 +1,6 @@
 ---
 name: facai-selfcheck
-description: 依据 FacAI 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查（确定性缺失自动修补）、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过后提交推送。当用户要求自检、检查代码合规性、提交前 review、或调用 /facai-selfcheck 时使用。
+description: 依据 FacAI 项目的 ARCHITECTURE.md、coding-rule.md、test-rule.md 与 spec/（行为契约）执行自动化代码自检，覆盖模块依赖方向红线、错误处理与日志规范、Entity/数据库约定、测试代码归口规范、测试覆盖度检查、行为契约同步检查（确定性缺失自动修补）、cargo 编译验证。发现问题自动订正并迭代校验直到全部通过，随后交付汇报（不自动提交推送）。当用户要求自检、检查代码合规性、提交前 review、或调用 /facai-selfcheck 时使用。
 ---
 
 # FacAI 代码自检
@@ -24,13 +24,13 @@ description: 依据 FacAI 项目的 ARCHITECTURE.md、coding-rule.md、test-rule
 
 **始终全量的检查**：`cargo check` 不受增量模式影响——编译是全项目级的。
 
-## 治理流程（检验 → 订正 → 校验 → 提交推送）
+## 治理流程（检验 → 订正 → 校验 → 汇报）
 
-本技能遵循**闭环治理**原则：发现问题必须自动订正，订正后重新校验，循环迭代直到全部通过才可提交。**不可中途停止、不可跳过校验直接提交。**
+本技能遵循**闭环治理**原则：发现问题必须自动订正，订正后重新校验，循环迭代直到全部通过。**不可中途停止、不可跳过校验。**
 
 ```
 检验（运行 selfcheck.sh）
-  ├─ FAIL = 0 且 WARN 全部确认/修复 → 全部通过 → 提交并推送
+  ├─ FAIL = 0 且 WARN 全部确认/修复 → 全部通过 → 交付汇报
   └─ 有 FAIL 或待修 WARN → 自动订正 → 重新检验（回到起点）
 ```
 
@@ -38,9 +38,9 @@ description: 依据 FacAI 项目的 ARCHITECTURE.md、coding-rule.md、test-rule
 2. **订正**：对每个 FAIL 立即修复；对每个 WARN 判断是否为误报或可接受——需修复的立即订正，确认为误报/占位的在汇报中说明理由
 3. **校验**：修复后重新运行自检脚本，确认问题已消除
 4. **循环**：若仍有未通过项，重复步骤 2-3，直到 **FAIL = 0 且无待处理 WARN**
-5. **提交并推送**：全部通过后，执行 `git add` → `git commit` → `git push`
+5. **交付汇报**：全部通过后，向用户汇报自检结论（PASS / WARN / FAIL 汇总、订正内容、遗留待确认项）。**不执行 `git add` / `git commit` / `git push`**——提交与推送属对外动作，由用户另行决定或指示（与 `facai-coding` 第八步一致）
 
-> 红线：未经最终校验通过的代码不得提交。每次订正后必须重新运行脚本确认，不可凭主观判断跳过校验。
+> 红线：未经最终校验通过的代码不得交付。每次订正后必须重新运行脚本确认，不可凭主观判断跳过校验。
 
 ## 快速开始
 
@@ -80,8 +80,9 @@ bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh
 | §4 Entity | models 绕过 base 宏直接引 prelude、业务代码直接用 chrono 生成时间戳（base.rs 除外） | 增量 | WARN |
 | §测试代码 | `src/test/` 外的业务源码散落测试函数（`#[test]`/`#[tokio::test]`/`#[xxx::test]` 等） | 增量 | FAIL |
 | §测试覆盖度 | 含可测逻辑（`pub fn`）的业务模块缺少测试覆盖（无内联测试也无外部测试引用） | 增量 | WARN |
+| §10 Agent 运行时边界 | 运行时主路径散落 DB 写入口、`suspend` 语义与决策表绕过、Hook 决策优先级 | 增量 | FAIL / WARN |
 | §行为契约同步 | 涉及行为契约的源码（models/db/schema/handler/middleware/auth/migration）有变更但对应 spec/*.md 未同步；确定性缺失（新增表名/迁移名未登记）自动修补进 spec 清单 | 增量 | WARN / 自动修补 |
-| §3 编译 | `cargo check`；可选 clippy | 全量 | FAIL |
+| §9 编译 | `cargo check`；可选 clippy | 全量 | FAIL |
 
 > 注：§1 依赖方向是红线，任何 FAIL 都不得跳过。
 

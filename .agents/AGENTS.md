@@ -1,6 +1,9 @@
 # FacAI Agent 上下文
 
-本项目遵循 `.agent` 通用 agent 目录约定（AgentCoder/AgentOS 风格），供所有支持该约定的智能体读取（Claude Code / Cursor / Cline / Gemini CLI / Trae 等）。本目录由原 `.qoder/` 迁移而来。
+本项目遵循 `.agents` 通用 agent 目录约定，本目录是项目 agent 规则的**唯一事实源**（由原 `.qoder/` 迁移而来），供支持该约定的智能体读取。
+
+> - `rules/*.md` 的 `trigger:` frontmatter 是 Trae / Qoder 系方言；Claude Code / Cursor 等只读正文，规则本身仍适用。
+> - WorkBuddy 有自己的加载面（项目级技能 + 规则镜像 + 仓库根 `AGENTS.md`），对应副本在 `.workbuddy/`。**改动 `rules/` 或 `skills/` 后必须同步两侧**，同步办法与校验命令见 `.workbuddy/rules/README.md`。
 
 ## 目录结构
 
@@ -28,10 +31,10 @@
 ## 技能
 
 - `/facai-decision`：维护 `decisions/` 决策存档（ADR 新建/修订 + 总纲索引同步），新决策/设计/改造必须先建档（`rules/coding-rule.md` §11 红线）
-- `/facai-plan`：依据 `docs/design/` 下的设计文档，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
+- `/facai-plan`：依据 `decisions/` 的 ADR（决策依据）与 `docs/design/` 历史方案正文，在 `docs/plans/` 生成分步骤实现计划（伪代码 + 接口定义，不含实现）
 - `/facai-coding`：依据 `docs/plans/` 下的计划文档落地为可编译代码，完成后自动调用 facai-selfcheck 自检
 - `/facai-contract`：行为契约更新方法论——检查契约冲突，按用户最新语义解决（最新决策直接更新，不确定询问用户），更新 spec/ 并验证
-- `/facai-selfcheck`：运行 `.agents/skills/facai-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检（契约缺失自动修补）并订正
+- `/facai-selfcheck`：运行 `.agents/skills/facai-selfcheck/scripts/selfcheck.sh` 对「新代码」执行自动化自检（契约缺失自动修补）并订正至全部通过；**不自动提交推送**，由用户另行决定
 - `/facai-review`：独立语义审核计划与代码——从业务视角核对是否符合用户预期决策；计划冲突向用户提问，代码冲突直接修复（以架构与规则为准）
 
 ## 关键约定

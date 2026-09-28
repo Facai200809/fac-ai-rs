@@ -1,24 +1,24 @@
-# MAS-Rust 决策存档（Decision Archive）
+# FacAI 决策存档（Decision Archive）
 
 > 本目录以 ADR（Architecture Decision Record）形式归档项目的关键决策：**"为什么这么做"**。
 > 实现细节与步骤不写在这里，归 `docs/plans/`；历史方案调研归 `docs/research/`。
 
 ## ADR 约定
 
-- **命名**：`NNN-主题.md`，编号三位零填充、按创建顺序递增且唯一（当前最大编号 +1）
+- **命名**：`NNN-主题.md`，补零到三位（001、002、…、099、100…）、按创建顺序递增且唯一（当前最大编号 +1），比较时按数值而非字典序
 - **状态机**：`Accepted`（已接受）→ `Superseded`（被新决策取代）或 `Deprecated`（废弃）
   - 新决策取代旧决策时：新 ADR 正文标注 `Supersedes: NNN-xxx`，旧 ADR 状态改为 `Superseded by NNN-xxx`
 - **模板**：新建决策必须复制 [TEMPLATE.md](./TEMPLATE.md) 并填充全部章节
 - **索引同步**：任何新建或更新都必须同步本文件索引表（一句话描述 ≤ 30 字），禁止只改正文不改索引
-- **强制约束**：用户提出新的决策 / 设计 / 改造时，必须调用 `/mas-decision` 技能建档，见 `rules/coding-rule.md` §11
+- **强制约束**：用户提出新的决策 / 设计 / 改造时，必须调用 `/facai-decision` 技能建档，见 `.agents/rules/coding-rule.md` §11
 
 ## 决策索引
 
 | 编号 | 标题 | 状态 | 日期 | 一句话描述 |
 |------|------|------|------|-----------|
-| 001 | [决策存档机制](./001-decision-archive.md) | Accepted | 2026-08-06 | 以 decisions/ ADR 目录统一归档项目关键决策，经 mas-decision 技能强制更新 |
+| 001 | [决策存档机制](./001-decision-archive.md) | Accepted | 2026-08-06 | 以 decisions/ ADR 目录统一归档项目关键决策，经 facai-decision 技能强制更新 |
 | 002 | [上下文管理挂点设计](./002-context-management-hooks.md) | Accepted | 2026-08-06 | 上下文三组件挂 Hook 相位，取代一次性组装与散落写入口 |
-| 003 | [行为契约治理机制](./003-behavior-contract-governance.md) | Accepted | 2026-08-06 | 契约变更必检查：mas-contract 方法论 + selfcheck 自动修补 |
+| 003 | [行为契约治理机制](./003-behavior-contract-governance.md) | Accepted | 2026-08-06 | 契约变更必检查：facai-contract 方法论 + selfcheck 自动修补 |
 | 004 | [web-panel 前端自动化管线独立化](./004-web-panel-frontend-pipeline.md) | Accepted | 2026-08-06 | web-panel 延后接入验证门，开发启动时建独立 TS 管线 |
 | 005 | [取消轮次预算限制](./005-cancel-turn-budget-limit.md) | Accepted | 2026-08-07 | 轮次上限默认无限制，机制保留，成本上限仍作终止条件 |
 | 006 | [批次轮次计数](./006-batch-turn-counting.md) | Accepted | 2026-08-07 | 每次用户输入（含 ask_user 回复）batch+1、turn 归零重计 |
@@ -92,5 +92,5 @@
 ## 如何新增 / 更新决策
 
 1. 用户提出新决策、设计、改造（含架构方向变化、新机制引入、既有约束变更）
-2. 调用 `/mas-decision` 技能：判断新建还是修订 → 按模板建档或修订 → 同步本索引
+2. 调用 `/facai-decision` 技能：判断新建还是修订 → 按模板建档或修订 → 同步本索引
 3. 修订既有已接受决策时，必须在「修订记录」中追加条目，不得静默改写

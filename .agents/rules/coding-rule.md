@@ -17,7 +17,7 @@ trigger: always_on
 
 - `shared/` 内不得出现 `use crate::agent` / `crate::gateway` / `crate::worker` / `crate::cli`。
 
-- `shared/config`、`shared/schema`、`shared/logger`、`shared/policy` 等叶子模块之间不得互相 import。
+- 叶子模块（`shared/config`、`shared/schema`、`shared/logger`、`shared/auth`、`shared/policy`，见 `ARCHITECTURE.md` §1）之间不得互相 import。
 
 - `shared/models/` 不得 import `shared::db::*`；Entity 只描述结构，不含查询逻辑。
 
@@ -119,14 +119,13 @@ shared::models → shared::models::base（仅内部）
 
 ## 9. 提交前自检
 
-改动涉及模块依赖时，运行以下命令确认无越界（应全部无输出）：
+改动涉及模块依赖时，运行自检脚本确认无越界（依赖方向由脚本 §1 覆盖，勿再手工 grep）：
 
 ```bash
-grep -rn -E "use crate::(agent|gateway|worker|cli)" src/shared/
-grep -rn -E "use crate::shared::(config|schema|logger|policy)::" src/shared/config/ src/shared/schema/ src/shared/logger/ src/shared/policy/
-grep -rn "use crate::shared::db" src/shared/models/
-grep -rn "use crate::shared::models" src/shared/db/
+bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 ```
+
+> 手工核对单条规则时的坑：`src/shared/schema/` 等叶子模块**内部**子模块互引是合法的（如 `agui.rs` 引 `schema::chat::ContentBlock`），只有**跨叶子模块**（`config` / `schema` / `logger` / `policy` 之间）的引用才算越界。用「扫整个 `src/shared/schema/` 目录找 `use crate::shared::schema::`」这类写法会把自引用误报为红线违规。
 
 ## 10. Agent 运行时边界（checkpoint / 挂起 / 拦截）
 

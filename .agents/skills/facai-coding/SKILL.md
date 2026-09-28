@@ -57,7 +57,7 @@ facai-selfcheck 验证代码（依赖红线 + 编译 + 测试 + 契约）
 
 ### 第三步：建立任务清单
 
-用 TodoWrite 将实现拆为可追踪的子任务（3 步以上时），典型拆分：
+用任务清单工具将实现拆为可追踪的子任务（3 步以上时；WorkBuddy 用 `TaskCreate` / `TaskUpdate`，Claude Code 用 `TodoWrite`），典型拆分：
 
 ```
 - 创建源文件 A（类型/trait 定义）
