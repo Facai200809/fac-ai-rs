@@ -19,9 +19,10 @@
 ├─────────────────────────────────────────────┤
 │  共享层    shared/                           │
 │            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
-│            ├─ auth/     policy/              │  ← 叶子（无内部依赖/策略清单）
+│            ├─ auth/     policy/              │  ← 叶子（零跨模块依赖）
 │            ├─ models/                        │  ← 自包含（仅内部 base）
 │            ├─ db/                            │  ← 依赖 config + schema
+│            ├─ mcp/                           │  ← 依赖 schema
 │            └─ redis/                         │  ← 依赖 config
 └─────────────────────────────────────────────┘
 ```
@@ -62,6 +63,7 @@
 | `policy/` | 策略清单（白名单 / 黑名单）唯一事实源（ADR-043），零跨模块依赖 | **叶子** |
 | `models/` | sea-orm Entity 定义（`base.rs` 提供宏，`agent`/`chat`/`memory`/`system` 复用） | 自包含，仅模块内 `base` 依赖 |
 | `db/` | 数据库连接池 + 泛型 CRUD（`connector`/`operator`/`reader`）+ **事务辅助（checkpoint 单事务提交）** | 依赖 `config`（连接参数）与 `schema::common`（分页结构） |
+| `mcp/` | MCP 客户端 + 多传输（SSE / Streamable HTTP）+ 连接探测（ADR-009 / ADR-042） | 依赖 `schema::mcp`（非叶子） |
 | `redis/` | Redis 连接池管理（deadpool-redis） | 依赖 `config`（连接参数） |
 
 ---
@@ -72,8 +74,10 @@
 
 依据当前代码中实际的 `use crate::` 关系整理，仅以下方向合法：
 
+> **本清单是唯一事实源**：`coding-rule.md` §1 只写禁止项，不再重复维护允许方向（2026-09-28 收敛，此前两处各写一份已漂移出 `gateway → agent` 被误允许、漏 `migration`/`redis`/`mcp` 等问题）。
+
 ```
-main.rs            → cli, shared(config / logger / models)
+main.rs            → cli, shared(config / logger)
 cli                → agent, gateway, worker, migration, mcp_server, shared
 agent              → shared
 gateway            → shared
