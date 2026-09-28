@@ -25,17 +25,7 @@ trigger: always_on
 
 - `agent/` 不得 import `gateway` 或 `worker`；应用层模块之间只经接口/channel 协作。
 
-**允许的依赖方向（仅此白名单）：**
-
-```
-main.rs → cli, shared::logger
-cli → agent, gateway, worker, shared
-agent → shared
-gateway → shared, agent(仅接口)
-worker → shared, agent(仅接口)
-shared::db → shared::config, shared::schema
-shared::models → shared::models::base（仅内部）
-```
+**允许的依赖方向**：完整白名单以 `ARCHITECTURE.md` §3.1 为准（含 `migration` / `mcp_server` / `shared::redis` / `shared::mcp` 等）。本文件**不重复维护**该清单——同一份允许方向写两处必然漂移（曾漂移出「`gateway → agent` 被误允许」「漏 `migration`/`redis`/`mcp`」等问题，2026-09-28 收敛）。
 
 ## 2. import 与模块可见性
 
@@ -125,7 +115,7 @@ shared::models → shared::models::base（仅内部）
 bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast
 ```
 
-> 手工核对单条规则时的坑：`src/shared/schema/` 等叶子模块**内部**子模块互引是合法的（如 `agui.rs` 引 `schema::chat::ContentBlock`），只有**跨叶子模块**（`config` / `schema` / `logger` / `policy` 之间）的引用才算越界。用「扫整个 `src/shared/schema/` 目录找 `use crate::shared::schema::`」这类写法会把自引用误报为红线违规。
+> 手工核对单条规则时的坑：`src/shared/schema/` 等叶子模块**内部**子模块互引是合法的（如 `agui.rs` 引 `schema::chat::ContentBlock`），只有**跨叶子模块**（`config` / `schema` / `logger` / `auth` / `policy` 之间）的引用才算越界。用「扫整个 `src/shared/schema/` 目录找 `use crate::shared::schema::`」这类写法会把自引用误报为红线违规。
 
 ## 10. Agent 运行时边界（checkpoint / 挂起 / 拦截）
 
