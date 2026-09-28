@@ -5,7 +5,7 @@ description: 依据方案决策文档或设计文档，生成详细的分步骤�
 
 # FacAI 实现计划生成
 
-依据 [docs/design/](../../../docs/design/) 下的方案决策文档（或用户描述的需求），在 `docs/plans/` 下生成结构化的分步骤实现计划。
+依据 `decisions/` 下的 ADR（**现任唯一决策源**，见 `decisions/README.md`）、[docs/design/](../../../docs/design/) 下的历史方案正文（只减不增）或用户直接描述的需求，在 `docs/plans/` 下生成结构化的分步骤实现计划。
 
 ## 核心原则
 
@@ -23,12 +23,13 @@ description: 依据方案决策文档或设计文档，生成详细的分步骤�
 
 1. **[ARCHITECTURE.md](../../../ARCHITECTURE.md)**：项目架构全景——模块边界、依赖方向、分层架构，计划的文件布局和调用链必须落在合法依赖方向内
 2. **[coding-rule.md](../../rules/coding-rule.md)**：编码红线——依赖方向（`use crate::` 只能往下走）、import 与可见性、错误处理与日志、Entity / 数据库约定、DTO 分离、配置、命名、复用，计划中的伪代码必须遵守这些约束
+3. **[decisions/README.md](../../../decisions/README.md)**：确认本次计划所属决策已建档（`coding-rule.md` §11 红线——未建档不得进入计划阶段），并读取对应 ADR 正文作为计划的决策依据
 
 > 💡 **可按需**检索 [spec/](../../../spec/README.md) 下的行为契约文档（[api-contract.md](../../../spec/api-contract.md) / [auth-contract.md](../../../spec/auth-contract.md) / [database-contract.md](../../../spec/database-contract.md) / [migration-contract.md](../../../spec/migration-contract.md)），确保计划与现有行为契约一致，或在计划中标注需要新增/更新的契约。
 
 ### 第一步：理解输入
 
-1. **通读方案决策文档**：完整阅读 [docs/design/](../../../docs/design/) 下的相关文档，理解每个设计决策的理由
+1. **通读决策文档**：先读 `decisions/` 下对应 ADR（决策与理由），再按需读 [docs/design/](../../../docs/design/) 下的历史方案正文（背景），理解每个设计决策的理由
 2. **理解现有代码**：阅读相关模块的现有代码，掌握当前架构、命名约定、模块边界
 3. **确认范围**：明确本次计划覆盖什么、不覆盖什么（如"只做内核，不包含编排层"）
 

@@ -7,7 +7,7 @@ description: 行为契约更新方法论。当代码变更或决策变更后需�
 
 维护 `spec/` 目录下的行为契约文档（agent / database / api / auth / migration），并同步 `spec/README.md` 契约索引。
 
-> 决策依据：`decisions/003-behavior-contract-governance.md`（ADR-003）；红线约束：`rules/coding-rule.md` §12。
+> 决策依据：`decisions/003-behavior-contract-governance.md`（ADR-003）；红线约束：`../../rules/coding-rule.md` §12。
 
 ## 核心原则
 

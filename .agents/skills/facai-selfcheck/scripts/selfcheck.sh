@@ -157,18 +157,20 @@ check_pattern FAIL "shared 反向依赖上层 (agent/gateway/worker/cli)" \
   "use (crate::|super::)(agent|gateway|worker|cli)\b" "" \
   "$SRC/shared/"
 
-# 叶子模块互相依赖：config/schema/logger 之间不得互相 import。
+# 叶子模块互相依赖：config/schema/logger/auth/policy 之间不得互相 import。
 # 注意：同一叶子模块内部子模块引用合法（如 schema/chat.rs 引 schema::model_dto），
-# 故按目录分别检查，仅匹配「另外两个」叶子模块的引用，避免把自引用误报为越界。
+# 故按目录分别检查，仅匹配「其他叶子模块」的引用，避免把自引用误报为越界。
 _LEAF_CROSS_HITS=""
 _check_leaf_cross() {
   local dir="$1" self="$2" others="" files hits
   files=$(get_files_under "$dir")
   [ -z "$files" ] && return
   case "$self" in
-    config)  others="schema|logger" ;;
-    schema)  others="config|logger" ;;
-    logger)  others="config|schema" ;;
+    config)  others="schema|logger|auth|policy" ;;
+    schema)  others="config|logger|auth|policy" ;;
+    logger)  others="config|schema|auth|policy" ;;
+    auth)    others="config|schema|logger|policy" ;;
+    policy)  others="config|schema|logger|auth" ;;
   esac
   hits=$(grep -rn -E "use (crate::shared::|super::)($others)::" $(echo "$files") 2>/dev/null || true)
   [ -n "$hits" ] && _LEAF_CROSS_HITS="${_LEAF_CROSS_HITS}${hits}"$'\n'
@@ -176,11 +178,13 @@ _check_leaf_cross() {
 _check_leaf_cross "$SRC/shared/config/"  "config"
 _check_leaf_cross "$SRC/shared/schema/"  "schema"
 _check_leaf_cross "$SRC/shared/logger/"  "logger"
+_check_leaf_cross "$SRC/shared/auth/"    "auth"
+_check_leaf_cross "$SRC/shared/policy/"  "policy"
 
 if [ -z "$_LEAF_CROSS_HITS" ]; then
-  pass "叶子模块 (config/schema/logger) 互相依赖"
+  pass "叶子模块 (config/schema/logger/auth/policy) 互相依赖"
 else
-  fail "叶子模块 (config/schema/logger) 互相依赖"
+  fail "叶子模块 (config/schema/logger/auth/policy) 互相依赖"
   while IFS= read -r line; do [ -n "$line" ] && detail "$line"; done <<< "$_LEAF_CROSS_HITS"
 fi
 
@@ -206,9 +210,9 @@ check_pattern WARN "跨模块多级相对路径 (super::super::)" \
   "$SRC/"
 
 # ════════════════════════════════════════════
-# §4 错误处理与日志
+# §3 错误处理与日志
 # ════════════════════════════════════════════
-section "§4 错误处理与日志"
+section "§3 错误处理与日志"
 
 # unwrap/expect 检查：排除注释行（///、//!、//）；
 # 排除带 selfcheck:ignore-unwrap 文件标记的（静态正则/常量等「不可能失败」惯用法，
@@ -258,9 +262,9 @@ else
 fi
 
 # ════════════════════════════════════════════
-# §5 Entity 约定
+# §4 Entity 约定
 # ════════════════════════════════════════════
-section "§5 Entity 约定"
+section "§4 Entity 约定"
 
 check_pattern WARN "models 绕过 base 宏直接引 prelude" \
   "use sea_orm::entity::prelude" "/base\.rs:" \
@@ -613,13 +617,13 @@ else
 fi
 
 # ════════════════════════════════════════════
-# §3 编译检查
+# §9 编译检查
 # ════════════════════════════════════════════
 if [ "$FAST" -eq 1 ]; then
-  section "§3 编译检查（--fast 已跳过）"
+  section "§9 编译检查（--fast 已跳过）"
   warn "已跳过 cargo check / clippy"
 else
-  section "§3 编译检查"
+  section "§9 编译检查"
   cd "$ROOT"
 
   if cargo check 2>&1 | tail -1 | grep -q "Finished"; then
