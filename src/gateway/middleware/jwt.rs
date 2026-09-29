@@ -30,8 +30,11 @@ use crate::shared::schema::system::UserRole;
 ///
 /// 使用路径前缀匹配，便于覆盖同一模块下的多个公开端点（如 `/auth/login`、`/auth/register`）。
 /// `pub(crate)`：供 `spec_auth::annotate_auth` 读取（仅可见性变更，运行时行为不变）。
-// selfcheck:ignore-contract
-// 本次变更仅为常量可见性（const → pub(crate)），运行时判定逻辑一字未动，行为契约无变化
+///
+/// ⚠️ 本文件承载认证**运行时行为**（`jwt_auth` 在 `AppState.jwt_secret` 为 `None` 时
+/// fail-closed 一律 401，见 ADR-057 决策 6），其行为契约须同步 `spec/auth-contract.md`。
+/// 因此**不得**在此文件再加 `selfcheck:ignore-contract`——豁免的理由（「仅可见性变更、
+/// 运行时逻辑一字未动」）只在纯常量调整时成立。
 pub(crate) const PUBLIC_PATHS: &[&str] = &[
     "/auth/login",
     "/auth/register",

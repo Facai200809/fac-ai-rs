@@ -19,10 +19,11 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-// selfcheck:ignore-coverage
-// 声明式 CRUD View 生成器：泛型 + axum/utoipa/sea-orm 框架胶水，依赖活体 DB 与
-// 请求构造（Endpoint 集成层），无可测纯逻辑（其行为由 handler 集成测试间接覆盖；
-// 作用域折算的纯逻辑覆盖在 src/test/unit/resource_scope.rs）
+// 纯逻辑测试归属（本文件**不申请** selfcheck:ignore-coverage——它含可测纯逻辑）：
+// - 作用域折算（`AuthScopes::to_filters`）→ `src/test/unit/resource_scope.rs`
+// - 声明式 View 的路由元数据（`route_path` / `route_method`，ADR-057 决策 4）
+//   → `src/test/unit/view_route_meta.rs`
+// 其余为泛型 + axum/utoipa/sea-orm 框架胶水，行为由 handler 集成测试间接覆盖。
 // selfcheck:ignore-contract
 // 本文件是框架层（View 生成器），不是对外 API 契约的承载点——端点的请求/响应结构与
 // 路由由各资源 DTO + spec/api-contract.md 描述。本次「详情/更新/删除与列表作用域对齐」
