@@ -83,6 +83,12 @@ fn artifact_写入侧与展示侧判定() {
     assert!(is_allowed_artifact_extension("DATA.JSON"));
     assert!(is_allowed_artifact_extension("script.ts"));
     assert!(!is_allowed_artifact_extension("a.exe"));
+    // csv 于 2026-09-29 纳入白名单：既是常见数据产物，也是开放通道高频上传类型（ADR-044 派生展示侧）
+    assert!(is_allowed_artifact_extension("data.csv"), "csv 应可写入");
+    assert!(
+        is_allowed_display_artifact_extension("data.csv"),
+        "csv 非脚本类，展示侧同样放行"
+    );
     // 脚本类可写但不上展示（ADR-044）
     assert!(!is_allowed_display_artifact_extension("script.ts"));
     assert!(is_allowed_display_artifact_extension("report.md"));

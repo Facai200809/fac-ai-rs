@@ -68,8 +68,9 @@ pub fn generate() -> anyhow::Result<GeneratedKey> {
 
 /// 生成 `app_id`（`app_` + 16 位小写 hex）。
 ///
-/// 字符集限定 `[a-z0-9_]` 且不含 `.`——它要进影子用户名
-/// `ext.{tenant_id}.{app_id}.{external_user_id}` 的三段结构（`identity::shadow_username`）。
+/// 字符集限定 `[a-z0-9_]`；生成形态为「`app_` + 纯 hex」，天然只含**单个** `_`、不含分段符 `__`
+/// ——它要进影子用户名 `ext__{tenant_id}__{app_id}__{external_user_id}` 的三段结构
+/// （`identity::shadow_username`，ADR-058 决策 8：以 `__` 分段）。
 ///
 /// 返回 `Result` 而非裸 `String`：熵源读取失败时必须能被上层感知，
 /// 用 panic 兜底会让「随机数不可用」变成进程崩溃而非可处理的错误。

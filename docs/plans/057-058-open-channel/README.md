@@ -10,6 +10,12 @@
 
 > ⚠️ **决策登记待办**：本计划实施完成后需回填两处 ADR 交叉引用（见步骤 09 移交项）。
 
+> ⚠️ **架构前提（声明，ADR-057 负面后果 2）**：开放通道**仅面向外部平台的后端调用**——若由浏览器 /
+> 移动端直连，租户 key 与 secret 即等同于对该平台的全体终端用户公开。此条是实现层的**前提假设**，
+> 本期无机制强制（无 IP 白名单、无请求签名），故对外明示于
+> [`open-channel-integration-guide.md`](../../external/open-channel-integration-guide.md) 的 §〇 前提 1 与 §七
+> 「必须由你方后端调用」。**不再要求外部接入方书面确认**（2026-09-29 裁定）。
+
 ---
 
 ## 目标
@@ -139,6 +145,12 @@ bash .workbuddy/skills/facai-selfcheck/scripts/selfcheck.sh
 | 3 | ADR-057 决策 13：key 管理 Namespace「登记进 `ADMIN_PATHS`」 | 路径前缀取 **`/app-key`** 而非 `/tenant-key` | `SUPER_ADMIN_PATHS` 含 `/tenant` 且用 `starts_with` 前缀匹配——`/tenant-key` 会被超管名单先吃掉，导致租户管理员无法签发。**详见步骤 06 设计要点 1** |
 | 4 | ADR-058 负面后果 2 的缓解项「开户写入审计」 | **仅 `tracing::info!` 结构化字段**（`tenant_id` / `app_id` / `external_user_id` / 影子 `user_id`），**不落 DB**，且**只记真正新建身份的分支**（幂等复用与并发落败不记） | 管理员决策（2026-09-29，review 阶段裁定）：与偏差 #2 的签发审计同形态；`ext_user_identities.created_at` + 影子行 `created_at` 构成 DB 侧留痕，独立审计表待另立决策。**结论记入 `spec/auth-contract.md`** |
 | 5 | ADR-058 决策 3「外部身份恒 `kind = external` + `role = user`」 | 除开户处硬编码 `role = user` 外，**管理面写路径（`PUT` / `DELETE /user/{id}`）恒定过滤 `kind = platform`**，外部影子行一律 404 | 管理员决策（2026-09-29，review 阶段裁定）：ADR-058 负面后果 1 明确把「影子账号获得管理角色」列为可命中 `/media` 管理员豁免的越权路径；且影子行若被软删，`ext_user_identities` 的映射行仍在 → 该外部身份**永久 500 且无法重新开户**。这是决策 3 的必要强制，**不属** ADR-059 决策 4 所指的「借机收紧管理面」 |
+
+## 实现偏差（与本文档伪代码不一致，已确认）
+
+| # | 计划伪代码 | 实现 | 理由 |
+|---|---|---|---|
+| 1 | 步骤 05：`new_app_id() -> String`、`generate() -> GeneratedKey` | `anyhow::Result<String>` / `anyhow::Result<GeneratedKey>` | 二者都要读熵源（`/dev/urandom`），失败**必须可传播**（`?`），不能在库代码里 `unwrap` / `panic`（`coding-rule.md` 错误处理；调用方是 `/app-key` handler，panic 会击穿成 500）。审阅（2026-09-29）确认该偏差成立；因其为**计划伪代码级**而非 ADR 级，未收入上表 |
 
 ## 关键设计决策（各步骤展开）
 

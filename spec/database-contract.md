@@ -77,8 +77,15 @@
 
 - 多租户表的每条记录 **MUST** 携带 `tenant_id`，标识所属租户。
 - `tenant_id` 在 Create 时由 `active_from_body_tenant!` 宏从 `AuthUser.tenant_id` 自动填充，**MUST NOT** 来自客户端请求体。
-- `View::List` 和 `View::All` **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤条件，用户只能看到自己租户的数据。
-- `View::Detail` / `View::Update` / `View::Delete` 当前 **不强制** tenant_id 过滤（按 id 精确查找），未来 **SHOULD** 补充。
+- `View::List` / `View::All` **MUST** 追加**该资源声明的作用域**过滤（ADR-059 起作用域为**单点
+  声明**的 `AuthScopes`，由该资源的 `List` / `All` / `Detail` / `Update` / `Delete` **共用**，
+  不再是「一律隐式追加 `tenant_id = auth.tenant_id`」）；未声明作用域的资源按其显式声明
+  （`AuthScopes::none()`）不追加归属过滤。
+- `View::Detail` / `View::Update` / `View::Delete` **MUST** 同样追加该资源声明的归属作用域过滤
+  （**ADR-059 批一已实现**，与 `List` 同源声明）——按 `{id}` 未命中（不存在**或不可见**）
+  一律 `404`，**MUST NOT** 用 `403` 区分「不存在」与「无权」（不泄露资源存在性），
+  且 **MUST NOT** 因角色豁免。逐条语义见 [auth-contract.md](./auth-contract.md) §5
+  与 [api-contract.md](./api-contract.md) §4。
 
 ---
 
@@ -95,6 +102,42 @@
 | `sys_agent_logs` | 多租户 | `conversation_id`, `level`, `module`, `message` | - |
 | `ext_user_identities` | 多租户 | `app_id`, `external_user_id`, `user_id`（指向影子 `sys_users.id`，无外键）, `display_name`（开户快照） —— 外部标识 → 内部影子身份映射，使归属 / 隔离 / 产物 / 审计复用既有 `user_id + tenant_id` 机制（ADR-058 决策 4） | `(tenant_id, app_id, external_user_id)` 部分唯一（`WHERE deleted_at IS NULL`） |
 | `sys_tenant_keys` | 多租户 | `key_id`（公开标识，明文可索引，随 secret 一次性下发）, `secret_hash`（secret 的 SHA-256 hex，定长 64；明文不落库、不落日志）, `app_id`（FacAI 生成的外部应用标识；同租户下可多把 key 复用同一 `app_id`，故本列不唯一）, `status`（`active` \| `disabled`，默认 `active`）, `expires_at`（毫秒时间戳，`NULL` = 不过期）, `name`（备注名，可空） —— 租户 key：一把 key 标识 `(tenant_id, app_id)`，外部系统开放通道的鉴权凭据（ADR-057 决策 2 / 14）；只存 secret 哈希、不可回读，且**不设 `last_used_at`**（key 校验在每请求热路径，逐请求 UPDATE 是写放大） | `key_id` 部分唯一（`WHERE deleted_at IS NULL`） |
+
+#### `sys_users.kind` 值域（ADR-058 决策 2）
+
+身份来源标记，**与 `role` 正交**（`kind` 回答「身份从哪来」，`role` 回答「能做什么」）：
+
+| 值 | 含义 | 写入方 |
+|----|------|--------|
+| `platform` | 平台用户：FacAI 自有账号（管理面创建 / 注册） | 管理面 `POST /user/create`（**显式**置值，不依赖列默认值） |
+| `external` | 外部身份：由外部平台声明，FacAI 建**影子行**承载 | 开放通道开户（`kind` + `role = user` 均硬编码） |
+
+- 列定义：`VARCHAR(16) NOT NULL DEFAULT 'platform'`——存量行由默认值自动归类为平台用户，
+  迁移**零回填、零停服**（ADR-058 决策 2）。
+- **外部身份恒 `role = user`**：影子行的角色由开户代码硬编码，**MUST NOT** 从库读取
+  （角色可来自库等于给自动建号开提权路径）。
+- **不为 `kind` 建索引**：管理端 `kind = platform` 过滤是全表扫描的列表查询，且 `kind`
+  选择度极低（平台用户占绝大多数），建索引收益为负。
+- 值域解析 **MUST** 未知值回退 `platform`（默认更严：外部身份是少数派，兜底成平台用户
+  不会意外放大权限）。
+
+#### `sys_tenant_keys` 值域（ADR-057 决策 2 / 14）
+
+| 列 | 值域 / 格式 | 说明 |
+|----|------|------|
+| `status` | `active` \| `disabled`（默认 `active`） | 解析 **MUST** 未知值回退 `disabled`——兜底更严（未知状态视为不可用，而非放行） |
+| `key_id` | `fk_` + 16 位小写 hex | 公开标识，明文落库且可索引；**它不是秘密**，但「是否已签发」是 |
+| `secret_hash` | 定长 `VARCHAR(64)` | `sha256(secret)` 的 hex。定长让「哈希算法被悄悄换掉」在 DDL 层可见（换算法必然改长度） |
+| `app_id` | `app_` + 16 位小写 hex | 由 FacAI 生成（ADR-057 决策 16）；**同租户下多把 key 可复用同一 `app_id`**（轮换常态），故本列**不唯一** |
+| `expires_at` | 毫秒时间戳，`NULL` = 不过期 | 对齐 §2「时间戳一律 UTC 毫秒级 i64」，故天然不转 string（ADR-015） |
+| `name` | 可选备注名 | 轮换期区分新旧两把 key 的运维必需字段 |
+
+- **不设 `last_used_at`**（ADR-057 README 关键决策 6）：key 校验在**每请求**热路径上，
+  逐请求 UPDATE 属写放大，且会让本表变成高频写表。调用侧可观测性由访问日志承担。
+- 状态与过期**在应用层判定，不下推 SQL**：`status = 'active'` 进 WHERE 会让「key 不存在」与
+  「key 被禁用」在 SQL 层合并，管理端将无法展示禁用态的 key。
+- key 的签发 / 启停**审计不落 DB**（结构化日志承载），DB 侧留痕由本表的 `status` +
+  时间戳承担。详见 [auth-contract.md](./auth-contract.md) §5。
 
 ### chat 模块
 
@@ -171,7 +214,13 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（33 条）
+### 索引清单（常规 36 条 + 部分唯一 7 条）
+
+> **计数口径**：本清单为迁移中以 `CREATE INDEX` 创建的**常规索引**（含全表唯一索引，如
+> `uq_compaction_summaries_conv_turn`），共 **36 条**；**部分唯一索引**（带 `WHERE` 条件、
+> 以原生 SQL 创建）**另计 7 条**，列于本表下方的说明段。全库索引合计 43 条。
+>
+> 新增条目的依据见 §4 与 §5 各表的「类型」列。
 
 | 表 | 索引列 |
 |----|--------|
@@ -182,6 +231,9 @@
 | `sys_access_logs` | `tenant_id` |
 | `sys_agent_logs` | `conversation_id` |
 | `sys_agent_logs` | `tenant_id` |
+| `ext_user_identities` | `user_id`（`idx_ext_user_identities_user_id`，ADR-058） |
+| `ext_user_identities` | `tenant_id`（`idx_ext_user_identities_tenant_id`，ADR-058） |
+| `sys_tenant_keys` | `tenant_id`（`idx_tenant_keys_tenant_id`，ADR-057；管理端列表维度） |
 | `chat_conversations` | `user_id` |
 | `chat_conversations` | `tenant_id` |
 | `chat_conversations` | `agent_id`（`idx_chat_conversations_agent`，ADR-031） |
@@ -218,6 +270,12 @@
 > `agent_skill_bindings` 另有部分唯一索引 `uk_agent_skill_bindings`（`(agent_id, skill_id) WHERE deleted_at IS NULL`，原生 SQL 创建）。
 >
 > `agent_mcp_bindings` 另有部分唯一索引 `uk_agent_mcp_bindings`（`(agent_id, mcp_server_id) WHERE deleted_at IS NULL`，原生 SQL 创建）。
+>
+> `ext_user_identities` 另有部分唯一索引 `uk_ext_user_identities_app_external`（`(tenant_id, app_id, external_user_id) WHERE deleted_at IS NULL`，原生 SQL 创建，ADR-058 决策 4）——它是外部身份映射的**唯一键**，也是并发开户的最终仲裁点。
+>
+> `sys_tenant_keys` 另有部分唯一索引 `uk_tenant_keys_key_id`（`(key_id) WHERE deleted_at IS NULL`，原生 SQL 创建，ADR-057 决策 2）——`key_id` 是认证热路径的查找键，软删后同 `key_id` 可重建。
+>
+> **`sys_users` 的既有索引不受 `kind` 影响**：本期**不为 `kind` 建索引**（理由见 §5「`sys_users.kind` 值域」：管理端过滤是全表扫描的列表查询，选择度极低，建索引收益为负）。
 
 > **`chat_conversations.artifacts` 无需新增索引**（ADR-028）：产物索引仅整列读取 + batch 末 walker 全量覆盖（`persist_artifact_batch` 单事务内 SELECT → 合并 → 整体 Set），无按 path 查询维度。
 

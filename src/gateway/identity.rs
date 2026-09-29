@@ -30,13 +30,21 @@ pub(crate) const SHADOW_PASSWORD_SENTINEL: &str = "!external-no-login";
 /// 影子账号用户名前缀（决策 8：全局唯一命名空间）。
 pub(crate) const SHADOW_USERNAME_PREFIX: &str = "ext";
 
+/// 影子用户名各段之间的分隔符（ADR-058 决策 8）。
+///
+/// **为什么是双下划线而非单个 `.`**：外部平台的用户标识经常自带 `.`（如 `a.b`、`order.v2`），
+/// 若以 `.` 做分段符，就必须禁止 `.` 进入标识，否则分段不可逆——这是早期实现踩到的真实约束。
+/// 改以 `__` 分段后，`.` 降为普通可见字符可原样保留，代价变成「标识自身不得含 `__`」。
+/// 两者都是「禁止而非转义」，理由一致：让影子用户名在运维排查时仍可肉眼分段。
+pub(crate) const SHADOW_USERNAME_SEP: &str = "__";
+
 /// 外部用户标识的长度上限（**策略上限，不是列宽推导**）。
 ///
 /// 真正的定长约束在映射表：`ext_user_identities.external_user_id` 是 `VARCHAR(256)`、
 /// `app_id` 是 `VARCHAR(64)`（唯一键组成列，定长以保住 B-tree 索引可用，见
 /// `m20260928_000001_external_user_identities.rs`）；`sys_users.username` 则是**无长度上限**的
 /// `varchar`（`m20260801_000001_initial.rs` 用 `.string()`，PG 不写长度即无界）。
-/// 200 是给「`ext.{tenant}.{app}.{ext_id}` 三段拼接」留出可读余量的策略值。
+/// 200 是给「`ext__{tenant}__{app}__{ext_id}` 三段拼接」留出可读余量的策略值。
 const EXTERNAL_USER_ID_MAX_LEN: usize = 200;
 
 /// 外部应用标识的防御性长度上限（FacAI 生成形态为 `app_` + 16 位 hex = 20 字符）。
@@ -49,7 +57,7 @@ pub struct ExternalIdentity {
     pub user_id: i64,
     /// 影子行所属租户
     pub tenant_id: i64,
-    /// 影子用户名（`ext.{tenant_id}.{app_id}.{external_user_id}`）
+    /// 影子用户名（`ext__{tenant_id}__{app_id}__{external_user_id}`）
     pub username: String,
     /// 展示名（以 `sys_users` 影子行为权威）
     pub display_name: Option<String>,
@@ -57,14 +65,16 @@ pub struct ExternalIdentity {
 
 /// 构造影子账号的用户名（ADR-058 决策 8）。
 ///
-/// 形如 `ext.{tenant_id}.{app_id}.{external_user_id}`。`sys_users.username` 是**全局唯一**
+/// 形如 `ext__{tenant_id}__{app_id}__{external_user_id}`。`sys_users.username` 是**全局唯一**
 /// （非 `(tenant_id, username)`），故三段拼成全局唯一命名空间；**不改动唯一约束**（决策 8）。
 ///
 /// # Panics 边界
 /// 不做长度截断——超长由调用方在 [`normalize_external_user_id`] 阶段拒绝（401），
 /// 本函数假定入参已通过规范化。
 pub fn shadow_username(tenant_id: i64, app_id: &str, external_user_id: &str) -> String {
-    format!("{SHADOW_USERNAME_PREFIX}.{tenant_id}.{app_id}.{external_user_id}")
+    format!(
+        "{SHADOW_USERNAME_PREFIX}{SHADOW_USERNAME_SEP}{tenant_id}{SHADOW_USERNAME_SEP}{app_id}{SHADOW_USERNAME_SEP}{external_user_id}"
+    )
 }
 
 /// 规范化外部用户标识（ADR-058 负面后果 3 的残留风险收口）。
@@ -72,21 +82,22 @@ pub fn shadow_username(tenant_id: i64, app_id: &str, external_user_id: &str) -> 
 /// 返回 `None` 表示不可接受（调用方据此返回 401，不建号）：
 /// - 空串 / 全空白
 /// - 超长（> 200 字符）
-/// - 含 `.`（会破坏影子用户名的三段结构，使 `ext.{t}.{a}.{e}` 不再可逆）
+/// - 含 `__`（影子用户名的分段符，含之则 `ext__{t}__{a}__{e}` 无法反推哪部分是标识）
 /// - 含控制字符 / 非可见 ASCII 之外的字符集（含内部空白）
 ///
-/// 说明：**只做字符集与长度约束，不做语义改写**（除前后空格 trim 外不改写）——
+/// 说明：**`.` 不是禁止字符**——改分隔符为 `__` 正是为了放行含 `.` 的外部标识（ADR-058 决策 8）。
+/// **只做字符集与长度约束，不做语义改写**（除前后空格 trim 外不改写）——
 /// 外部标识的语义归外部平台，FacAI 改写了会导致「同一用户两次调用得到两个影子账号」。
 pub fn normalize_external_user_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > EXTERNAL_USER_ID_MAX_LEN {
         return None;
     }
-    // `.` 是影子用户名的分段符；禁止而非转义，保证用户名在运维排查时可肉眼解析
-    if trimmed.contains('.') {
+    // `__` 是影子用户名的分段符；禁止而非转义，保证用户名在运维排查时可肉眼解析
+    if trimmed.contains(SHADOW_USERNAME_SEP) {
         return None;
     }
-    // 可见 ASCII（0x21..=0x7E）：排除控制字符与内部空白
+    // 可见 ASCII（0x21..=0x7E）：排除控制字符与内部空白（`.` 在可见 ASCII 内，放行）
     if !trimmed.chars().all(|c| c.is_ascii_graphic()) {
         return None;
     }
@@ -96,10 +107,14 @@ pub fn normalize_external_user_id(raw: &str) -> Option<String> {
 /// 规范化外部应用标识。
 ///
 /// `app_id` 由 FacAI 生成（`app_` + 16 位小写 hex，见 plan 057-058 步骤 06），本函数仅做
-/// **防御性校验**——防止手工写库注入含 `.` / 空白的非法值破坏影子用户名结构。
+/// **防御性校验**——防止手工写库注入含 `__` / 空白 / 大写的非法值破坏影子用户名三段结构。
 pub fn normalize_app_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > APP_ID_MAX_LEN {
+        return None;
+    }
+    // 生成形态（`app_` + hex）只含单个 `_`，`__` 只可能来自手工写坏 → 与分隔符同义，必须拒绝
+    if trimmed.contains(SHADOW_USERNAME_SEP) {
         return None;
     }
     if !trimmed

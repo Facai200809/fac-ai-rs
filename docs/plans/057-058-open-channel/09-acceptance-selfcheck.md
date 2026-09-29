@@ -124,8 +124,8 @@ curl -s http://<open-host>:8443/open/v1/health
 
 ### 移交到 `todos/README.md`
 
-- [ ] 勾选「外部系统开放接口」章节的 5 个待办项，标注批二已出计划与实施结果
-- [ ] 新增独立待办：**ADR 交叉引用回填**（见下）
+- [x] 勾选「外部系统开放接口」章节的 5 个待办项，标注批二已出计划与实施结果（2026-09-29 完成）
+- [x] 新增独立待办：**ADR 交叉引用回填**（见下）（2026-09-29 完成）
 
 ### 需回填 ADR（本计划实施后执行）
 
@@ -150,11 +150,11 @@ curl -s http://<open-host>:8443/open/v1/health
 | `/media` 管理员豁免与 ADR-059 的统一 | ADR-059 负面后果 2 明确接受现状 |
 | 应用级 IP 白名单 | ADR-057 负面后果 2 提及为缓解项，未定实现形态 |
 
-### 需外部确认（无法静态核对）
+### 外部确认项（2026-09-29 全部裁定，无遗留）
 
-- [ ] **外部平台的 `external_user_id` 字符集**：步骤 02 的 `normalize_external_user_id` 禁止 `.` 且限长 200。需与首个接入方核对实际标识形态；若其标识含 `.`，须回到 ADR 层面重新选择分隔符（**不是改实现**）。
-- [ ] **外部平台后端不直连前端**的架构承诺（ADR-057 负面后果 2）：需书面确认。
-- [ ] **`deploy.sh` 是否纳入 open 进程托管**：本计划未改 `scripts/deploy.sh`（该脚本按进程角色管理 gateway / worker）。若要求统一托管，属部署脚本改造，需确认后单列。
+- [x] **外部平台的 `external_user_id` 字符集**：**已裁定**（2026-09-29）——影子用户名分段符由 `.` 改为 `__`（ADR-058 决策 8 修订），`normalize_external_user_id` 相应改为**禁 `__`**、限长 200，`.` 转为放行。含 `.` 的外部标识现可正常接入，无须再与接入方核对。
+- [x] **外部平台后端不直连前端**的架构承诺（ADR-057 负面后果 2）：**已声明**——不作外部书面确认要求；声明落在计划 README「架构前提（声明）」与外部接入指引（§〇 前提 1、§七「必须由你方后端调用」）。
+- [x] **`deploy.sh` 是否纳入 open 进程托管**：**已裁定（本阶段不纳入）**——open 进程需要独立配置文件（`config.open.toml`）与独立的 `validate_for(OpenGateway)` 密钥面校验，而 `deploy.sh` 当前按「一份 config 供 gateway / worker 共用」建模；纳入托管须同时改造配置分发与部署流程，属独立改动。现阶段的托管方式（自行 `nohup`）见 `DEPLOYMENT.md` §2.1。
 
 ---
 
@@ -167,7 +167,7 @@ curl -s http://<open-host>:8443/open/v1/health
 3. 自检结论（selfcheck 的 PASS / WARN / FAIL 计数）
 4. **与计划的偏差**（若有，逐条给理由）
 5. **未执行的动作**：git 提交 / 推送（属对外动作，另经确认）
-6. 遗留待确认项（本节第四部分的三条外部确认）
+6. 遗留待确认项（本节第四部分的三条外部确认已于 2026-09-29 全部裁定，无遗留）
 
 ---
 
@@ -177,10 +177,15 @@ curl -s http://<open-host>:8443/open/v1/health
 |---|---|---|
 | 一 | 01 identity-schema | ☑ 已实现（`cargo check` + `cargo test --lib` 全绿、selfcheck PASS 22/WARN 0/FAIL 0） |
 | 一 | 02 shadow-account | ☑ 已实现（同上；另按 2026-09-29 review 裁定补：开户审计日志、管理面写路径 `kind` 守卫，见 README 偏差表 #4/#5） |
-| 二 | 03 router-parameterization | ☐ |
-| 二 | 04 config-role-profile | ☐ |
-| 二 | 05 tenant-key-auth | ☐ |
-| 二 | 06 key-management | ☐ |
-| 二 | 07 open-gateway | ☐ |
-| 收口 | 08 contract-sync | ☐ |
-| 收口 | 09 acceptance-selfcheck | ☐ |
+| 二 | 03 router-parameterization | ☑ 已实现（`src/test/unit/router_assembly.rs` + `src/test/unit/open_router.rs` 守门） |
+| 二 | 04 config-role-profile | ☑ 已实现（`validate_for` 双向校验；反向校验实跑：内网 config 启 open 进程 → 拒绝启动） |
+| 二 | 05 tenant-key-auth | ☑ 已实现（`middleware/tenant_key.rs` + `sys_tenant_keys`；失败一律 401 且响应体不可区分） |
+| 二 | 06 key-management | ☑ 已实现（`/app-key` 已登记 `ADMIN_PATHS`，两层权限缺一不可） |
+| 二 | 07 open-gateway | ☑ 已实现（`OPEN_ENDPOINTS` 8 条；`gen-doc --profile open` 产出与之逐条对应） |
+| 收口 | 08 contract-sync | ☑ 已完成（2026-09-29；六份文档按逐份清单补齐，含新建外部接入指引） |
+| 收口 | 09 acceptance-selfcheck | ☑ 已完成（2026-09-29；静态不变量 7 条 + 编译/单测/集成/自检 + open 进程正反向实跑，见 `todos/README.md`「批二交付后待办」；运行态外部调用项留待部署执行） |
+
+> **收口后修订（2026-09-29 晚，管理员裁定，不改变上表步骤状态）**：
+> ① 影子用户名分段符由 `.` 改为 `__`（**修订 ADR-058 决策 8**，含点外部标识自此可接入）；
+> ② `csv` 纳入产物白名单（ADR-044 修订记录）；
+> ③ 步骤 09 §4 三条外部确认项全部裁定（见上）；对应改动见各文件修订记录。

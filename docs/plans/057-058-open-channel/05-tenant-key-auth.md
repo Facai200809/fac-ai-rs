@@ -122,8 +122,8 @@ pub fn generate() -> anyhow::Result<GeneratedKey> { ... }
 
 /// 生成 `app_id`（`app_` + 16 位小写 hex）。
 ///
-/// 字符集限定 `[a-z0-9_]` 且不含 `.`——它要进影子用户名
-/// `ext.{tenant_id}.{app_id}.{external_user_id}` 的三段结构（步骤 02 设计要点 4）。
+/// 字符集限定 `[a-z0-9_]` 且不含分段符 `__`——它要进影子用户名
+/// `ext__{tenant_id}__{app_id}__{external_user_id}` 的三段结构（步骤 02 设计要点 4）。
 pub fn new_app_id() -> String { ... }
 
 /// 计算 secret 的 SHA-256 hex 哈希（决策 15：热路径用快速哈希，不用 argon2）。

@@ -197,6 +197,11 @@ HTTP Request
 > **本人名下**的会话（与 `/conversation/list` 的既有语义一致）。与 `/media` 的同租户管理员
 > 豁免（ADR-028）差异**显式共存**，详见 [auth-contract.md](./auth-contract.md) §5。
 
+> **同一份作用域服务两条通道（ADR-057 决策 10）**：内部 JWT 通道与开放通道
+> （`/open/v1/conversation/*`）**共用**上述同一条 `AuthScopes` 声明，开放通道
+> **MUST NOT** 新增任何归属判定路径。外部身份在 FacAI 侧就是一个普通 `user_id`，
+> 故「A 标识看不到 B 标识的会话」由既有作用域自动成立。
+
 > **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model_id` / `system_prompt` / `agent_id?`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
 >
 > **`model_id`（ADR-033 决策 5）**：创建对话请求体 `model_id?: i64`（雪花 ID 十进制）——`Some(id)` = 显式绑定该 `llm_models` 行；`None` = 不绑定，运行时走 `llm_models.is_default` 兜底（无默认模型 → 装配报错）。对应旧接口的字符串 `model` 字段，已在 DTO 中移除（存量会话 `model_id = NULL/0` 视同未绑定，走默认兜底）。
@@ -232,11 +237,22 @@ HTTP Request
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤 |
-| GET | `/user/{id}` | 需要 | 查询单条用户 |
-| POST | `/user/create` | 需要 | 创建用户（含密码哈希 + 角色，自定义 handler） |
-| PUT | `/user/{id}` | 需要 | 更新用户（password / role / email / phone / display_name / group_id / status） |
-| DELETE | `/user/{id}` | 需要 | 删除用户（软删） |
+| GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤；**恒定追加 `kind = platform`**（查询参数无法覆盖，ADR-058 决策 10） |
+| GET | `/user/{id}` | 需要 | 查询单条用户（**不**过滤 `kind`——管理面仍需按 ID 查看影子行以排查问题） |
+| POST | `/user/create` | 需要 | 创建用户（含密码哈希 + 角色，自定义 handler）；`kind` 由服务端显式置 `platform` |
+| PUT | `/user/{id}` | 需要 | 更新用户（password / role / email / phone / display_name / group_id / status）；**恒定过滤 `kind = platform`**，影子行一律 404 |
+| DELETE | `/user/{id}` | 需要 | 删除用户（软删）；**恒定过滤 `kind = platform`**，影子行一律 404 |
+
+> **`User` DTO 含 `kind` 字段**（ADR-058 决策 2）：取值 `platform`（平台用户，FacAI 自有账号）
+> / `external`（外部身份，影子行）。前端可据此隐藏外部身份的管理操作入口。
+> `kind` 回答「身份从哪来」，与 `role`（能做什么）**正交**——外部身份恒 `role = user`。
+>
+> **写路径守卫（`PUT` / `DELETE` 恒定过滤）**：影子行不可被管理面改写（改角色会命中 `/media`
+> 管理员豁免，造成跨用户读产物）或删除（软删会让该外部身份**永久失效且无法重新开户**）。
+> 详见 [auth-contract.md](./auth-contract.md) §5「管理面过滤与写路径守卫」。
+>
+> ⚠️ 该过滤是**handler 级「记得做」的约束**（ADR-058 负面后果 5），无框架级强制：
+> 新增管理面用户端点时**必须**自行带上。
 
 ### 用户组管理（`/group`）
 
@@ -248,7 +264,73 @@ HTTP Request
 | PUT | `/group/{id}` | 需要 | 更新用户组（name / description） |
 | DELETE | `/group/{id}` | 需要 | 删除用户组（软删） |
 
+### 租户 key 管理（`/app-key`，ADR-057）
+
+> **权限**：本前缀登记在 `ADMIN_PATHS`（超级管理员 + 租户管理员）。漏登记的后果不是
+> 「租户管理员用不了」，而是**任何登录用户都能给自己签发租户 key**——这是决策 13 的强制项。
+> 路径名取 `/app-key` 而非 `/tenant-key` 的理由见 [auth-contract.md](./auth-contract.md) §8。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| POST | `/app-key/create` | 管理员 | 签发一把 key；响应**唯一一次**含明文 `secret` |
+| GET | `/app-key/list` | 管理员 | 分页列表；**不含** `secret` / `secret_hash` |
+| PUT | `/app-key/{id}/enable` | 管理员 | 启用 |
+| PUT | `/app-key/{id}/disable` | 管理员 | 禁用（泄露 / 废弃的即时止损手段） |
+
+**不提供 `DELETE`，也不提供 detail**：
+
+- **无 `DELETE`**：删除会让「曾签发过哪些 key」的审计链断裂。禁用是唯一下线手段（立即生效，
+  因为认证中间件判 `status`）。
+- **无 detail**：列表已返回全部非敏感字段，单独 detail 无额外信息。
+
+**请求 / 响应**：
+
+- `POST /app-key/create` 请求体 `CreateAppKeyRequest`：
+
+  | 字段 | 类型 | 语义 |
+  |---|---|---|
+  | `tenant_id` | `i64?`（雪花 string） | 省略 = 当前租户。`TenantAdmin` 只能省略或等于自身租户，否则 **403**；`SuperAdmin` 可任意指定（跨租户签发） |
+  | `app_id` | `string?` | 省略 = 生成新的（`app_` + 16 位小写 hex）；提供 = **复用**本租户**已被某把 key 使用过**的 `app_id`（轮换路径），否则 **422** |
+  | `name` | `string?` | 备注名（轮换期区分新旧两把 key） |
+  | `expires_at` | `i64?` | 毫秒时间戳；省略 = 不过期 |
+
+- 响应 `AppKeyCreated`：`id` / `tenant_id` / `key_id` / **`secret`（明文，仅此一次）** /
+  `app_id` / `status` / `name` / `expires_at` / `created_at`。
+- `GET /app-key/list` 查询参数 `AppKeyListQuery`：`page` / `per_page` / `app_id?` / `status?`；
+  响应 `PaginatedResult<Vec<AppKey>>`。
+- `PUT /app-key/{id}/enable` / `/disable` 无请求体；响应 `AppKey`。
+- 雪花 ID（`id` / `tenant_id`）**MUST** 序列化为 string（ADR-015，见 §6）。
+
+**`AppKeyCreated` 与 `AppKey` 是两个类型（类型即契约）**：
+
+- `AppKeyCreated` 是**唯一**含明文 `secret` 的响应。
+- `AppKey`（列表 / 启用 / 禁用）**MUST NOT** 含 `secret` / `secret_hash`——它在结构上就
+  不可能带出凭据，杜绝「某天在 list 里顺手 clone 一下 secret」。与 `ProviderMeta` 不含
+  `api_key` 的既有做法同构（见 §6 DTO 剥离保证）。
+
+**租户归属规则（两层权限的第二层）**：
+
+- `create`：目标租户由 `tenant_id` 入参 + 调用者角色共同决定（见上表）；越权 **MUST** 返回 `403`。
+- `list` / `enable` / `disable`：`TenantAdmin` **MUST** 强制 `tenant_id = auth.tenant_id`；
+  `SuperAdmin` 不加租户条件。`enable` / `disable` 按 `{id}` 定位时带租户归属校验，
+  越权 / 不存在一律 `404`。
+- **为什么 `list` 不用声明式 `Resource::list`**：`View` 的作用域是**无条件**的（ADR-059 决策 3
+  明确「不因角色豁免」），用 `Resource::scoped(...)` 会把超管也锁在自己租户里，破坏决策 13 的
+  「超管可为任意租户签发 / 查看」。**scope 管数据隔离，角色管管理广度，两者不混。**
+
+**`app_id` 复用语义（轮换正确性的前提）**：
+
+- `app_id` 是 `ext_user_identities` 唯一键的组成部分。轮换时若换了 `app_id`，外部用户的
+  **影子身份会重新开户** → 历史会话留在旧影子行下 → 外部平台「丢失」全部历史。
+  故轮换**必须**复用 `app_id`。
+- 校验口径是「**本租户已有 key 使用过该 `app_id`**」而非「调用方自报」——既排除造新值
+  （即 ADR-057 决策 16 禁止自报的害处），又保住轮换路径。
+
+**审计**：签发 / 启停写入结构化日志（操作者 / 目标租户 / `key_id` / `app_id`），
+**不落 DB**，且**不含 `secret`**。详见 [auth-contract.md](./auth-contract.md) §5。
+
 ### 访问日志（`/access-log`）
+
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
@@ -509,7 +591,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 - `path` 为 workspace 相对路径（可含子目录），与 artifact 事件 / `conversation.artifacts` 存储一致；前端由 SSE 单发产物事件（载荷含 `path` / `suffix` / `size`）或 `Conversation.artifacts`（元素含 `path` / `suffix` / `size`）拿到路径后拼 `GET /media/{threadId}/{path}`。
 - **鉴权**：JWT（`/media` 非公开路径）+ 会话归属（conversation 存在 + tenant_id 匹配 + user_id 匹配，管理员豁免见 [auth-contract.md](./auth-contract.md)）。
-- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物**展示**白名单（md / json / html / svg / pptx / ppt / xlsx / xls / pdf / docx / doc，排除 ts/tsx/js/py/pyc 脚本类，ADR-044）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
+- **安全**：路径越界（`..` 穿越 / workspace 外绝对路径）→ 404；类型不在产物**展示**白名单（md / json / html / svg / pptx / ppt / xlsx / xls / pdf / docx / doc / csv，排除 ts/tsx/js/py/pyc 脚本类，ADR-044）→ 404；文件不存在 → 404。错误统一不泄露路径存在性。
 - workspace 目录派生规则与 agent 一致：`{workspace_root}/conv-{conversation_id}/`。
 
 ### 用户文件上传（`/upload`，ADR-053）
@@ -548,6 +630,56 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 - **Redis 故障**：写入失败 → `500`，用户可重试（run 不受影响继续——入口消费失败 fail-open）。
 - **已知限制（waiting 两步语义）**：waiting 会话 stop 仅返回提示，取消挂起须先 `resume` 提交决策，run 运行中再次 stop 才真正停止——响应 `message` 如实描述，不伪装成「已停止」。
 
+### 开放通道（`/open/v1`，ADR-057）
+
+> **同一套 handler、第二条通道**：开放通道**不是**新实现，而是把上面若干个既有端点
+> 挂到**独立进程**（`fac open-gateway`）的**独立前缀**上，换一套鉴权。语义差异如下。
+
+| 方法 | 开放路径（前缀 `/open/v1`） | 对应内部端点 |
+|------|------|------|
+| POST | `/conversation/create` | `POST /conversation/create` |
+| GET | `/conversation/list` | `GET /conversation/list` |
+| GET | `/conversation/{id}` | `GET /conversation/{id}` |
+| POST | `/chat` | `POST /chat` |
+| GET | `/chat/stream` | `GET /chat/stream` |
+| POST | `/chat/stop` | `POST /chat/stop` |
+| GET | `/media/{conversation_id}/{path}` | `GET /media/{conversation_id}/{path}` |
+| POST | `/upload/{conversation_id}` | `POST /upload/{conversation_id}` |
+| GET | `/health` | —（开放面独立健康检查，**不鉴权**） |
+
+> 上表 8 条业务端点即代码里 `OPEN_ENDPOINTS` 常量（`src/gateway/router.rs`）的**逐条展开**
+> ——它是「对外开放面」的**唯一事实源**，路由装配 / OpenAPI 生成 / 测试断言三处读同一份常量。
+> ⚠️ 新增条目等于扩大公网攻击面，须走决策流程。
+
+**与内部通道的差异清单**：
+
+| 维度 | 内部通道 | 开放通道 |
+|---|---|---|
+| 前缀 | 无（`/conversation/...`） | `/open/v1/...` |
+| 进程 | `fac gateway` | `fac open-gateway`（独立进程 + 独立监听） |
+| 鉴权 | `Authorization: Bearer <jwt>` | `X-Tenant-Key: <key_id>.<secret>` + `X-External-User-Id`（见 §11） |
+| 认证失败响应 | `401` + 错误描述文本 | `401` 且**响应体为空**，各失败原因不可区分（见 auth-contract §5） |
+| Swagger / `/api-docs` | 挂载 | **MUST NOT** 挂载（`/open/v1/swagger-ui` → 404） |
+| 健康检查 | `GET /chat/health`、`GET /health` | `GET /open/v1/health`（独立，且**不鉴权**） |
+| 离线文档 | `fac gen-doc`（全量） | `fac gen-doc --profile open`（开放子集，交付外部平台） |
+
+**开放子集有意不含的端点**：
+
+- **不含 `PUT` / `DELETE /conversation/{id}`**（ADR-057 决策 10）：外部平台不可改写或删除会话。
+  请求这两个路径 → **404**（路由根本不存在，不是 403）。
+- **不含 `agent` 列举**（ADR-057 决策 17）：外部平台不可枚举 agent；但 `POST /conversation/create`
+  的 `agent_id` **强校验**——`agent_id` 确实存在、`enabled = true`、归属当前租户，
+  且该 agent 已绑定 `model_id`；任一不满足 **422**。
+- **不含任何管理面路径**（`/user`、`/llm`、`/skill`、`/tenant`、`/mcp`、`/group`、`/app-key`、
+  `/agent`、访问日志）——在 open 进程里**物理不存在**（非过滤，见 auth-contract §11）。
+
+**归属隔离（本通道最重要的不变量）**：
+
+- 外部身份在 FacAI 侧就是普通 `user_id`，故「A 标识看不到 B 标识的会话」由 ADR-059 的既有作用域
+  自动成立：`GET /open/v1/conversation/{别人的 id}` → **404**（不是 403），
+  `GET /open/v1/conversation/list` 只返回本标识名下的会话，`GET /open/v1/media/{别人的会话}/{path}` → **404**。
+- 开放通道 **MUST NOT** 新增归属判定路径——一旦出现「外部用户走另一套判定」，方案即走样。
+
 ### Worker 消费行为
 
 - Worker 进程（`mas worker`）轮询 `agent_run_jobs` 表，claim pending job 后执行。
@@ -584,6 +716,9 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 - 所有对外 DTO **MUST NOT** 包含 `deleted_at`（内部软删字段）。
 - `User` DTO **MUST NOT** 包含 `password_hash`（敏感信息）。
 - **LLM 密钥**（ADR-033）：`ProviderMeta` / `ModelMeta` **MUST NOT** 包含 `api_key` 明文或 `api_key_ciphertext` 密文；api-key 明文仅作为 `CreateProviderRequest` / `UpdateProviderRequest` 入参出现，落库前加密，**MUST NOT** 出现在响应、日志、错误信息。
+- **租户 key**（ADR-057 决策 14）：`AppKey`（列表 / 启用 / 禁用响应）**MUST NOT** 包含 `secret` 或 `secret_hash`；
+  `AppKeyCreated`（仅 `POST /app-key/create` 的响应）是**唯一**含明文 `secret` 的响应，且仅此一次——
+  此后不可找回、不可重置。**类型即契约**：`AppKey` 在结构上就没有这两个字段的承载位。
 - DTO 与 Entity 之间的转换通过 `model_dto!` 宏显式声明字段映射。
 
 ### 雪花 ID 序列化保证（ADR-015）
@@ -652,6 +787,19 @@ Gateway 启动后提供交互式 API 文档界面：
 | `fac gen-doc` | 默认写入当前目录 `openapi.yaml` |
 | `fac gen-doc -o openapi.json` | 按扩展名（`.yaml`/`.yml`/`.json`）决定格式 |
 | `fac gen-doc -o docs/api.yaml` | 写入指定路径 |
+| `fac gen-doc --profile open -o open.yaml` | **开放子集**：仅 `/open/v1` 前缀的 8 个端点，交付外部平台 |
+
+**`--profile` 语义**（ADR-057）：
+
+| 取值 | 内容 | 用途 |
+|------|------|------|
+| `full`（默认） | 全量内部接口 | 内部前端 / 内部联调 |
+| `open` | 开放子集，路径**带 `/open/v1` 前缀**，鉴权元数据为 `x-auth: tenant_key` | 交付外部平台 |
+
+- `--profile open` 的产出**MUST**与 `build_open_router` 的**实际路由逐条对应**——交付给外部
+  平台的 spec 若与实际路径不一致，集成方按文档调必失败。过滤读的仍是 `OPEN_ENDPOINTS`
+  常量（「开放了什么」只有一处可改）。
+- open 进程**不挂** Swagger UI 与 `/api-docs`，故外部集成方**只能**通过本命令拿到接口文档。
 
 - **MUST** 复用 `gateway::router::namespaces()` 与 `build_openapi()`，保证离线生成的 spec 与运行时 Swagger UI 展示的内容完全一致。
 - `build_openapi()` 会为每个 operation 追加鉴权元数据（`x-auth` 扩展 + 非 public 端点的 `security: [{bearer_jwt: []}]` + `components.securitySchemes.bearer_jwt`，ADR-029 方案 A，纯追加不改既有内容），Swagger UI 与离线 spec 输出一致；该元数据的取值规则与维护流程见 §10「Doc MCP 服务」。
@@ -703,3 +851,36 @@ Gateway 启动后提供交互式 API 文档界面：
   - MCP 侧兜底：`x-auth` 缺失且 `security` 非空 → 推导 `jwt`；完全无标注 → `auth` 为空并附
     note「spec 未标注鉴权，请确认已重新 gen-doc」（不臆造 public）——`list_endpoints` 在结果
     顶层附 note（存在无标注端点时），`get_endpoint` 在端点契约顶层附 note。
+
+---
+
+## 11. 外部平台接入头契约（ADR-057）
+
+外部平台调用开放通道所需的三个头，**头名固定、不可配置**：
+
+| 头名 | 必填 | 语义 | 失败行为 |
+|------|------|------|----------|
+| `X-Tenant-Key` | **MUST** | 租户 key，格式 `<key_id>.<secret>` | 缺失 / 结构非法 / 未命中 / 已禁用 / 已过期 / secret 错 → **401（响应体为空）** |
+| `X-External-User-Id` | **MUST** | 外部平台侧的用户标识 | 缺失 / 规范化失败（空、超 200 字符、含 `__`、含控制字符或非可见 ASCII）→ **401（响应体为空）** |
+| `X-External-User-Name` | MAY | 展示名，用作影子账号 `display_name` 的开户快照 | 无（可选头） |
+
+> **头名为什么不可配**：配置可改会让「文档说的头」与「实现接受的头」漂移——对外契约的
+> 稳定性优先于配置灵活性。改名等于**破坏性接口变更**，须走决策流程。
+>
+> **为什么不复用 `Authorization`**（决策 1）：同一头承载两种语义（Bearer 用户 token /
+> 租户 key）会让中间件无法区分「这是谁」与「这是哪个应用」，权限判定必然走样。
+>
+> **`X-External-User-Id` 的规范化边界**：只做字符集与长度约束，**不做语义改写**
+> （不折叠大小写、不合并内部空白）——改写会让同一用户的两次调用落到两个影子账号，
+> 比拒绝更糟。`__` 是硬禁止字符（它是影子用户名的**分段符**，ADR-058 决策 8）；
+> **`.` 不是**禁止字符——2026-09-29 分段符由 `.` 改为 `__` 后 `.` 已转为放行（详见
+> [auth-contract.md](./auth-contract.md) §5「外部身份与影子账号」）。
+>
+> **OpenAPI 元数据**：`fac gen-doc --profile open` 产出的 spec 中，上述 8 个端点的
+> `x-auth` 为 `tenant_key`（**不是** `bearer_jwt`），且不带 `security: [{bearer_jwt: []}]`
+> ——开放面**不存在** JWT 通道，标注 bearer 会误导集成方。
+>
+> **调用方假设**（ADR-057 负面后果 2）：开放通道面向**外部平台的后端**，**MUST NOT** 由
+> 浏览器前端直连——key 一旦进入前端即等于公开。FacAI 不做 IP 白名单与请求签名（本期未定
+> 实现形态），故此信任假设以**声明**方式对外明示（2026-09-29 裁定，不作外部书面确认要求）：
+> 见 `docs/external/open-channel-integration-guide.md` §〇 前提 1 与 §七。

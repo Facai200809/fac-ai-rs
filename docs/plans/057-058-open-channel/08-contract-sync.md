@@ -21,7 +21,7 @@
 | §3 白名单放行 → 公开路径表 | 补 `/open/v1/health`（开放面健康检查，独立于 `PUBLIC_PATHS` 常量——它在 open 进程里由「不施加鉴权层」实现，而非白名单） |
 | §4 AuthUser 注入 | 补：`AuthUser` 有**两个来源**（JWT 通道 / 租户 key 通道），下游 handler 无法也无需区分 |
 | **§5 新增小节「租户 key 通道（ADR-057）」** | 头契约（`X-Tenant-Key: <key_id>.<secret>` / `X-External-User-Id` 必填 / `X-External-User-Name` 可选）、校验流程 8 步、所有失败一律 401 且不可区分、`role` 恒 `User` 的理由、`external_auto_provision` 开关语义 |
-| **§5 新增小节「外部身份与影子账号（ADR-058）」** | 影子账号模型、`kind` 与 `role` 正交、不可登录性为显式规则（且**必须早于密码校验**）、影子用户名命名空间 `ext.{tenant}.{app}.{external}`、`app_id` 由 FacAI 生成、管理端列表过滤 `kind = platform`、**开户审计为结构化日志且不落 DB**（ADR-058 负面后果 2 的缓解项之一，见 README 偏差表 #4） |
+| **§5 新增小节「外部身份与影子账号（ADR-058）」** | 影子账号模型、`kind` 与 `role` 正交、不可登录性为显式规则（且**必须早于密码校验**）、影子用户名命名空间 `ext__{tenant}__{app}__{external}`（以 `__` 分段）、`app_id` 由 FacAI 生成、`external_user_id` 规范化（禁 `__`、限长 200、`.` 放行）、管理端列表过滤 `kind = platform`、**开户审计为结构化日志且不落 DB**（ADR-058 负面后果 2 的缓解项之一，见 README 偏差表 #4） |
 | **§5 新增小节「管理面过滤与写路径守卫」** | `GET /user/list` 强制 `kind = platform`（ADR-058 决策 10）；**`PUT` / `DELETE /user/{id}` 同样恒定过滤 `kind = platform`**——外部影子身份不可被管理面改写（会被提权到管理角色，命中 `/media` 管理员豁免）或删除（软删会让该外部身份永久失效，ADR-058 决策 3 / 负面后果 1，见 README 偏差表 #5）；说明这是「记得做」的约束而非机制保证；`GET /user/{id}` 仍可查影子行（只列表隐藏） |
 | **§5 新增小节「key 的签发与审计」** | 一次性显示 / 只存哈希 / 不可找回 / 无原地重置；**审计为结构化日志（不落 DB）**——本项对应 README 偏差表 #2 |
 | §8 角色鉴权 → 路径前缀表 | 补 `/app-key` → 超级管理员 + 租户管理员；**并移除该文件对应的 `// selfcheck:ignore-contract`**（`middleware/auth.rs`） |

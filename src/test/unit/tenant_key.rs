@@ -81,12 +81,12 @@ fn generate_两次生成互不相同() {
 }
 
 #[test]
-fn new_app_id_不含点号以适配影子用户名三段结构() {
-    // `identity::shadow_username` 用 `.` 分隔 ext.{tenant_id}.{app_id}.{external_user_id}，
-    // app_id 若含 `.` 会让三段结构解析歧义
+fn new_app_id_不含分段符以适配影子用户名三段结构() {
+    // `identity::shadow_username` 以 `__` 分段 ext__{tenant_id}__{app_id}__{external_user_id}，
+    // app_id 若含 `__` 会让三段结构解析歧义（生成形态为 `app_` + hex，天然只含单个 `_`）
     for _ in 0..32 {
         let app_id = key::new_app_id().expect("生成 app_id 失败");
-        assert!(!app_id.contains('.'), "app_id 不得含 `.`：{app_id}");
+        assert!(!app_id.contains("__"), "app_id 不得含分段符 `__`：{app_id}");
         assert!(
             app_id
                 .chars()
