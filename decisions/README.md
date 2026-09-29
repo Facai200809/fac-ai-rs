@@ -73,6 +73,9 @@
 | 054 | [read_file 行分页与截断策略补正](./054-read-file-pagination-truncation.md) | Accepted | 2026-09-17 | read_file 增行分页与续读回执，阈值对齐全局配置 |
 | 055 | [脚本类工具输出落盘自治与续读指引](./055-script-output-spill-threshold.md) | Accepted | 2026-09-17 | 脚本类工具阈值 10KB→50KB，超限全量落盘 + 首尾各半 + read_file 续读指引 |
 | 056 | [策略清单配置化覆盖](./056-policy-config-override.md) | Accepted | 2026-09-22 | 白名单经 config.toml 覆盖重启生效，缺省回退硬编码（取代043） |
+| 057 | [租户 key 鉴权通道与开放进程形态](./057-tenant-key-open-channel.md) | Accepted | 2026-09-28 | 新增 /open/v1 通道与 open-gateway 进程，管理员签发租户 key |
+| 058 | [外部用户身份与影子账号模型](./058-external-user-identity.md) | Accepted | 2026-09-28 | 外部身份落 sys_users 影子行（kind 区分），映射表支撑归属 |
+| 059 | [资源详情作用域与列表对齐](./059-resource-scope-alignment.md) | Accepted | 2026-09-28 | 详情/改/删作用域与列表对齐，闭合越权读写缺口 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
