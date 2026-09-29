@@ -1,3 +1,4 @@
+use clap::Parser;
 use fac_ai::{cli, shared};
 
 fn main() -> anyhow::Result<()> {
@@ -12,7 +13,12 @@ fn main() -> anyhow::Result<()> {
         ),
     };
     let cfg = shared::config::loader::AppConfig::from_file(&path)?;
-    cfg.validate();
+
+    // 进程角色由子命令决定，而配置校验按角色裁剪——故 CLI 解析必须上提到校验之前。
+    // 这是 ARCHITECTURE.md §4.3「入口处加载并校验」在按角色校验后的必然顺序：
+    // 任何一环后移都会导致「先用错误口径校验过，再发现角色不对」。
+    let cli = cli::Cli::parse();
+    cfg.validate_for(cli.role());
 
     // 初始化日志：file 路始终开启，console 路仅 dev 模式开启
     let _log_guard = shared::logger::logging::init(
@@ -20,7 +26,7 @@ fn main() -> anyhow::Result<()> {
         cfg.system.mode == "dev",
     );
 
-    // 雪花 ID 生成器在 cli::run 内按子命令角色初始化（worker 使用不同 node_id，见 ADR-050）
+    // 雪花 ID 生成器在 cli::run 内按子命令角色初始化（worker +8 / open +16，见 ADR-050 / ADR-057）
     tracing::debug!("配置加载与初始化完成，分发到 CLI 子命令");
-    cli::run(cfg)
+    cli::run(cfg, cli)
 }

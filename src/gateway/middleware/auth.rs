@@ -21,10 +21,6 @@
 //! - **后期切换成本低**：引入 RBAC 时，只需把此中间件替换为基于 `role_permission` 表的
 //!   细粒度鉴权，handler 层零改动
 
-// selfcheck:ignore-contract
-// 本次变更仅为抽纯函数 role_allows_path（行为不变，规则已在 auth-contract 描述），
-// 若未来修改路径白名单/角色规则，需先移除本标记并同步 auth-contract.md
-
 use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -46,6 +42,10 @@ pub(crate) const ADMIN_PATHS: &[&str] = &[
     "/group",      // 用户组管理
     "/access-log", // 访问日志
     "/agent-log",  // 智能体日志
+    // 租户外部应用 key 管理（ADR-057 决策 13）。
+    // 漏登记的后果是「任何登录用户都能给自己签发租户 key」
+    // ——注意 /app-key 而非 /tenant-key：/tenant 在 SUPER_ADMIN_PATHS 里且为前缀匹配。
+    "/app-key",
 ];
 
 /// 角色鉴权中间件（axum `from_fn` 风格）。

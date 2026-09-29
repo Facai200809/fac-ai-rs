@@ -11,8 +11,21 @@
 //!     .endpoint(Endpoint::new("/create", "POST", "创建消息", create_handler))
 //!     .to_openapi();  // 生成 OpenApi spec
 //! ```
+//!
+//! ## 端点子集（[`Namespace::only`]）
+//!
+//! `registrars` 与 `doc_entries` 都携带 `(method, path)` 元数据，故可以**白名单式**地
+//! 只保留若干端点——路由与 OpenAPI 条目同步过滤。这是开放子集（ADR-057 决策 4）
+//! 的实现手段：`/conversation` 只开放 `create` / `list` / `detail`。
+//!
+//! ## 为什么内部用 `Arc` 而非 `Box`
+//!
+//! `Namespace` 需要可克隆（路由装配与 OpenAPI 生成要各消费一次同一份装配清单，
+//! 见 `router::RouterAssembly`）。而 `Box<dyn Fn>` / `Box<dyn EndpointDoc>` 不可克隆，
+//! 故用 `Arc` 包裹——克隆的是引用计数，不是闭包本体，语义与 `Box` 完全一致。
 
 use std::any::TypeId;
+use std::sync::Arc;
 
 use axum::Router;
 use utoipa::openapi::content::Content;
@@ -104,6 +117,16 @@ pub trait EndpointDoc: Send + Sync {
     /// - `tag`: 命名空间名称，用作 OpenAPI tag
     /// - `path_prefix`: 命名空间路径前缀
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry;
+
+    /// 该端点相对 Namespace 前缀的路径（与 [`EndpointRegister::route_path`] 同值）。
+    ///
+    /// [`EndpointRegister::route_path`]: crate::gateway::handler::endpoint::EndpointRegister::route_path
+    fn route_path(&self) -> &'static str;
+
+    /// HTTP 方法（与 [`EndpointRegister::route_method`] 同值）。
+    ///
+    /// [`EndpointRegister::route_method`]: crate::gateway::handler::endpoint::EndpointRegister::route_method
+    fn route_method(&self) -> &'static str;
 }
 
 /// 单一 impl 覆盖所有 Body/Query 组合（NoBody/NoQuery 提供了空实现）。
@@ -189,9 +212,40 @@ where
             schemas,
         }
     }
+
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        self.method
+    }
 }
 
 // ── Namespace ──
+
+/// 单个端点的路由注册项：闭包 + `(method, path)` 元数据。
+///
+/// 元数据是 [`Namespace::only`] 能按清单过滤的前提——`EndpointRegister` 本身是
+/// 无元数据的闭包，闭包无法反查自己注册的是哪个端点。
+struct Registrar<S: AppStateTrait> {
+    /// 相对 Namespace 前缀的路径
+    path: &'static str,
+    /// HTTP 方法
+    method: &'static str,
+    /// 路由注册闭包（`Arc` 使 `Namespace` 可克隆，见模块头说明）
+    f: Arc<dyn Fn(Router<S>) -> Router<S> + Send + Sync>,
+}
+
+impl<S: AppStateTrait> Clone for Registrar<S> {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path,
+            method: self.method,
+            f: Arc::clone(&self.f),
+        }
+    }
+}
 
 /// 命名空间：一组共享路径前缀的端点集合。
 ///
@@ -200,10 +254,39 @@ pub struct Namespace<S: AppStateTrait> {
     pub name: &'static str,
     pub description: &'static str,
     pub path_prefix: &'static str,
-    /// 路由注册闭包
-    registrars: Vec<Box<dyn Fn(Router<S>) -> Router<S> + Send + Sync>>,
+    /// 路由注册项（带 `(method, path)` 元数据）
+    registrars: Vec<Registrar<S>>,
     /// 文档生成信息
-    doc_entries: Vec<Box<dyn EndpointDoc>>,
+    doc_entries: Vec<Arc<dyn EndpointDoc>>,
+}
+
+/// 手写 `Clone`：只克隆 `Arc` 的引用计数，不克隆闭包与文档项本体。
+///
+/// 不 derive 的原因同 [`Registrar`]——derive 会引入 `S: Clone` 约束。
+impl<S: AppStateTrait> Clone for Namespace<S> {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name,
+            description: self.description,
+            path_prefix: self.path_prefix,
+            registrars: self.registrars.clone(),
+            doc_entries: self.doc_entries.clone(),
+        }
+    }
+}
+
+/// 手写 `Debug`：内部持有 `dyn Fn` / `dyn EndpointDoc`，`derive(Debug)` 无法处理。
+///
+/// 只输出可读的装配信息（含实际端点清单），足以支撑 `RouterAssembly` 的 `#[derive(Debug)]`
+/// 与测试失败时的调试输出——这正是 `Debug` 在本项目里的实际用途。
+impl<S: AppStateTrait> std::fmt::Debug for Namespace<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Namespace")
+            .field("name", &self.name)
+            .field("path_prefix", &self.path_prefix)
+            .field("endpoints", &self.route_paths())
+            .finish()
+    }
 }
 
 impl<S: AppStateTrait> Namespace<S> {
@@ -225,17 +308,65 @@ impl<S: AppStateTrait> Namespace<S> {
     where
         E: EndpointRegister<S> + EndpointDoc + Clone + Send + Sync + 'static,
     {
-        self.doc_entries.push(Box::new(ep.clone()));
-        self.registrars
-            .push(Box::new(move |router: Router<S>| ep.register(router)));
+        // 两个 trait 都有 route_path / route_method（同一端点的同一事实的两个观察面），
+        // 泛型 `E` 同时约束二者，故必须用 UFCS 消歧
+        let (path, method) = (
+            EndpointRegister::route_path(&ep),
+            EndpointRegister::route_method(&ep),
+        );
+        self.doc_entries.push(Arc::new(ep.clone()));
+        self.registrars.push(Registrar {
+            path,
+            method,
+            f: Arc::new(move |router: Router<S>| ep.register(router)),
+        });
         self
+    }
+
+    /// 仅保留指定的 `(method, path)` 端点（路由与 OpenAPI 条目同步过滤）。
+    ///
+    /// 用途：开放子集（ADR-057 决策 4）需要从某个既有 Namespace 中只取若干端点
+    /// ——例如 `/conversation` 只开放 create / list / detail，不开放 update / delete。
+    ///
+    /// 语义：
+    /// - 过滤是**白名单**式的：未列出的端点在本 Namespace 实例中**不存在**（既无路由也无文档）
+    /// - 未匹配任何端点时不报错（调用方可能在多平台复用同一 route 清单）——
+    ///   由 [`Self::route_paths`] 供测试断言「实际挂载了哪些」
+    /// - 消费 `self` 返回 `Self`，保持 builder 链式风格
+    pub fn only(mut self, routes: &[(&'static str, &'static str)]) -> Self {
+        // 归一到「方法大小写不敏感」不必要：路由方法在本项目内一律大写字面量，直接精确比对
+        self.registrars.retain(|r| {
+            routes
+                .iter()
+                .any(|(m, p)| *m == r.method && *p == r.path)
+        });
+        self.doc_entries.retain(|d| {
+            routes
+                .iter()
+                .any(|(m, p)| *m == d.route_method() && *p == d.route_path())
+        });
+        self
+    }
+
+    /// 当前实例实际持有的 `(method, path)` 列表（按 `path` 升序、同路径按 `method` 升序稳定排序）。
+    ///
+    /// 供测试与 OpenAPI 生成核对「到底挂了哪些端点」——比 `only()` 内部报错更强：
+    /// 报错只能发现「清单里有不存在的」，断言能同时发现「清单外多挂的」。
+    pub fn route_paths(&self) -> Vec<(&'static str, &'static str)> {
+        let mut routes: Vec<(&'static str, &'static str)> = self
+            .registrars
+            .iter()
+            .map(|r| (r.method, r.path))
+            .collect();
+        routes.sort();
+        routes
     }
 
     /// 将此命名空间下所有端点注册到父 Router 上。
     pub fn initialize(self, parent: Router<S>) -> Router<S> {
         let mut ns_router = Router::new();
         for reg in self.registrars {
-            ns_router = reg(ns_router);
+            ns_router = (reg.f)(ns_router);
         }
         parent.nest(self.path_prefix, ns_router)
     }

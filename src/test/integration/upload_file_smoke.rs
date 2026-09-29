@@ -64,6 +64,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         workspace_root: cfg.agent.workspace.clone(),
         llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
+        external_auto_provision: false,
     }
 }
 

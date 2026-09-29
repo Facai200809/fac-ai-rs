@@ -1,7 +1,14 @@
 //! 认证 handler：登录等。
 //!
-//! 登录流程：按用户名查询用户 → argon2 校验密码 → 签发 JWT → 返回 token 与用户信息。
-//! `/auth/login` 在 JWT 中间件的白名单中（公开访问）。
+//! 登录流程：按用户名查询用户 → 显式拒绝外部影子身份 → argon2 校验密码 → 签发 JWT →
+//! 返回 token 与用户信息。`/auth/login` 在 JWT 中间件的白名单中（公开访问）。
+//!
+//! ## 外部影子身份不可登录（ADR-058 决策 6）
+//!
+//! 影子账号的 `password_hash` 是哨兵值（非合法 PHC），密码校验必然失败；但那只是**隐式**
+//! 保证。这里按 `kind` 显式拒绝，并把判定放在 `verify_password` **之前**——
+//! 哨兵值会让 `verify_password` 返回 `Err`，经 `?` 会变成 500（既泄露「该用户存在」，
+//! 状态码也错）。文案与状态码同「用户不存在 / 密码错误」，避免身份来源枚举。
 
 // selfcheck:ignore-coverage
 
@@ -15,7 +22,7 @@ use crate::gateway::middleware::jwt;
 use crate::shared::auth;
 use crate::shared::db::reader;
 use crate::shared::models::system::user;
-use crate::shared::schema::system::{LoginRequest, LoginResponse, User};
+use crate::shared::schema::system::{LoginRequest, LoginResponse, User, UserKind, UserRole};
 
 /// 登录端点 handler。
 ///
@@ -38,6 +45,14 @@ fn login_handler(
         .await?
         .ok_or_else(|| ApiError::Unauthorized("用户名或密码错误".into()))?;
 
+        // 外部影子身份显式拒绝（ADR-058 决策 6）：不依赖「哈希恰好不可校验」这一隐式保证。
+        // 文案与「用户不存在 / 密码错误」完全一致，避免身份来源枚举。
+        // 位置必须在 verify_password 之前——哨兵值不是合法 PHC，verify_password 会返回 Err，
+        // 经 `?` 变成 500，既不安全也暴露「该用户存在」。
+        if UserKind::from_db_str(&user_model.kind) == UserKind::External {
+            return Err(ApiError::Unauthorized("用户名或密码错误".into()));
+        }
+
         // 校验密码
         if !auth::verify_password(&body.password, &user_model.password_hash)? {
             return Err(ApiError::Unauthorized("用户名或密码错误".into()));
@@ -49,7 +64,7 @@ fn login_handler(
             user_model.id,
             user_model.tenant_id,
             &user_model.username,
-            crate::shared::schema::system::UserRole::from_db_str(&user_model.role),
+            UserRole::from_db_str(&user_model.role),
         )?;
 
         Ok(LoginResponse {

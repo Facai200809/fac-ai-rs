@@ -3,6 +3,7 @@
 //! 聚焦纯逻辑，不依赖活体数据库：
 //! - `index_name()` 索引命名规则（单列、多列）
 //! - `RELATION_INDEXES` 数据完整性（无重名、表名合法、多租户表覆盖）
+//! - 增量迁移登记完整性（artifacts jsonb / 外部身份）
 
 use std::collections::HashSet;
 
@@ -105,5 +106,24 @@ fn artifacts_jsonb迁移已登记() {
     assert!(
         names.contains(&"m20260826_000002_artifacts_jsonb".to_string()),
         "artifacts jsonb 迁移应登记在 Migrator::migrations，实际：{names:?}"
+    );
+}
+
+// ════════════════════════════════════════════════════════════════
+// ADR-058：外部身份迁移登记完整性（plan 057-058 步骤 01）
+// ════════════════════════════════════════════════════════════════
+
+#[test]
+fn 外部身份迁移已登记() {
+    use sea_orm_migration::MigratorTrait;
+
+    let names: Vec<String> = crate::migration::Migrator::migrations()
+        .into_iter()
+        .map(|m| m.name().to_string())
+        .collect();
+
+    assert!(
+        names.contains(&"m20260928_000001_external_user_identities".to_string()),
+        "外部身份迁移（sys_users.kind + ext_user_identities）应登记在 Migrator::migrations，实际：{names:?}"
     );
 }

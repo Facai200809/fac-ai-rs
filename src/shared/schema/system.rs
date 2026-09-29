@@ -55,6 +55,91 @@ impl std::fmt::Display for UserRole {
     }
 }
 
+// ── 身份来源（平台 / 外部影子身份） ──
+
+/// 身份来源枚举（ADR-058 决策 2 / 3）。
+///
+/// 与 [`UserRole`] **正交**：`kind` 回答「这个身份由谁签发」，`role` 回答「权限多大」。
+/// 外部身份恒为 `kind = External` + `role = User`，两条约束各自独立生效——
+/// `kind` 管登录禁用与管理端可见性，`role` 管管理面路径拦截。
+///
+/// 数据库中以 `snake_case` 字符串存储（`platform` / `external`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserKind {
+    /// 平台用户：由 FacAI 自己签发（管理面创建 / 注册）
+    Platform,
+    /// 外部身份：由外部平台声明，FacAI 建影子行承载（ADR-058 决策 1）
+    External,
+}
+
+impl UserKind {
+    /// 从数据库字符串解析，未知值回退为平台用户（存量行语义）。
+    ///
+    /// 与 [`UserRole::from_db_str`] 的「未知回退 `User`」策略一致——**默认更严**：
+    /// 外部身份是少数派，兜底成平台用户不会意外放大权限。
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "external" => Self::External,
+            _ => Self::Platform,
+        }
+    }
+
+    /// 转为数据库存储字符串。
+    pub fn to_db_str(self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::External => "external",
+        }
+    }
+}
+
+impl std::fmt::Display for UserKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.to_db_str())
+    }
+}
+
+// ── 租户 key 状态 ──
+
+/// 租户 key 状态（ADR-057 决策 2：可独立启用 / 禁用 / 轮换）。
+///
+/// 与 [`UserKind`] 同构：DB 存 `snake_case` 字符串，未知值回退为 `Disabled`
+/// ——**兜底更严**（未知状态视为不可用，而非放行）。这一点与 `UserRole` / `UserKind`
+/// 的「未知回退到较低权限」策略一致：认证链路上的未知值必须往「拒绝」一侧倒。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStatus {
+    /// 可用
+    Active,
+    /// 已禁用（泄露 / 废弃处置，ADR-057 决策 14 的唯一下线手段）
+    Disabled,
+}
+
+impl KeyStatus {
+    /// 从数据库字符串解析，未知值回退为 [`KeyStatus::Disabled`]（fail-closed）。
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "active" => Self::Active,
+            _ => Self::Disabled,
+        }
+    }
+
+    /// 转为数据库存储字符串。
+    pub fn to_db_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+impl std::fmt::Display for KeyStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.to_db_str())
+    }
+}
+
 // ── 系统级 DTO（非 DB 映射） ──
 
 /// 系统健康检查响应
@@ -97,6 +182,8 @@ pub struct User {
     pub tenant_id: crate::shared::schema::SnowflakeId,
     pub username: String,
     pub role: UserRole,
+    /// 身份来源（ADR-058 决策 2）。前端可据此隐藏外部影子身份的管理操作入口。
+    pub kind: UserKind,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -114,6 +201,7 @@ impl From<crate::shared::models::system::user::Model> for User {
             tenant_id: m.tenant_id.into(),
             username: m.username,
             role: UserRole::from_db_str(&m.role),
+            kind: UserKind::from_db_str(&m.kind),
             email: m.email,
             phone: m.phone,
             display_name: m.display_name,
@@ -309,4 +397,102 @@ pub struct UpdateAgentLogRequest {
     pub level: Option<String>,
     pub module: Option<String>,
     pub message: Option<String>,
+}
+
+// ── 租户 key 管理 DTO（ADR-057 决策 13 / 14 / 16） ──
+
+/// 签发租户 key 请求。
+///
+/// - `tenant_id`：省略 = 当前租户（`TenantAdmin` 必须省略或等于自身租户）；
+///   `SuperAdmin` 可显式指定以实现跨租户签发
+/// - `app_id`：省略 = 生成新的；提供 = **复用**本租户已被某把 key 使用过的 `app_id`（轮换路径）
+/// - `expires_at`：毫秒时间戳，省略 = 不过期
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAppKeyRequest {
+    /// 目标租户雪花 ID——接受 string/number（ADR-015）
+    #[serde(default)]
+    pub tenant_id: Option<crate::shared::schema::SnowflakeId>,
+    /// 复用的外部应用标识（必须已被本租户的某把 key 使用过；ADR-057 决策 16 禁止自报新值）
+    #[serde(default)]
+    pub app_id: Option<String>,
+    /// 备注名（管理端区分同一 app 下的多把 key）
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 过期时间（毫秒时间戳；省略 = 不过期）
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+/// 签发响应——**唯一一次**携带明文 secret（ADR-057 决策 14）。
+///
+/// 与 [`AppKey`] 分成两个类型而非「一个带 `Option<String> secret` 的类型」：
+/// 类型即契约——`AppKey` 结构上不可能带 secret，杜绝「某天在列表里顺手 clone 一下」的错误
+/// （与 `ProviderMeta` 不含 `api_key` 的既有做法同构）。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AppKeyCreated {
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    /// key 标识（明文，随响应下发；不是秘密，但是「是否已签发」是）
+    pub key_id: String,
+    /// **明文 secret：仅本响应返回一次，此后不可找回**（决策 14）
+    pub secret: String,
+    /// 外部应用标识（FacAI 生成，决策 16）
+    pub app_id: String,
+    pub status: KeyStatus,
+    pub name: Option<String>,
+    /// 过期时间（毫秒时间戳；None = 不过期）
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+}
+
+/// 列表 / 启用 / 禁用响应（**MUST NOT** 含 `secret` / `secret_hash`）。
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AppKey {
+    /// 雪花 ID 类型
+    pub id: crate::shared::schema::SnowflakeId,
+    /// 雪花 ID 类型
+    pub tenant_id: crate::shared::schema::SnowflakeId,
+    pub key_id: String,
+    pub app_id: String,
+    pub status: KeyStatus,
+    pub name: Option<String>,
+    /// 过期时间（毫秒时间戳；None = 不过期）
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<crate::shared::models::system::tenant_key::Model> for AppKey {
+    fn from(m: crate::shared::models::system::tenant_key::Model) -> Self {
+        AppKey {
+            id: m.id.into(),
+            tenant_id: m.tenant_id.into(),
+            key_id: m.key_id,
+            app_id: m.app_id,
+            status: KeyStatus::from_db_str(&m.status),
+            name: m.name,
+            expires_at: m.expires_at,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+/// 租户 key 列表查询参数。
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct AppKeyListQuery {
+    /// 页码（从 1 开始，默认 1）
+    #[serde(default)]
+    pub page: Option<u64>,
+    /// 每页数量（1-200，默认 20）
+    #[serde(default)]
+    pub per_page: Option<u64>,
+    /// 按 app_id 过滤（同一 app 下的多把 key 归组查看）
+    #[serde(default)]
+    pub app_id: Option<String>,
+    /// 按状态过滤（`active` / `disabled`）
+    #[serde(default)]
+    pub status: Option<String>,
 }

@@ -12,7 +12,7 @@
 
 use sea_orm::Set;
 
-use crate::gateway::handler::view::{Create, Delete, Detail, List, Update};
+use crate::gateway::handler::view::{Create, Resource};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::chat::message;
@@ -21,12 +21,26 @@ use crate::shared::schema::chat::{CreateMessageRequest, MessageRecord, UpdateMes
 // ── 声明式路由注册 ──
 
 /// 消息资源路由组，包含完整 CRUD（声明式 View）。
+///
+/// **显式声明「无归属作用域」**（ADR-059 决策 4，不是遗漏）：本资源的 `List` 仅声明
+/// 可过滤字段 `conversation_id`、未声明任何归属作用域，故 `Detail` / `Update` / `Delete`
+/// 按现状对齐（同样无作用域）。
+///
+/// 遗留风险（已登记，需另立决策收紧）：`chat_messages` 是多租户表（有 `tenant_id`），
+/// 因此 `GET` / `PUT` / `DELETE /message/{id}` 对任意登录用户可达任意租户的消息行；
+/// 且 `message::Create` 闭包只填 `auth.tenant_id`、不校验 `conversation_id` 归属。
+/// 这属于「收紧」而非「对齐」（`List` 本身就没有租户过滤），超出 ADR-059 授权范围。
 pub fn group() -> Namespace<AppState> {
-    let list = List::<message::Entity, MessageRecord>::new()
+    let res = Resource::unscoped();
+
+    let list = res
+        .list::<message::Entity, MessageRecord>()
         .filters(vec!["conversation_id"])
         .description("分页查询消息列表");
 
-    let detail = Detail::<message::Entity, MessageRecord>::new().description("查询单条消息");
+    let detail = res
+        .detail::<message::Entity, MessageRecord>()
+        .description("查询单条消息");
 
     let create =
         Create::<message::Entity, CreateMessageRequest, MessageRecord>::new(|_state, auth, body| {
@@ -42,8 +56,8 @@ pub fn group() -> Namespace<AppState> {
         })
         .description("创建消息");
 
-    let update =
-        Update::<message::Entity, UpdateMessageRequest, MessageRecord>::new(|model, _auth, body| {
+    let update = res
+        .update::<message::Entity, UpdateMessageRequest, MessageRecord>(|model, _auth, body| {
             let mut active: message::ActiveModel = model.into();
             if let Some(role) = &body.role {
                 active.role = Set(role.clone());
@@ -58,7 +72,9 @@ pub fn group() -> Namespace<AppState> {
         })
         .description("更新消息");
 
-    let delete = Delete::<message::Entity, MessageRecord>::new().description("删除消息");
+    let delete = res
+        .delete::<message::Entity, MessageRecord>()
+        .description("删除消息");
 
     Namespace::new("message", "消息管理接口", "/message")
         .endpoint(list)

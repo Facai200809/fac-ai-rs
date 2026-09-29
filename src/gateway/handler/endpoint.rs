@@ -251,8 +251,19 @@ where
 // ── EndpointRegister trait ──
 
 /// Endpoint 注册 trait（让 Group 能统一存储不同泛型参数的 Endpoint）。
+///
+/// 除注册路由外，还暴露 `(method, path)` 元数据：`Namespace::only()` 需要「按 (method, path)
+/// 挑端点」来构造开放子集（ADR-057 决策 4），而 registrar 本身是无元数据的闭包，
+/// 故元数据必须由 trait 显式提供。
 pub trait EndpointRegister<S: AppStateTrait> {
     fn register(&self, router: Router<S>) -> Router<S>;
+
+    /// 该端点相对 Namespace 前缀的路径（如 `"/create"` / `"/{id}"`）。
+    fn route_path(&self) -> &'static str;
+
+    /// HTTP 方法（如 `"POST"` / `"GET"`）——同一路径下用来区分不同端点
+    /// （`/conversation/{id}` 上同时挂着 GET / PUT / DELETE）。
+    fn route_method(&self) -> &'static str;
 }
 
 // ── impl 1/4：NoBody + NoQuery ──
@@ -287,6 +298,14 @@ where
             m => panic!("无请求体 Endpoint 仅支持 GET/POST/PUT/DELETE，得到: {m}"),
         };
         router.route(self.path, mr)
+    }
+
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        self.method
     }
 }
 
@@ -327,6 +346,14 @@ where
             m => panic!("无请求体 Endpoint 仅支持 GET/DELETE，得到: {m}"),
         };
         router.route(self.path, mr)
+    }
+
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        self.method
     }
 }
 
@@ -371,6 +398,14 @@ where
             m => panic!("带请求体 Endpoint 仅支持 POST/PUT/PATCH，得到: {m}"),
         };
         router.route(self.path, mr)
+    }
+
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        self.method
     }
 }
 
@@ -421,5 +456,13 @@ where
             m => panic!("带请求体 Endpoint 仅支持 POST/PUT，得到: {m}"),
         };
         router.route(self.path, mr)
+    }
+
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        self.method
     }
 }

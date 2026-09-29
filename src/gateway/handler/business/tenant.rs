@@ -8,7 +8,7 @@ use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use crate::gateway::error::ApiError;
-use crate::gateway::handler::view::{active_from_body, Create, Delete, Detail, List, Update};
+use crate::gateway::handler::view::{active_from_body, Create, Resource};
 use crate::gateway::handler::{Endpoint, Namespace, NoQuery, Req};
 use crate::gateway::AppState;
 use crate::shared::db::{operator, reader};
@@ -67,20 +67,30 @@ fn rebind_user_handler(
 }
 
 /// 租户资源路由组，包含完整 CRUD（声明式 View）+ 跨租户平台操作。
+///
+/// **显式声明「无归属作用域」**（ADR-059 决策 4）：`/tenant` 有**结构性理由**——
+/// `sys_tenants` 是全仓唯一非多租户表（`entity_base!`，**无 `tenant_id` 列**），
+/// 加租户作用域在物理上不成立；且该资源已由 `role_auth` 的 `SUPER_ADMIN_PATHS`
+/// 限定为超管接口。
 pub fn group() -> Namespace<AppState> {
-    let list = List::<tenant::Entity, Tenant>::new()
-        .filters(vec!["status"])
-        .description("分页查询租户列表");
+    let res = Resource::unscoped();
 
-    let detail = Detail::<tenant::Entity, Tenant>::new().description("查询单条租户");
+    let list = res
+        .list::<tenant::Entity, Tenant>()
+        .filters(vec!["status"])
+        .description("分页查询租户列表（不含归属作用域）");
+
+    let detail = res
+        .detail::<tenant::Entity, Tenant>()
+        .description("查询单条租户");
 
     let create = Create::<tenant::Entity, CreateTenantRequest, Tenant>::new(
         |_state, _auth, body| active_from_body!(tenant, body, { name, status }),
     )
     .description("创建租户");
 
-    let update =
-        Update::<tenant::Entity, UpdateTenantRequest, Tenant>::new(|model, _auth, body| {
+    let update = res
+        .update::<tenant::Entity, UpdateTenantRequest, Tenant>(|model, _auth, body| {
             let mut active: tenant::ActiveModel = model.into();
             if let Some(name) = &body.name {
                 active.name = Set(name.clone());
@@ -92,7 +102,9 @@ pub fn group() -> Namespace<AppState> {
         })
         .description("更新租户");
 
-    let delete = Delete::<tenant::Entity, Tenant>::new().description("删除租户");
+    let delete = res
+        .delete::<tenant::Entity, Tenant>()
+        .description("删除租户");
 
     let rebind_user =
         Endpoint::new("/rebind-user", "POST", "变更用户租户绑定（仅超级管理员）", rebind_user_handler);

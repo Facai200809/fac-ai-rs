@@ -89,10 +89,12 @@
 | 表名 | 类型 | 业务字段 | 唯一约束 |
 |------|------|----------|----------|
 | `sys_tenants` | 根实体 | `name`, `status` | - |
-| `sys_users` | 多租户 | `username`, `password_hash`, `role`, `email`, `phone`, `display_name`, `group_id`, `status` | `username` |
+| `sys_users` | 多租户 | `username`, `password_hash`, `role`, `kind`（`platform` \| `external`，默认 `platform`；ADR-058 决策 2）, `email`, `phone`, `display_name`, `group_id`, `status` | `username` |
 | `sys_groups` | 多租户 | `name`, `description` | - |
 | `sys_access_logs` | 多租户 | `user_id`, `method`, `path`, `status_code`, `ip`, `duration_ms` | - |
 | `sys_agent_logs` | 多租户 | `conversation_id`, `level`, `module`, `message` | - |
+| `ext_user_identities` | 多租户 | `app_id`, `external_user_id`, `user_id`（指向影子 `sys_users.id`，无外键）, `display_name`（开户快照） —— 外部标识 → 内部影子身份映射，使归属 / 隔离 / 产物 / 审计复用既有 `user_id + tenant_id` 机制（ADR-058 决策 4） | `(tenant_id, app_id, external_user_id)` 部分唯一（`WHERE deleted_at IS NULL`） |
+| `sys_tenant_keys` | 多租户 | `key_id`（公开标识，明文可索引，随 secret 一次性下发）, `secret_hash`（secret 的 SHA-256 hex，定长 64；明文不落库、不落日志）, `app_id`（FacAI 生成的外部应用标识；同租户下可多把 key 复用同一 `app_id`，故本列不唯一）, `status`（`active` \| `disabled`，默认 `active`）, `expires_at`（毫秒时间戳，`NULL` = 不过期）, `name`（备注名，可空） —— 租户 key：一把 key 标识 `(tenant_id, app_id)`，外部系统开放通道的鉴权凭据（ADR-057 决策 2 / 14）；只存 secret 哈希、不可回读，且**不设 `last_used_at`**（key 校验在每请求热路径，逐请求 UPDATE 是写放大） | `key_id` 部分唯一（`WHERE deleted_at IS NULL`） |
 
 ### chat 模块
 
