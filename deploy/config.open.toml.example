@@ -1,0 +1,76 @@
+# 开放网关（fac open-gateway）配置模板 —— ADR-057 决策 7 / 8 / 12
+#
+# 用法：复制为 config.open.toml 并填好 <...> 占位项，然后
+#     FACAI_CONFIG=deploy/config.open.toml cargo run -- open-gateway
+#
+# ⚠️ 本进程不得持有内部密钥（ADR-057 决策 7）。三条硬约束由代码强制，违反即启动失败：
+#
+#   1. gateway.jwt-secret **必须整体省略该键**，不是置空串。
+#      - 省略该键 → `None` → 校验通过 ✅
+#      - 写成 `jwt-secret = ""` → `Some("")` → **判为「持有了密钥」，拒绝启动** ❌
+#      （`validate_for(ProcessRole::OpenGateway)` 的文案会明确指出这一点）
+#   2. 本文件**不含 [llm] 段**：open 不写 LLM 资源（`/llm` 不在开放子集，
+#      也不需要 RSA 公钥去加密 api-key）。
+#   3. agent.mcp-secret-key 留空：open 不管理 MCP（`/mcp` 不在开放子集）。
+#
+# 相反，下列字段**必须**与内网进程一致，否则开放通道会静默错乱：
+#   - [database] / [redis]：同库同实例（决策 12）——否则 key 与部分影子身份查不到
+#   - agent.workspace：**必须与 fac worker 指向同一目录**（决策 9）——
+#     这是 `/media` 下载与 `/upload` 上传能工作的硬前提
+#   - system.snowflake-*：与 gateway 同值即可；open 进程按 +16 偏移分配 node 位
+#     （`cli/mod.rs` 的 `OPEN_NODE_OFFSET`，ADR-057 决策 11 / ADR-050 教训）
+
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1          # 与 gateway 同值即可：open 按 +16 偏移（模 32 后与 worker 的 +8 互不相等）
+mode = "product"               # 生产只落文件日志（control-plane 的 console 输出面更小）
+
+[gateway]
+# 占位段：open 不挂 JWT 通道，本段的值**不被使用**，但缺段会导致解析失败
+# （AppConfig.gateway 是必填段，为它加整体 default 会波及全部既有调用点）
+host = "127.0.0.1"
+port = 8080
+jwt-exp-hours = 1
+# jwt-secret = <在此处留空即报错>   ← 该键必须整体省略，见文件头第 1 条
+
+[open]
+host = "0.0.0.0"               # 决策 8：open 是唯一公网入口（生产建议绑定具体公网网卡）
+port = 8443                    # 对外端口；TLS 由反代终结
+external-auto-provision = true # ADR-058 决策 7：首次出现的外部标识自动建影子账号
+                               # 置 false = 收紧为「仅已开户的外部标识可调用」，未开户一律 401
+
+[agent]
+# open 不执行沙箱、不装配技能 / MCP，本段大部分键只需满足非空非零校验（占位）
+mcp-enable = false
+skill-enable = false
+a2a-enable = false
+workspace = "<与 fac worker 完全相同的 workspace 绝对路径>"   # 决策 9：必须是同一目录
+deno-path = "-"                # 占位（open 不执行脚本）
+max-turns = 1                  # 占位
+max-cost-usd = 1.0             # 占位
+tool-timeout-secs = 1          # 占位
+max-warm-records = 1           # 占位
+tool-output-max-bytes = 1      # 占位
+# mcp-secret-key = ""          ← 省略即 None；即便写上空串也在豁免名单内，不会被拦
+
+[worker]
+# open 不含 worker 角色（决策 7），本段纯占位
+max-concurrency = 1
+
+[database]
+# 决策 12：与内网 gateway / worker 同库同实例
+driver = "postgres"
+host = "<与内网进程相同的 DB 主机>"
+port = 5432
+username = "<DB 用户名>"
+password = "<DB 密码，可为空>"
+db = "<与内网进程相同的库名>"
+max-connections = 10
+
+[redis]
+# 决策 12：与内网 gateway / worker 同实例同 db
+host = "<与内网进程相同的 Redis 主机>"
+port = 6379
+password = "<Redis 密码，可为空>"
+db = 0

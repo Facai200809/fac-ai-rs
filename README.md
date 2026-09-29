@@ -114,6 +114,8 @@ cargo run admin create-superadmin
 
 ## 生产部署
 
+> **部署形态：当前阶段只建议单机部署。** 项目当前实现偏轻量应用，**暂不考虑分机部署与多实例部署**。单机形态即：一台机器上跑 gateway + worker 两个独立进程，共用 PostgreSQL 单库、Redis 单实例与本地 workspace 目录。分机形态的完整推演与将来转分机的策略见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
+
 `scripts/deploy.sh` 负责生产发布全流程：校验/安装沙箱依赖（Deno、uv、Python venv + 预装白名单库）→ 编译 release → 停旧进程 → 启新进程 → 状态确认。
 
 gateway 与 worker 作为**两个独立进程**由 nohup 托管（`serve` 单进程串行启动已被废弃，参见脚本头部说明），PID 写入 `deploy/run/*.pid`，日志写入 `deploy/logs/*.log`。
@@ -229,6 +231,7 @@ git config core.hooksPath .githooks
 | 文档 | 内容 |
 |------|------|
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | 架构边界与依赖红线 |
+| [DEPLOYMENT.md](./DEPLOYMENT.md) | 部署形态策略（当前只建议单机部署；含分机策略备查） |
 | [spec/](./spec/) | 行为契约（API / 数据库 / 认证 / 迁移） |
 | [docs/design/](./docs/design/) | 方案决策与调研对比 |
 | [docs/plans/01-master-loop/](./docs/plans/01-master-loop/) | Master Loop 实现计划（9 步拆解） |
