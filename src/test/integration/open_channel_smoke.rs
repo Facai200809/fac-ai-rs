@@ -404,7 +404,8 @@ async fn 开外部标识缺失或非法_401且不建号() {
     for (name, ext) in [
         ("缺失", None),
         ("空串", Some("")),
-        ("含点号", Some("a.b")),
+        // 分隔符为 `__`（ADR-058 决策 8）：`a__b` 会破坏三段结构故非法；`a.b` 反而合法（见下方正向对照）
+        ("含分段符", Some("a__b")),
         ("仅空白", Some("   ")),
     ] {
         let (status, _) = send_open(
@@ -420,9 +421,25 @@ async fn 开外部标识缺失或非法_401且不建号() {
     }
 
     assert_eq!(
-        shadow_user_id(&fx.db, TENANT, "a.b").await,
+        shadow_user_id(&fx.db, TENANT, "a__b").await,
         None,
         "非法标识不得建号"
+    );
+
+    // 正向对照：`.` 不再是禁用字符（改分隔符为 `__` 的目的），含点标识应正常放行并开户
+    let (status, _) = send_open(
+        &fx.open,
+        Some(&header),
+        Some("a.b"),
+        Method::GET,
+        "/open/v1/conversation/list",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "含 `.` 的外部标识应放行");
+    assert!(
+        shadow_user_id(&fx.db, TENANT, "a.b").await.is_some(),
+        "含 `.` 的标识应被接受并开户"
     );
 }
 
@@ -675,7 +692,7 @@ async fn 开端到端_跨外部标识读会话返回404() {
     let list: serde_json::Value = serde_json::from_slice(&body).expect("解析失败");
     assert_eq!(list["total"].as_i64(), Some(0), "不得看到他人会话：{list}");
 
-    // 影子用户名的三段结构（ADR-058 决策 4）：`ext.{tenant_id}.{app_id}.{external_user_id}`。
+    // 影子用户名的三段结构（ADR-058 决策 4）：`ext__{tenant_id}__{app_id}__{external_user_id}`。
     // 用 `shadow_username` 直接比对——改名 / 改分段规则会立即失败。
     let shadow = shadow_user_id(&fx.db, TENANT, EXT_BOB)
         .await

@@ -27,7 +27,7 @@
 | 展示白名单 | 新增 `is_allowed_display_artifact_extension`（= 写入白名单 − 脚本类） | workspace walker 产物收集 + `/media` 下载展示 |
 
 - **展示白名单** = 写入白名单 **排除脚本类** `ts / tsx / js / py / pyc`，保留呈现类
-  `md json html svg pptx ppt xlsx xls pdf docx doc`。
+  `md json html svg pptx ppt xlsx xls pdf docx doc csv`。
 - **派生式实现**（ADR-043 继续作为唯一事实源）：展示判定 = `is_allowed_artifact_extension(path)` **且**
   非脚本扩展名。不维护第二份独立常量，避免清单漂移。
 - 已确认的两处边界：
@@ -71,3 +71,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-09-10 | 初次建档：拆分写入白名单与产物展示白名单，脚本类（ts/tsx/js/py/pyc）可写但不上展示 |
+| 2026-09-29 | 写入白名单纳入 `csv`（此前缺项使 `/upload` 传表格数据恒 422）；因 `csv` 非脚本类，展示侧派生自动放行。决策本身（两套口径的划分）未变，仅清单增项 |

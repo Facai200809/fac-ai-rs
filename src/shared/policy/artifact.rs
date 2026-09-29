@@ -12,12 +12,15 @@ use std::sync::LazyLock;
 
 /// 产物/文件类型白名单（write_file 写入 + edit_file 编辑 + media 读取共用；
 /// 原名 schema/artifact.rs 私有，下沉时统一命名）。含脚本类扩展名，允许大模型写入。
+///
+/// `csv` 于 2026-09-29 纳入（此前缺项导致 `/upload` 传表格数据恒 422）：它既是常见数据产物，
+/// 也是外部平台开放通道的高频上传类型（`docs/external/open-channel-integration-guide.md`）。
 pub static ALLOWED_ARTIFACT_EXTENSIONS: LazyLock<&'static [&'static str]> = LazyLock::new(|| {
     super::strings_or(
         super::get().map(|c| c.allowed_artifact_extensions.as_slice()),
         &[
             "md", "json", "html", "ts", "tsx", "js", "svg", "pptx", "py", "pyc", "ppt", "xlsx", "xls",
-            "pdf", "docx", "doc",
+            "pdf", "docx", "doc", "csv",
         ],
     )
 });

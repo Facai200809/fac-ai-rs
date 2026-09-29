@@ -64,14 +64,14 @@ pub struct ExternalIdentity {
     /// 影子行 `sys_users.id`——同时是 `AuthUser.user_id`
     pub user_id: i64,
     pub tenant_id: i64,
-    /// 影子用户名（`ext.{tenant_id}.{app_id}.{external_user_id}`）
+    /// 影子用户名（`ext__{tenant_id}__{app_id}__{external_user_id}`）
     pub username: String,
     pub display_name: Option<String>,
 }
 
 /// 构造影子账号的用户名（ADR-058 决策 8）。
 ///
-/// 形如 `ext.{tenant_id}.{app_id}.{external_user_id}`。`sys_users.username` 是**全局唯一**
+/// 形如 `ext__{tenant_id}__{app_id}__{external_user_id}`。`sys_users.username` 是**全局唯一**
 /// （非 `(tenant_id, username)`），故三段拼成全局唯一命名空间；**不改动唯一约束**（决策 8）。
 ///
 /// # Panics 边界
@@ -84,10 +84,11 @@ pub fn shadow_username(tenant_id: i64, app_id: &str, external_user_id: &str) -> 
 /// 返回 `None` 表示不可接受（调用方据此返回 401，不建号）：
 /// - 空串 / 全空白
 /// - 超长（> 200 字符）
-/// - 含 `.`（会破坏影子用户名的三段结构，使 `ext.{t}.{a}.{e}` 不再可逆）
+/// - 含 `__`（影子用户名的分段符，含之则 `ext__{t}__{a}__{e}` 无法反推哪部分是标识）
 /// - 含控制字符 / 非可见 ASCII 之外的字符集
 ///
-/// 说明：**只做字符集与长度约束，不做语义改写**（大小写、前后空格 trim 之外不改写）——
+/// 说明：`.` **不是**禁止字符——分段符改 `__` 正是为了放行含 `.` 的外部标识（ADR-058 决策 8）。
+/// **只做字符集与长度约束，不做语义改写**（大小写、前后空格 trim 之外不改写）——
 /// 外部标识的语义归外部平台，FacAI 改写了会导致「同一用户两次调用得到两个影子账号」。
 pub fn normalize_external_user_id(raw: &str) -> Option<String> { ... }
 
@@ -226,7 +227,7 @@ tenant_key_auth ──验证 key──▶ (tenant_id, app_id)
 1. **开户逻辑留在 `gateway/` 是依赖方向的必然，不是妥协**：`shared/db/` 不许绑具体 entity、`shared/models/` 不许含查询逻辑——两条都是 `ARCHITECTURE.md` §3.2 红线。若强行下沉需先改架构规则，收益为零（无第二个消费者）。
 2. **哨兵值必须「不可校验」而非「很难破解」**：`!external-no-login` 根本不是 PHC 格式，`PasswordHash::new` 直接报错 → `verify_password` 返回 `Err`。这带来一个**必须记住的顺序约束**：登录路径的 `kind` 判定必须早于 `verify_password`。这条约束在代码注释与本文档各写一次，因为它是「显式拒绝」这一决策唯一的实现风险点。
 3. **`normalize_external_user_id` 只做字符集与长度约束，不做语义改写**：ADR-058 负面后果 3 提到「外部标识含特殊字符需规范化」。规范化的正确边界是「保证影子用户名结构可逆」，而不是「猜测外部平台的标识语义」。改写大小写或折叠空白会让同一用户的两次调用落到两个影子账号——这比拒绝更糟。
-4. **`.` 是硬禁止字符**：影子用户名用 `.` 做三段分隔（决策 8），外部标识里若有 `.`，`ext.1.app_x.a.b` 无法反推「哪部分是 external_user_id」。选禁止字符而非转义，是为了让影子用户名在运维排查时可肉眼解析。
+4. **`__` 是硬禁止字符**：影子用户名用 `__` 做三段分隔（决策 8），外部标识里若有 `__`，`ext__1__app_x__a__b` 无法反推「哪部分是 external_user_id」。选禁止字符而非转义，是为了让影子用户名在运维排查时可肉眼解析。反之，`.` **不**受禁——它曾因「`.` 作分段符」而被禁，2026-09-29 分段符改 `__` 后 `.` 降为普通可见字符（含点标识此前无法接入，这是本次修订的直接动因）。
 5. **并发开户允许产生孤儿影子行**：映射表唯一键是最终仲裁点（决策 7）。孤儿行无映射引用、无法登录、不出现在管理端列表（`kind = external` 被过滤），代价可接受；与之相对，若改用「先插映射再插用户」的顺序，则会出现**映射指向不存在的 user_id**——那是真正的悬空引用，更糟。
 6. **登录拒绝同时覆盖「文案一致」与「状态码一致」**：与「用户不存在 / 密码错误」共用 `Unauthorized("用户名或密码错误")`。若改用 403 或不同文案，等于对外提供一个「该用户名是外部影子身份」的枚举接口。
 7. **管理端列表过滤是 handler 级强制，不进 View 框架**：`View::List` 的 `filters` 是「允许透传的白名单字段」，语义上不该承载「恒定追加的隐藏条件」。为这一处需求给框架加 `always_filter` 能力，收益不抵框架复杂度（`coding-rule.md` §8「反对为了拆分/抽象而抽象」）。`/user/list` 本就是自定义 handler（create/update 已自定义），不引入新的不一致。
@@ -244,7 +245,7 @@ cargo test --lib -- integration::external_identity --ignored --nocapture
 
 - [ ] 同名 `(tenant, app, ext_id)` 连续两次调用只建一行 `sys_users` 与一行映射
 - [ ] 不同 `app_id` / 不同租户的同一 `ext_id` 建成不同影子账号（决策 5）
-- [ ] `normalize_external_user_id` 对含 `.` / 空 / 超长输入返回 `None`
+- [ ] `normalize_external_user_id` 对含 `__` / 空 / 超长输入返回 `None`（含 `.` 与单个 `_` 须放行）
 - [ ] 用影子账号用户名 + 任意密码调 `POST /auth/login` → 401 且文案为「用户名或密码错误」
 - [ ] 影子账号用户名 + 哨兵值调 `POST /auth/login` → **401 而非 500**（顺序约束生效）
 - [ ] `GET /user/list` 不返回任何 `kind = external` 行；`GET /user/{id}` 仍可查到（按设计）

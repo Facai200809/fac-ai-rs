@@ -294,6 +294,9 @@ async fn 上传后chat消息file块wire契约() {
     let app = build_app(state);
     let conv_id = insert_test_conversation(&db, USER, TENANT).await;
 
+    // 扩展名须落在写入侧白名单 `ALLOWED_ARTIFACT_EXTENSIONS` 内（`/upload` 复用同一事实源）：
+    // 此处只验「相对路径 → chat file 块 → RunAgentInput 反序列化」链路，与文件类型无关；
+    // 取 `.csv`（2026-09-29 起已纳入白名单，展示侧同样放行——见策略 artifact.rs，ADR-044）。
     let (status, json) = post_upload(app.clone(), &token, conv_id, "data.csv", "a,b\n1,2").await;
     assert_eq!(status, StatusCode::OK, "上传应成功：{json}");
     let path = json["path"].as_str().unwrap().to_string();

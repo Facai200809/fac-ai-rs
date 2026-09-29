@@ -174,6 +174,47 @@ batch 轮次计数（ADR-006）——三表加 batch 相关列 + 索引调整，
 
 > 与 `database-contract.md` §5/§6（表与索引清单）、ADR-009 保持一致。
 
+### 增量迁移（m20260928_000001）
+
+外部用户身份（ADR-058 决策 2 / 4，plan 057-058 步骤 01），两件事合一个迁移文件：
+
+1. **`sys_users` +1 `kind` 列**：`VARCHAR(16) NOT NULL DEFAULT 'platform'`
+   ——存量行由默认值自动归类为平台用户，**零回填、零停服**；值域见 `database-contract.md` §5。
+2. **`ext_user_identities` 建表**（`entity_base_with_tenant!` 范式）：业务字段
+   `app_id` VARCHAR(64) / `external_user_id` VARCHAR / `user_id` BIGINT（指向影子 `sys_users.id`，
+   **不建外键**）/ `display_name` VARCHAR NULL（开户快照）。
+
+索引（3 条）：
+
+| 名称 | 列 | 类型 |
+|---|---|---|
+| `idx_ext_user_identities_user_id` | `user_id` | 普通 |
+| `idx_ext_user_identities_tenant_id` | `tenant_id` | 普通 |
+| `uk_ext_user_identities_app_external` | `(tenant_id, app_id, external_user_id)` | **部分唯一**，`WHERE deleted_at IS NULL`（原生 SQL `execute_unprepared` 创建——sea-query 的 Index builder 无 condition 方法） |
+
+`down` **MUST** 反序：先 drop 表（索引随表删除），再 drop `sys_users.kind` 列。
+
+### 增量迁移（m20260928_000002）
+
+租户 key（ADR-057 决策 2 / 14，plan 057-058 步骤 05）：
+
+- **`sys_tenant_keys` 建表**（`entity_base_with_tenant!` 范式）：业务字段
+  `key_id` VARCHAR(64) / `secret_hash` VARCHAR(64)（SHA-256 hex 定长）/ `app_id` VARCHAR(64) /
+  `status` VARCHAR(16) DEFAULT `'active'` / `expires_at` BIGINT NULL（毫秒时间戳）/ `name` VARCHAR(128) NULL。
+- 索引（2 条）：
+
+| 名称 | 列 | 类型 |
+|---|---|---|
+| `uk_tenant_keys_key_id` | `(key_id)` | **部分唯一**，`WHERE deleted_at IS NULL`（原生 SQL 创建） |
+| `idx_tenant_keys_tenant_id` | `tenant_id` | 普通 |
+
+- **不设 `last_used_at`**：key 校验在每请求热路径，逐请求 UPDATE 属写放大。
+- **`app_id` 不建唯一索引**：同租户下多把 key 复用同一 `app_id` 是轮换的常态。
+- `down` **MUST** 反序：drop 表（索引随表删除）。
+
+> 与 `database-contract.md` §5（两张新表与 `sys_users.kind`）、§6（索引清单与部分唯一索引说明段）
+> 保持一致；两迁移均在 `/app-key` 签发第一把 key 之前执行即可（见步骤 09 的发布顺序）。
+
 ---
 
 ## 5. 迁移脚本编写规范

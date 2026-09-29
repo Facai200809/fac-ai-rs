@@ -13,7 +13,8 @@
 
 | 形态 | 当前 | 一句话说明 |
 |---|---|---|
-| **单机单实例** | ✅ **采用** | `scripts/deploy.sh` 的默认形态：一台机器上跑 gateway + worker 两个进程 |
+| **单机双进程（内部面）** | ✅ **采用** | `scripts/deploy.sh` 的默认形态：一台机器上跑 gateway + worker 两个进程 |
+| **单机三进程（内部面 + 对外开放面）** | ✅ **采用（接入外部平台时）** | 同宿主再加一个 `open-gateway`（`fac open-gateway`）：gateway + worker + open-gateway，**三者共享 DB / Redis / workspace**（ADR-057 决策 8/9/12）。详见 §2.1 |
 | 多实例（同角色多进程 / 多机同角色） | ⛔ 暂不做 | 关键机制已是「多实例安全」设计，但配套（独立 node_id、配置分发、编排）未做，见 §3.3 |
 | 分机（不同角色分到不同主机） | ⛔ 暂不做 | 已完成推演：收益被成本抵消，见 §4 |
 
@@ -36,13 +37,36 @@ bash scripts/deploy.sh status    # 查看 gateway / worker 状态
 bash scripts/deploy.sh restart   # 停旧 + 启新
 ```
 
+**开放进程（`fac open-gateway`，ADR-057 决策 3/7/8）**——仅需接入外部平台时启动；
+不接外部平台时不启，形态即上面的双进程。
+
+- **独立配置文件** `config.open.toml`（模板 [`deploy/config.open.toml.example`](./deploy/config.open.toml.example)）：
+  该文件**必须整体省略** `[gateway] jwt-secret` 键——**不是置空串**。省略即 `None`，置空串会得到
+  `Some("")`，会被判为「持有了内部签名密钥」而**拒绝启动**（`validate_for(OpenGateway)` 的
+  反向检查，`auth-contract.md` §10）。启动失败信息会指向「若确需内网网关，请用 `fac gateway`」。
+- **独立监听**：地址取 `[open]` 段的 `host` / `port`，与 `[gateway] host/port` 无关
+  （`[gateway]` 段在 open 进程里只为占位，其值不被使用）。
+- **`scripts/deploy.sh` 未纳入 open 进程托管**：该脚本按进程角色管理 gateway / worker。
+  现阶段的托管方式是自行 `nohup`（PID / 日志建议与既有约定对齐）：
+
+  ```bash
+  FACAI_CONFIG=deploy/config.open.toml \
+    nohup target/release/fac open-gateway > deploy/logs/open-gateway.log 2>&1 &
+  ```
+
+  > **已裁定（2026-09-29）本阶段不纳入**：纳入托管须同时改造配置分发（open 需独立
+  > `config.open.toml`，而该脚本现按「一份 config 供 gateway / worker 共用」建模）与部署流程，
+  > 属独立改造。将来若要统一托管（纳入 `deploy` / `stop` / `status`，同步 `deploy/run/*.pid`
+  > 与日志路径），单列一项再实施。
+- **TLS 由反代终结**：open 进程本身不实现 TLS，由前置 Nginx / 网关负责。
+
 ### 2.2 依赖组件
 
 | 组件 | 形态 | 备注 |
 |---|---|---|
-| PostgreSQL | 单库单实例 | 会话、用户、租户、任务队列（`agent_run_jobs` / `skill_import_jobs`） |
-| Redis | 单实例单 db | 实时事件流、run 元数据、取消标志 |
-| workspace | 本地目录 `agent.workspace`（默认 `./workspace`） | gateway 的 `/upload` 写、`/media` 读，worker 的产物落盘，**共享同一目录** |
+| PostgreSQL | 单库单实例 | 会话、用户、租户、任务队列（`agent_run_jobs` / `skill_import_jobs`）、租户 key 与外部身份映射。**open-gateway 与内网进程同库**（ADR-057 决策 12） |
+| Redis | 单实例单 db | 实时事件流、run 元数据、取消标志。**open-gateway 与 worker 必须连同一实例**（否则 open 建会话、worker 写事件、二者的 SSE 消费端读不到同一流） |
+| workspace | 本地目录 `agent.workspace`（默认 `./workspace`） | gateway 的 `/upload` 写、`/media` 读，worker 的产物落盘，**open-gateway 的 `/upload` 写与 `/media` 读**——**共享同一目录**（ADR-057 决策 9：open 与 Worker 指向不同目录则开放面 `/media` 全 404） |
 
 ### 2.3 一次请求的链路
 
@@ -71,6 +95,10 @@ bash scripts/deploy.sh restart   # 停旧 + 启新
 ### 3.2 分机
 
 详见 §4。核心结论：**分机的收益只有「管理面在公网不可达」，而这靠「独立端口 + 绑内网网卡」在同机上即可达成；成本却是私钥外扩 + NFS + 双份运维。**
+
+> **开放进程的密钥面收敛在同宿主形态下依然有效**（ADR-057 决策 7）：`open-gateway` 的
+> `AppState` 中 `jwt_secret` / `mcp_secret_key` / `llm_pubkey_pem` 三者**均为 `None`**。
+> 收敛的是**进程内存**，不是物理机——所以它不需要分机就能成立，这也是「同机即可」判断的依据之一。
 
 ### 3.3 多实例：机制已具备，配套未做
 
@@ -144,7 +172,23 @@ bash scripts/deploy.sh restart   # 停旧 + 启新
 
 ---
 
-## 5. 将来转多实例 / 分机的检查清单
+## 5. 检查清单
+
+### 5.1 当前形态（单机三进程）上线前核对
+
+- [ ] `[open] host` 绑公网网卡 / `0.0.0.0`；`[gateway] host` 绑内网或 `127.0.0.1`
+      （ADR-057 决策 8：让「不对公网开放」成为**配置层保证**，而非仅靠防火墙）
+- [ ] `config.open.toml` **整体省略** `[gateway] jwt-secret` 键（省略 ≠ 置空串）
+- [ ] 用完整 `config.toml` 试跑 `fac open-gateway`，确认**启动失败**且文案指向 ADR-057 决策 7
+- [ ] open 进程的 snowflake `node_id` 与 gateway / worker 互不碰撞（`+16` 偏移，ADR-057 决策 11）
+- [ ] open 与 Worker 的 `agent.workspace` 指向**同一目录**（决策 9，否则开放面 `/media` 全 404）
+- [ ] open 与 worker 连**同一** Redis 实例、**同一** PG 库（决策 12）
+- [ ] 发布顺序：先执行迁移 → 启内网 gateway → 管理员在 `/app-key` 签发第一把 key
+      → 再启 open 进程 → `curl .../open/v1/health` 与一次带 key 的 `conversation/list` 验证
+- [ ] TLS 由反代终结，HTTPS 可达后再放开外部流量
+- [ ] 用 `fac gen-doc --profile open` 产出开放子集 spec 交付外部平台（open 进程**不挂** Swagger）
+
+### 5.2 将来转多实例 / 分机的检查清单
 
 - [ ] 每实例独立 `snowflake-machine-id` / `snowflake-node-id`，且角色间互不碰撞（ADR-050 教训）
 - [ ] 按实例分发 `config.toml`，明确各实例的密钥持有范围
