@@ -52,16 +52,26 @@
 > 三项：[ADR-059 作用域对齐](../decisions/059-resource-scope-alignment.md)（**批一，已出计划** `docs/plans/59-resource-scope-alignment/`）、[ADR-058 外部用户身份](../decisions/058-external-user-identity.md)、[ADR-057 租户 key 开放通道](../decisions/057-tenant-key-open-channel.md)。
 >
 > **依赖关系**：`ADR-058` 是 `ADR-057` 的**硬依赖**（通道中间件要 upsert 身份映射，依赖 `kind` 列与映射表）；`ADR-059` 是 `ADR-057` 的**开放前提**（开放子集含 `GET /open/v1/conversation/{id}`）。`058` 与 `059` 互不依赖。
-> **批次安排**：批一 = 059（已实施）；**批二 = 058 + 057（计划已出** `docs/plans/057-058-open-channel/`，待实施**）**。
+> **批次安排**：批一 = 059（已实施）；**批二 = 058 + 057（计划已出** `docs/plans/057-058-open-channel/`，**实现已完成，待审阅**）。
 
 ### 批二待办：拆实现计划并实施（ADR-058 + ADR-057）
 
 - [x] **拆计划**：已出一份计划 `docs/plans/057-058-open-channel/`（**合一份、按阶段切分**——管理员 2026-09-28 定；两 ADR 动的代码合流度高，先例 `24-llm-resource-db` 覆盖 ADR-031/032/033），覆盖 ADR-058 决策 1–11 + ADR-057 决策 1–17，共 9 步
 - [x] **规模控制**：9 步（在 `facai-plan` 5–10 步上限内）；阶段 1 = 步骤 01–02（ADR-058，可独立上线），阶段 2 = 步骤 03–07（ADR-057），收口 = 步骤 08–09
-- [ ] **阶段 1（ADR-058 身份与 schema）**：步骤 01 新表 `ext_user_identities` + `sys_users.kind`（`platform` | `external`，`NOT NULL DEFAULT 'platform'`）+ migration；步骤 02 影子账号与幂等开户、登录显式拒绝 `kind=external`、管理端用户列表过滤 `kind=platform`
-- [ ] **阶段 2（ADR-057 通道与进程）**：步骤 03 `build_router` 参数化（子集挂载 + 独立路由清单 + 中间件开关）与 multipart 路由拆分；步骤 04 裁剪版配置与 `validate_for(role)` 按角色校验（含反向检查「open 进程不得持有 jwt-secret」）；步骤 05 `/open/v1` 前缀 + `tenant_key_auth` 中间件 + `sys_tenant_keys` 表；步骤 06 租户 key 管理 Namespace `/app-key`（**须登记 `ADMIN_PATHS`**，否则任意登录用户可自签 key）；步骤 07 `fac open-gateway` 子命令（同二进制、不拆 crate）+ 独立 snowflake node_id（+16）+ 开放子集 8 类端点（含 `/upload` `/media`）
-- [ ] **前置约束**：阶段 2 依赖阶段 1；对外开放依赖 ADR-059（批一）已上线；开放子集**复用** ADR-059 的归属校验，不得另写一套
-- [ ] **收口**：同步 spec（auth / api / database / migration）+ `DEPLOYMENT.md` + 外部接入指引（计划步骤 08）；验收自检（计划步骤 09）；提交
+- [x] **阶段 1（ADR-058 身份与 schema）**：步骤 01 新表 `ext_user_identities` + `sys_users.kind`（`platform` | `external`，`NOT NULL DEFAULT 'platform'`）+ migration；步骤 02 影子账号与幂等开户、登录显式拒绝 `kind=external`、管理端用户列表过滤 `kind=platform`
+- [x] **阶段 2（ADR-057 通道与进程）**：步骤 03 `build_router` 参数化（子集挂载 + 独立路由清单 + 中间件开关）与 multipart 路由拆分；步骤 04 裁剪版配置与 `validate_for(role)` 按角色校验（含反向检查「open 进程不得持有 jwt-secret」）；步骤 05 `/open/v1` 前缀 + `tenant_key_auth` 中间件 + `sys_tenant_keys` 表；步骤 06 租户 key 管理 Namespace `/app-key`（**须登记 `ADMIN_PATHS`**，否则任意登录用户可自签 key）；步骤 07 `fac open-gateway` 子命令（同二进制、不拆 crate）+ 独立 snowflake node_id（+16）+ 开放子集 8 类端点（含 `/upload` `/media`）
+- [x] **前置约束**：阶段 2 依赖阶段 1；对外开放依赖 ADR-059（批一）已上线；开放子集**复用** ADR-059 的归属校验，不得另写一套
+- [ ] **收口**：步骤 08 剩余项（`DEPLOYMENT.md` 开放进程章节 + 外部接入指引；ADR 交叉引用补记：`057` 加「关联决策 → 059 前置」与 `/app-key` 路径理由、`059` 补「与 058 并行、同为 057 前置」）；步骤 09 全量验收（本轮已跑单测 + 两个集成套件 + selfcheck，但未按步骤 09 清单逐项签核）
+
+### 批二交付后待办（2026-09-29 记）
+
+- [ ] **代码审阅（未审阅）**：批二全部实现已于 2026-09-29 提交推送，**尚未人工审阅**。提交：`6be2a3f`（决策/计划/文档）、`e65bed6`（实现 + 契约，59 文件）、`8b16ecb`（工作日志）。验收数据：`cargo check --lib` 零 error、`cargo test --lib` 1047 passed、`open_channel_smoke` 16 passed（串行）、`external_identity` 8 passed（串行）、`selfcheck` PASS 25 / FAIL 0。
+  **审阅重点**（须特别过目的「计划外改动」）：
+  - 实现层补充三处：`RouterAssembly` 增 `chat_health: bool`（计划只列 `chat: bool`，但要开放子集不含 `/chat/health`）；`key::new_app_id()` 返回 `anyhow::Result<String>` 而非裸 `String`；`view.rs` 的 6 个 View 补 `route_path` / `route_method`（计划未列，不补则 `/list` 等声明式端点元数据缺失、开放子集静默丢文档）
+  - 根因修复一处：`shared/db` 与 `shared/redis` 的 `POOL_CACHE` 缓存键由「URL」改为「URL + tokio runtime Id」
+  - 测试期望订正两处：开放面 `PUT/DELETE /conversation/{id}` 由 404 改判 **405 + `Allow` 头**；阶段一 `external_identity` 的 401 文案断言改按**纯文本体**比对（新增 `send_text`）
+  - 未修项：`selfcheck.sh` 自身两个缺陷（§测试覆盖度「方式 2」因 `set -o pipefail` + `grep -q .` 提前退出永久失效；散落测试代码规则连注释行一起匹配）
+- [ ] **回归补跑**：`integration::chat_stop_smoke` 有 2 条失败，与批二无关（该套件硬编码 `model_id = 1001` 却从不铺 `llm_models` 行）——需为该套件补测试夹具或在用例内自建模型行
 
 ---
 
