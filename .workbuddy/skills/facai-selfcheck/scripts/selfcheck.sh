@@ -306,10 +306,15 @@ if [ -z "$NON_TEST_FILES" ]; then
   pass "业务源码无散落测试代码（无新代码）"
 else
   # 测试标识：#[test]、#[tokio::test]、#[xxx::test] 等测试函数标注
-  # 注意：不检查 #[cfg(test)] 本身——它只是条件编译门控，#[cfg(test)] mod test; 这种
+  # 注意 1：不检查 #[cfg(test)] 本身——它只是条件编译门控，#[cfg(test)] mod test; 这种
   # 挂载 src/test/ 模块树的入口声明是合法的，真正的测试代码由 #[test] 标注体现
+  # 注意 2：**排除注释行**——文档注释里出现字面量标注（如说明「本文件无可测逻辑，
+  # 测试见 src/test/unit/xxx.rs 的 #[tokio::test]」）不应被判为「散落测试代码」。
+  # 判定：grep -rn 输出 `path:line:content`，content 前导空白后紧跟 `//` 即注释行；
+  # 行尾注释（代码后有 `//`）不在排除范围，故不会漏掉真实标注。
   TEST_HITS=$(grep -rn -E '#\[(test|[a-z_]+::test)\]' \
-    $(echo "$NON_TEST_FILES") 2>/dev/null || true)
+    $(echo "$NON_TEST_FILES") 2>/dev/null \
+    | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' || true)
   if [ -z "$TEST_HITS" ]; then
     pass "业务源码（src/test/ 外）无散落测试代码"
   else
@@ -329,6 +334,18 @@ section "§测试覆盖度"
 ALL_TEST_FILES=""
 if [ -d "$SRC/test" ]; then
   ALL_TEST_FILES=$(find "$SRC/test" -name '*.rs' -type f 2>/dev/null | grep -v '/mod\.rs$' || true)
+fi
+
+# 测试文件内容合并索引：方式 2 的判定是「任一测试文件是否含该模块绝对路径」。
+# 逐源文件 `xargs grep -rl` 会让进程数 = 源文件数 × 测试文件数（全量模式下数千次
+# grep 进程，实测跑不完）；合并成单份文本后每个源文件只需 1 次 grep，语义完全等价。
+_TEST_INDEX=""
+if [ -n "$ALL_TEST_FILES" ]; then
+  _TEST_INDEX=$(mktemp "${TMPDIR:-/tmp}/facai-test-index.XXXXXX" 2>/dev/null || true)
+  if [ -n "$_TEST_INDEX" ]; then
+    # 词分割是刻意的：测试文件路径均由 find 产出，不含空白字符
+    cat $ALL_TEST_FILES > "$_TEST_INDEX" 2>/dev/null || true
+  fi
 fi
 
 # 收集待检查的业务源码文件（排除 test/ 目录和 mod.rs 入口）
@@ -371,7 +388,11 @@ else
     if [ "$has_cov" -eq 0 ] && [ -n "$ALL_TEST_FILES" ]; then
       rel="${src_file#$SRC/}"
       mod_path="crate::$(echo "$rel" | sed 's|/|::|g; s|\.rs$||')"
-      if echo "$ALL_TEST_FILES" | xargs grep -rl "$mod_path" 2>/dev/null | grep -q .; then
+      # ⚠️ 此处 MUST 对**文件**做 `grep -c ... >/dev/null`，不能用管道 + `grep -q`：
+      # 本脚本首行是 `set -uo pipefail`，`grep -q` 命中首行即退出 → 上游收到 SIGPIPE
+      # 退出（141）→ 整条管道退出码非 0 → if 恒判假 → 方式 2 永久失效、覆盖度检查
+      # 静默退化为只认方式 1 / 2b。改读合并索引（无管道）后该风险从根上消除。
+      if [ -n "$_TEST_INDEX" ] && grep -cF "$mod_path" "$_TEST_INDEX" >/dev/null 2>&1; then
         has_cov=1
       fi
 
@@ -407,6 +428,11 @@ else
   if [ "$UNCOVERED" -eq 0 ]; then
     pass "待检业务模块均有测试覆盖"
   fi
+fi
+
+# 覆盖度检查结束，清理测试内容合并索引
+if [ -n "$_TEST_INDEX" ] && [ -f "$_TEST_INDEX" ]; then
+  rm -f "$_TEST_INDEX"
 fi
 
 # ════════════════════════════════════════════

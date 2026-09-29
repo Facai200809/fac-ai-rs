@@ -5,7 +5,7 @@
 //! - stop 端点三分支（accepted / waiting_hint / noop）与归属校验
 //! - POST /chat 入队清除（决策 8）+ 未收口 job 拦截 422（决策 9）
 //! - 入口即停收口：job completed + conversation stopped + 用户输入落盘
-//!   + Redis 通道 RUN_STARTED → RUN_FINISHED(stopReason="stopped") 流闭合
+//!   + Redis 事件流 RUN_STARTED → RUN_FINISHED(stopReason="stopped") 流闭合
 //!
 //! 依赖活体 PostgreSQL + Redis（对齐 chat_sse_smoke / worker_smoke 模式），
 //! 默认 `#[ignore]` 手动运行（串行执行——并行会争抢共享 DB 全局池连接）：
@@ -23,12 +23,9 @@
 
 // selfcheck:ignore-coverage — 集成冒烟需活体 PG + Redis，#[ignore] 默认跳过
 
-use std::time::Duration;
-
 use axum::extract::State;
 use axum::Extension;
 use axum::Json;
-use futures::StreamExt;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use crate::agent::loop_engine::LoopOutcome;
@@ -41,9 +38,10 @@ use crate::shared::db::{connector, operator};
 use crate::shared::models::agent::run_job;
 use crate::shared::models::base;
 use crate::shared::models::chat::{conversation, message};
+use crate::shared::models::llm::{llm_model, llm_provider};
 use crate::shared::redis::cancel as cancel_flag;
 use crate::shared::redis::connector as redis_connector;
-use crate::shared::redis::publisher;
+use crate::shared::redis::turn_stream;
 use crate::shared::schema::agui::{AguiMessage, RunAgentInput};
 use crate::shared::schema::chat::{ChatStopInput, ChatStopResponse, ContentBlock};
 use crate::shared::schema::system::UserRole;
@@ -88,6 +86,84 @@ async fn make_state(cfg: &AppConfig) -> AppState {
     }
 }
 
+/// 夹具模型 / provider 的名称（`id` 由雪花分配，故按名定位——见 `database-contract.md` §1
+/// 「调用方构造 ActiveModel 时 MUST NOT 手动设置 id」，测试夹具同样遵守）。
+const FIXTURE_MODEL_NAME: &str = "chat-stop-smoke-model";
+const FIXTURE_PROVIDER_NAME: &str = "chat-stop-smoke-provider";
+
+/// 夹具：幂等铺一条可供装配的 LLM 模型（含其 provider）。
+///
+/// # 为什么需要它
+/// 「入口即停」两条用例虽**不调用真实 LLM**，但 `AgentSession::new_persistent` 在**装配期**
+/// 就要把 `conversation.model_id` 解析成端点（`resolve_llm_endpoint`：查 `llm_models` ⋈
+/// `llm_providers` 并用 `[llm] private-key-pem` 解密 api-key）。会话若指向一个不存在的
+/// `model_id`，装配即失败——失败原因与业务断言（停止语义）无关，属夹具缺失而非被测逻辑缺陷。
+///
+/// # 密文怎么来
+/// 用配置 `[llm] public-key-pem` **现场加密**一个占位 api-key，与运行时的私钥解密对称；
+/// 不硬编码任何密文，避免与配置里的密钥对漂移。
+///
+/// # 幂等性
+/// 每次先物理删除同名的旧 model / provider 再重建（`id` 会变，故下游按名查、不缓存 id）。
+/// 只影响本套件自己铺的夹具行。
+async fn ensure_llm_fixture(db: &sea_orm::DatabaseConnection, cfg: &AppConfig) {
+    let pub_pem = cfg
+        .llm
+        .as_ref()
+        .and_then(|k| k.public_key_pem.as_deref())
+        .expect("夹具需要配置 [llm] public-key-pem（与运行时私钥成对）");
+
+    let _ = llm_model::Entity::delete_many()
+        .filter(llm_model::Column::ModelName.eq(FIXTURE_MODEL_NAME))
+        .exec(db)
+        .await;
+    let _ = llm_provider::Entity::delete_many()
+        .filter(llm_provider::Column::Name.eq(FIXTURE_PROVIDER_NAME))
+        .exec(db)
+        .await;
+
+    let ciphertext = crate::shared::auth::rsa_encrypt_public("sk-chat-stop-smoke", pub_pem)
+        .expect("加密夹具 api-key 失败");
+
+    let provider = llm_provider::ActiveModel {
+        tenant_id: Set(1),
+        name: Set(FIXTURE_PROVIDER_NAME.into()),
+        // 不可达占位端点：入口即停路径在任何 LLM 调用之前就收口，正常不会发出请求；
+        // 万一语义回归导致真发请求，也应快速失败而非静默挂住。
+        base_url: Set("http://127.0.0.1:9/v1".into()),
+        provider: Set("openai".into()),
+        api_key_ciphertext: Set(ciphertext),
+        ..Default::default()
+    };
+    let provider_model = operator::insert(db, provider)
+        .await
+        .expect("插入夹具 provider 失败");
+
+    let model = llm_model::ActiveModel {
+        tenant_id: Set(1),
+        model_name: Set(FIXTURE_MODEL_NAME.into()),
+        provider_id: Set(provider_model.id),
+        // 不设 is_default：夹具不应改变全局默认兜底模型（那会影响其他套件与会话）。
+        is_default: Set(false),
+        ..Default::default()
+    };
+    operator::insert(db, model)
+        .await
+        .expect("插入夹具 model 失败");
+}
+
+/// 查询夹具模型的实际雪花 id（未铺夹具时返回 `None`）。
+async fn fixture_model_id(db: &sea_orm::DatabaseConnection) -> Option<i64> {
+    llm_model::Entity::find()
+        .filter(llm_model::Column::ModelName.eq(FIXTURE_MODEL_NAME))
+        .filter(llm_model::Column::DeletedAt.is_null())
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.id)
+}
+
 /// 插入一条自包含的测试会话（status 可配），返回会话 ID。
 async fn insert_test_conversation(
     db: &sea_orm::DatabaseConnection,
@@ -96,11 +172,14 @@ async fn insert_test_conversation(
     tenant_id: i64,
 ) -> i64 {
     base::init_snowflake(1, 1);
+    // 模型指向夹具行（按名取实际雪花 id）：装配期必然解析该 id，指向不存在的行会报
+    // 「model_id=… 不存在或已删除」。需要装配模型的用例须先调 ensure_llm_fixture。
+    let model_id = fixture_model_id(db).await;
     let active = conversation::ActiveModel {
         tenant_id: Set(tenant_id),
         user_id: Set(user_id),
         title: Set("chat-stop-冒烟-临时会话".into()),
-        model_id: Set(Some(1001)),
+        model_id: Set(model_id),
         system_prompt: Set(None),
         status: Set(status.into()),
         max_turns: Set(10),
@@ -373,6 +452,8 @@ fn post_chat_用户消息即时落盘() {
     RT.block_on(async {
         let cfg = load_config();
         let state = make_state(&cfg).await;
+        // 本用例要装配 AgentSession（worker 侧执行路径），先铺 LLM 夹具行
+        ensure_llm_fixture(&state.db, &cfg).await;
         let conv_id = insert_test_conversation(&state.db, "active", 1, 1).await;
         let auth = AuthUser {
             user_id: 1,
@@ -498,16 +579,13 @@ fn 入口即停_job完成且会话stopped() {
     RT.block_on(async {
         let cfg = load_config();
         let state = make_state(&cfg).await;
+        // 本用例要装配 AgentSession（worker 侧执行路径），先铺 LLM 夹具行
+        ensure_llm_fixture(&state.db, &cfg).await;
         let conv_id = insert_test_conversation(&state.db, "active", 1, 1).await;
         let job_id = insert_pending_job(&state.db, conv_id, "需要停止的任务").await;
 
-        // 预置取消标志 + 订阅 redis 通道（入口即停应在任何 LLM 调用前完成——无需真实 LLM）
+        // 预置取消标志（入口即停应在任何 LLM 调用前完成——无需真实 LLM）
         cancel_flag::set_cancel_flag(&state.redis_pool, conv_id).await.unwrap();
-        let channel = publisher::stream_channel(conv_id);
-        let client = redis::Client::open(cfg.redis.url()).expect("打开 Redis 客户端失败");
-        let mut pubsub = client.get_async_pubsub().await.expect("连接 pubsub 失败");
-        pubsub.subscribe(&channel).await.expect("订阅通道失败");
-        let mut msg_stream = pubsub.on_message();
 
         // worker 侧执行路径：模拟 claim（本会话 job 置 claimed）→ AgentSession 执行
         // （入口 GETDEL 命中即停）→ 标记 completed。
@@ -576,14 +654,21 @@ fn 入口即停_job完成且会话stopped() {
             .expect("用户消息应含 text 块");
         assert_eq!(text, "需要停止的任务");
 
-        // Redis 通道收到 RUN_STARTED + RUN_FINISHED(stopReason="stopped")，流正常闭合
+        // Redis 事件流（ADR-049：出口由 pub/sub 升级为 Redis Stream，key 仍复用
+        // `agent:stream:{conversation_id}` 命名）应自含入口即停发出的完整生命周期：
+        // StreamStart → RUN_STARTED、StreamEnd{stop_reason:"stopped"} → RUN_FINISHED。
+        // 事件在 run 内同步 XADD（emit 为 await），故 chat 返回后流内容已确定，直接读即可，
+        // 无需轮询等待（persist_step 的 clear_current_turn 只置 60s TTL，不删流）。
+        let entries = turn_stream::xrange_all(&state.redis_pool, conv_id)
+            .await
+            .expect("读取 turn 事件流失败");
         let mut got_started = false;
         let mut got_finished_stopped = false;
-        while let Ok(Some(msg)) =
-            tokio::time::timeout(Duration::from_secs(2), msg_stream.next()).await
-        {
-            let payload: String = msg.get_payload().expect("读取事件载荷失败");
-            let v: serde_json::Value = serde_json::from_str(&payload).expect("解析事件失败");
+        for entry in &entries {
+            // 载荷为扁平 AG-UI 信封（`AguiEnvelope` 以 `#[serde(flatten)]` 展开事件），
+            // `type` / `stopReason` 均在顶层
+            let v: serde_json::Value =
+                serde_json::from_str(&entry.event_json).expect("解析事件失败");
             match v["type"].as_str() {
                 Some("RUN_STARTED") => got_started = true,
                 Some("RUN_FINISHED") => {
@@ -592,9 +677,6 @@ fn 入口即停_job完成且会话stopped() {
                     }
                 }
                 _ => {}
-            }
-            if got_started && got_finished_stopped {
-                break;
             }
         }
         assert!(got_started, "应收到 RUN_STARTED（入口即停发完整生命周期）");

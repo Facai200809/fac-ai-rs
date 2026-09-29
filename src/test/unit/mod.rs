@@ -46,6 +46,7 @@
 //! - [`open_router`]：开放子集路由清单与开放面 spec（8 端点严格比对，ADR-057 决策 3 / 4）。
 //! - [`tenant_key`]：租户 key 材料生成 / 解析 / 哈希比较 / 可用性判定（ADR-057 决策 1 / 14 / 15）。
 //! - [`app_key`]：`/app-key` 管理面纯逻辑（租户归属判定 / DTO 不泄露 secret，ADR-057 决策 13 / 16）。
+//! - [`view_route_meta`]：声明式 View 的路由元数据（`route_path` / `route_method` 两观察面同值，ADR-057 决策 4）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -85,6 +86,7 @@ pub mod router_assembly;
 pub mod open_router;
 pub mod tenant_key;
 pub mod app_key;
+pub mod view_route_meta;
 pub mod turn_stream;
 pub mod repl_stream;
 pub mod identity;

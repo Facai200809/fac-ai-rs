@@ -524,14 +524,6 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     crate::gateway::spec_auth::annotate_auth(openapi)
 }
 
-/// 按装配配置生成 OpenAPI（全量与子集共用入口）。
-///
-/// 与 [`build_openapi`] 的差别只是「从哪来 Namespace 清单」——装配参数化后，
-/// 在线 Swagger 与离线 `gen-doc` 走同一份过滤逻辑，避免「文档说的」与「实际挂的」漂移。
-pub fn build_openapi_for(assembly: &RouterAssembly) -> utoipa::openapi::OpenApi {
-    build_openapi(&select_namespaces(assembly))
-}
-
 // ── /chat 端点的 OpenAPI 文档（JSON 受理响应 / SSE 流式响应，不接入 Namespace 框架）──
 //
 // /chat 返回 JSON 受理响应（ChatAcceptResponse）、/chat/stream 返回 text/event-stream，
