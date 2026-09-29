@@ -24,3 +24,6 @@ pub use crate::gateway::handler::endpoint::{
     AppStateTrait, Endpoint, EndpointRegister, HandlerFn, NoBody, NoQuery, Req,
 };
 pub use crate::gateway::handler::namespace::{DocEntry, EndpointDoc, Namespace};
+// 作用域声明与资源级组合器（ADR-059）：各资源经 `Resource` 单点声明归属作用域，
+// 由 List / Detail / Update / Delete 共用
+pub use crate::gateway::handler::view::{AuthScope, AuthScopes, Resource};

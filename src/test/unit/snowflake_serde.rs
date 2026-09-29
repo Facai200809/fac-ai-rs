@@ -16,7 +16,7 @@ use crate::shared::schema::llm::{CreateModelRequest, UpdateModelRequest};
 use crate::shared::schema::SnowflakeId;
 use crate::shared::schema::skill::SkillApiDTO;
 use crate::shared::schema::system::{
-    AccessLog, AgentLog, Group, LoginResponse, Tenant, User, UserRole,
+    AccessLog, AgentLog, Group, LoginResponse, Tenant, User, UserKind, UserRole,
 };
 
 /// 超 2^53 的真实量级雪花 ID（验证精度场景）
@@ -186,6 +186,7 @@ fn user_雪花id序列化为string且group_id_some为string() {
         tenant_id: SNOWFLAKE.into(),
         username: "alice".into(),
         role: UserRole::User,
+        kind: UserKind::Platform,
         email: None,
         phone: None,
         display_name: None,
@@ -209,6 +210,7 @@ fn user_group_id_none序列化为null() {
         tenant_id: SNOWFLAKE.into(),
         username: "bob".into(),
         role: UserRole::User,
+        kind: UserKind::Platform,
         email: None,
         phone: None,
         display_name: None,
@@ -234,6 +236,7 @@ fn login_response_嵌套user的id为string() {
             tenant_id: SNOWFLAKE.into(),
             username: "alice".into(),
             role: UserRole::TenantAdmin,
+            kind: UserKind::Platform,
             email: None,
             phone: None,
             display_name: None,

@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::shared::config::loader::AppConfig;
+use crate::shared::config::loader::{AppConfig, ProcessRole};
 
 mod admin;
 mod agent;
@@ -11,21 +11,24 @@ mod gen_doc;
 /// MCP 管理命令（pub(crate)：parse_transport 需供 test/unit/mcp_cli_transport 单测）
 pub(crate) mod mcp;
 mod migration;
+mod open_gateway;
 /// REPL 交互循环（pub(crate)：render_stream_event 需供 test/unit 单测）
 pub(crate) mod repl;
 mod skill;
 mod test;
 mod worker;
 
+/// 命令行入口（pub：解析需在 `main.rs` 中先于配置校验发生，见 [`Cli::role`]）。
 #[derive(Parser)]
 #[command(name = "fac", about = "FacAI - 智能体工厂")]
-struct Cli {
+pub struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    pub command: Commands,
 }
 
+/// 子命令清单（pub：`main.rs` 需在读 `role()` 前持有它）。
 #[derive(Subcommand)]
-enum Commands {
+pub enum Commands {
     /// 启动 Agent CLI 交互（支持 run / demo 子命令）
     Agent {
         #[command(subcommand)]
@@ -33,6 +36,8 @@ enum Commands {
     },
     /// 启动 HTTP Gateway 服务
     Gateway,
+    /// 启动开放网关服务（公网面，ADR-057）：仅 /open/v1 开放子集，不挂管理面
+    OpenGateway,
     /// 启动后台 Worker
     Worker,
     /// 执行数据库迁移（版本化建表/改表）
@@ -62,17 +67,34 @@ enum Commands {
         /// 输出文件路径，扩展名 .yaml/.yml 输出 YAML，.json 输出 JSON
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// 输出范围：`full`（默认，内部全量接口）/ `open`（开放子集，交付外部平台）
+        #[arg(long, default_value = "full")]
+        profile: String,
     },
     /// 启动 Doc MCP 服务（gateway 接口文档 MCP，ADR-029）
     DocMcpServer,
 }
 
-/// 解析命令行参数并分发到对应模块。
-///
-/// 配置由入口（main.rs）加载校验后传入，子命令不再自行读文件（coding-rule §7）。
-pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
-    let cli = Cli::parse();
+impl Cli {
+    /// 子命令 → 进程角色（配置裁剪与校验维度，ADR-057 决策 7）。
+    ///
+    /// `main.rs` 在**配置校验之前**调用它：角色来自子命令，角色决定校验口径，
+    /// 校验必须在「加载后立即」发生（`ARCHITECTURE.md` §4.3）。
+    /// 三者构成一条链，任何一环后移都会导致「先用错误口径校验过再发现角色不对」。
+    pub fn role(&self) -> ProcessRole {
+        match &self.command {
+            Commands::Gateway => ProcessRole::Gateway,
+            Commands::OpenGateway => ProcessRole::OpenGateway,
+            Commands::Worker => ProcessRole::Worker,
+            Commands::Agent { .. } => ProcessRole::Agent,
+            _ => ProcessRole::Maintenance,
+        }
+    }
+}
 
+/// 分发到对应子命令模块（配置与已解析的 CLI 由入口传入，子命令不再自行读文件 / 解析参数，
+/// 见 `coding-rule.md` §7）。
+pub fn run(cfg: AppConfig, cli: Cli) -> anyhow::Result<()> {
     // 配置加载后、任何策略清单被读取前注入覆盖（无 [policy] 段时回退硬编码默认）。
     crate::shared::policy::init(cfg.policy.as_ref());
 
@@ -81,13 +103,14 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
     match cli.command {
         Commands::Agent { command } => agent::run(&cfg, agent::AgentArgs { command }),
         Commands::Gateway => gateway::run(&cfg),
+        Commands::OpenGateway => open_gateway::run(&cfg),
         Commands::Worker => worker::run(&cfg),
         Commands::Migration => migration::run(&cfg),
         Commands::Admin { command } => admin::run(command, &cfg),
         Commands::Test { command } => test::run(command),
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),
         Commands::Mcp { command } => mcp::run(&cfg, mcp::McpArgs { command }),
-        Commands::GenDoc { output } => gen_doc::run(&cfg, output),
+        Commands::GenDoc { output, profile } => gen_doc::run(&cfg, output, &profile),
         Commands::DocMcpServer => doc_mcp_server::run(&cfg),
     }
 }
@@ -95,19 +118,32 @@ pub fn run(cfg: AppConfig) -> anyhow::Result<()> {
 /// worker 相对配置 node_id 的偏移量（保证与 gateway 的 ID 位组不同，见 ADR-050）。
 ///
 /// rs-snowflake 位布局 `id = last_time_millis<<22 | machine<<17 | node<<12 | idx`，
-/// 若 gateway 与 worker 两个独立进程共用相同 machine/node_id，各自 idx 撞同值即产出相同
-/// ID，落库触发 `chat_messages_pkey` 主键冲突（偶发 500）。偏移后两者 node 位不同即永不碰撞。
+/// 若两个独立进程共用相同 machine/node_id，各自 idx 撞同值即产出相同 ID，
+/// 落库触发主键冲突（偶发 500）。偏移后两者 node 位不同即永不碰撞。
 const WORKER_NODE_OFFSET: i32 = 8;
+
+/// open 进程相对配置 node_id 的偏移量（ADR-050 的同一教训，ADR-057 决策 11）。
+///
+/// 冲突根源是**共用 DB 的 ID 空间**：open 进程会写库（建影子身份、建会话、写 job）。
+/// worker 用 +8、open 用 +16，模 32 后两两不等（`0~31` 的 5 位 node 字段）。
+const OPEN_NODE_OFFSET: i32 = 16;
 
 /// 按子命令角色初始化全局雪花 ID 生成器。
 ///
 /// `init_snowflake` 底层是 `OnceLock::set`，第二次调用静默失败，故只能在进程内调用一次，
 /// 且必须在此处按角色区分（main.rs 不再初始化）。
+///
+/// 时序约束（ADR-057 决策 11）：本函数必须先于路由装配执行——open 通道的中间件与 handler
+/// 都会调 `next_id()`（建影子身份 / 建会话），届时再初始化已经来不及。
 fn init_snowflake_per_role(cfg: &AppConfig, command: &Commands) {
     let (machine_id, node_id) = match command {
         Commands::Worker => (
             cfg.system.snowflake_machine_id,
             (cfg.system.snowflake_node_id + WORKER_NODE_OFFSET).rem_euclid(32),
+        ),
+        Commands::OpenGateway => (
+            cfg.system.snowflake_machine_id,
+            (cfg.system.snowflake_node_id + OPEN_NODE_OFFSET).rem_euclid(32),
         ),
         // gateway 及其余命令保持配置值，与历史数据一致
         _ => (cfg.system.snowflake_machine_id, cfg.system.snowflake_node_id),

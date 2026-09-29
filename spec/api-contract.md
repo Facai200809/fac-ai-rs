@@ -86,24 +86,37 @@ HTTP Request
 | `Update` | PUT | `/{id}` | 更新资源（部分更新） |
 | `Delete` | DELETE | `/{id}` | 删除资源（默认软删） |
 
+### 归属作用域（ADR-059）
+
+同一资源的作用域 **MUST** 在资源装配处**单点声明**（`AuthScopes`），并由该资源的
+`List` / `All` / `Detail` / `Update` / `Delete` **共用同一份声明**——列表不可见的资源，
+按 ID 同样不可见。逐条约束见 [auth-contract.md](./auth-contract.md) §5「数据读取」。
+
+- 可见性等价：`List` 可见 ⇒ `Detail` / `Update` / `Delete` 可按 ID 访问；`List` 不可见 ⇒ 一律
+  **`404`**（**MUST NOT** 用 `403` 区分「不存在」与「无权」）。
+- 作用域无条件强制，**不因角色豁免**；`Create` 不在本语义内（归属由 `AuthUser` 填充）。
+- 「无归属作用域」的资源 **MUST** 显式声明（`AuthScopes::none()`）并在装配处注明理由。
+
 ### List 端点行为
 
 - **MUST** 接受 `page`（默认 1）和 `per_page`（默认 20）查询参数。
 - **MUST** 自动过滤 `deleted_at IS NULL`。
-- **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤（多租户隔离）。
+- **MUST** 强制追加该资源声明的作用域过滤（查询参数无法覆盖）；未声明作用域的资源不追加
+  任何归属过滤（显式声明，ADR-059 决策 4）。
 - **MUST** 接受白名单声明字段作为等值过滤条件（从 query string 提取）。
 - **MUST** 返回 `PaginatedResult<Vec<Dto>>`。
 
 ### All 端点行为
 
 - 同 List 但不分页，返回全量匹配记录。
-- 同样 **MUST** 过滤软删和 tenant_id。
+- **MUST** 过滤软删；作用域由调用方显式声明（**不再隐式追加 `tenant_id`**，ADR-059）。
 
 ### Detail 端点行为
 
 - 按 `{id}` 路径参数查询。
 - **MUST** 过滤 `deleted_at IS NULL`。
-- 资源不存在 **MUST** 返回 `404`。
+- **MUST** 追加该资源声明的归属作用域过滤（与 `List` 同源声明）。
+- 资源不存在**或不可见** **MUST** 返回 `404`（两者同码，不泄露资源存在性）。
 
 ### Create 端点行为
 
@@ -117,12 +130,13 @@ HTTP Request
 ### Update 端点行为
 
 - `apply` 闭包接收 `(Model, &AuthUser, &RequestBody)`，返回 `ActiveModel`。
-- 按 `{id}` 先查 Model（过滤软删），不存在 → `404`。
+- 按 `{id}` 先查 Model（软删过滤 + 该资源声明的归属作用域过滤）；**未命中**（不存在**或不可见**）→ `404`。
+- **MUST** 定位成功后才执行更新（**MUST NOT** 先定位再两段式判归属——那会产生 `403` 分支，破坏「不可见一律 404」）。
 - 支持 Option 部分更新：未提供的字段保持原值。
 
 ### Delete 端点行为
 
-- 按 `{id}` 先查 Model（过滤软删），不存在 → `404`。
+- 按 `{id}` 先查 Model（软删过滤 + 该资源声明的归属作用域过滤）；**未命中**（不存在**或不可见**）→ `404`，**MUST NOT** 落到软删 / 硬删（越权删除不可逆）。
 - 默认软删（`deleted_at = now`）。
 - **MAY** 通过 `.hard_delete(true)` 切换硬删。
 - 成功返回 `200` + 被删除资源的 DTO。
@@ -170,11 +184,18 @@ HTTP Request
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/conversation/list` | 需要 | 分页查询对话，支持 `user_id` 过滤 |
-| GET | `/conversation/{id}` | 需要 | 查询单条对话 |
+| GET | `/conversation/list` | 需要 | 分页查询对话（**仅本人名下、本租户内**，作用域强制且查询参数无法覆盖） |
+| GET | `/conversation/{id}` | 需要 | 查询单条对话（归属校验：本租户 + 本人；不可见 / 不存在一律 `404`） |
 | POST | `/conversation/create` | 需要 | 创建对话 |
-| PUT | `/conversation/{id}` | 需要 | 更新对话（title / model_id / system_prompt） |
-| DELETE | `/conversation/{id}` | 需要 | 删除对话（软删） |
+| PUT | `/conversation/{id}` | 需要 | 更新对话（title / model_id / system_prompt；归属校验同上） |
+| DELETE | `/conversation/{id}` | 需要 | 删除对话（软删；归属校验同上） |
+
+> **归属校验（ADR-059）**：`/conversation` 的作用域为 `tenant_id + user_id`，在资源装配处
+> **单点声明**，由 `List` / `Detail` / `Update` / `Delete` **共用**——列表不可见的对话，
+> 详情 / 更新 / 删除同样不可见，一律返回 `404`（不以 `403` 区分「不存在」与「无权」）。
+> **不因角色豁免**：`tenant_admin` / `super_admin` 在这三个按 ID 的接口上同样只能访问
+> **本人名下**的会话（与 `/conversation/list` 的既有语义一致）。与 `/media` 的同租户管理员
+> 豁免（ADR-028）差异**显式共存**，详见 [auth-contract.md](./auth-contract.md) §5。
 
 > **创建对话不传 user_id**：`POST /conversation/create` 请求体仅含 `title` / `model_id` / `system_prompt` / `agent_id?`，不含 `user_id`——归属用户由 JWT `AuthUser.user_id` 自动填充（ADR-016）。
 >

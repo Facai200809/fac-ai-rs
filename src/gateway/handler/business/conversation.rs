@@ -2,6 +2,10 @@
 //!
 //! 路由注册通过 [`group`] 返回 `Namespace`，由 `router.rs` 挂载。
 //!
+//! **归属作用域单点声明**（ADR-059 决策 1）：`tenant_id + user_id` 只在 [`group`] 声明一次，
+//! 由 `List` / `Detail` / `Update` / `Delete` 共用——列表不可见的对话，详情 / 更新 / 删除
+//! 同样不可见（404），且不因角色豁免。
+//!
 //! create 为独立 async handler：需校验可选 `agent_id` 归属（ADR-032 决策 1），
 //! 声明式 `Create` 的同步 `make_active` 闭包无法承载异步 DB 校验，故改用 `Endpoint`。
 
@@ -11,7 +15,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use crate::gateway::error::ApiError;
 use crate::gateway::handler::endpoint::{Endpoint, NoQuery, Req};
-use crate::gateway::handler::view::{Delete, Detail, List, Update};
+use crate::gateway::handler::view::{AuthScopes, Resource};
 use crate::gateway::handler::Namespace;
 use crate::gateway::middleware::jwt::AuthUser;
 use crate::gateway::AppState;
@@ -21,15 +25,22 @@ use crate::shared::models::chat::conversation;
 use crate::shared::schema::chat::{Conversation, CreateConversationRequest, UpdateConversationRequest};
 
 /// 对话资源路由组，包含完整 CRUD。
+///
+/// **作用域单点声明**（ADR-059 决策 1）：下列 `scopes` 一处声明，由 `List` / `Detail` /
+/// `Update` / `Delete` 共用——列表不可见的对话，详情 / 更新 / 删除同样不可见（404）。
 pub fn group() -> Namespace<AppState> {
-    let list = List::<conversation::Entity, Conversation>::new()
-        .scope_tenant("tenant_id")
-        .scope_user("user_id")
+    let res = Resource::scoped(AuthScopes::tenant("tenant_id").and_user("user_id"));
+
+    let list = res
+        .list::<conversation::Entity, Conversation>()
         .description("分页查询对话列表（仅返回本人名下、本租户内的对话）");
 
-    let detail = Detail::<conversation::Entity, Conversation>::new()
-        .description("查询单条对话");
+    let detail = res
+        .detail::<conversation::Entity, Conversation>()
+        .description("查询单条对话（仅本人名下、本租户内，不可见返回 404）");
 
+    // create 不纳入作用域：归属由 auth 填充（ADR-059 决策 6），仍用自定义 Endpoint
+    //（可选 agent_id 的归属校验需要异步 DB 查询，声明式 Create 的同步闭包无法承载，ADR-032）
     let create = Endpoint::new(
         "/create",
         "POST",
@@ -37,8 +48,8 @@ pub fn group() -> Namespace<AppState> {
         |s, r| Box::pin(create_conversation(s, r)),
     );
 
-    let update =
-        Update::<conversation::Entity, UpdateConversationRequest, Conversation>::new(
+    let update = res
+        .update::<conversation::Entity, UpdateConversationRequest, Conversation>(
             |model, _auth, body| {
                 let mut active: conversation::ActiveModel = model.into();
                 if let Some(title) = &body.title {
@@ -53,9 +64,11 @@ pub fn group() -> Namespace<AppState> {
                 active
             },
         )
-        .description("更新对话");
+        .description("更新对话（仅本人名下、本租户内，不可见返回 404）");
 
-    let delete = Delete::<conversation::Entity, Conversation>::new().description("删除对话");
+    let delete = res
+        .delete::<conversation::Entity, Conversation>()
+        .description("删除对话（仅本人名下、本租户内，不可见返回 404）");
 
     Namespace::new("conversation", "对话管理接口", "/conversation")
         .endpoint(list)

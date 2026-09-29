@@ -3,23 +3,42 @@
 //! 将各资源 Namespace 统一挂载到 axum 主 Router 上，并注入共享 `AppState`。
 //! 同时合并各 Namespace 的 OpenAPI spec，挂载 Swagger UI 文档界面。
 //! 最后挂载全局 JWT 认证中间件（白名单路径放行，其余需携带有效 token）。
-//! 新增资源时，只需在 [`build_router`] 的 `namespaces` 列表中追加一项。
+//! 新增资源时，只需在 [`namespaces`] 列表中追加一项。
+//!
+//! ## 装配参数化（ADR-057 决策 6）
+//!
+//! [`build_router_with`] 是**唯一实现**，[`build_router`] 只是它的全量薄封装。
+//! 装配清单由 [`RouterAssembly`] 表达，开放面（`fac open-gateway`）用
+//! [`RouterAssembly::open_subset`]：管理面 Namespace 在该进程里**物理不存在**
+//! （不是被中间件过滤掉），这是「不挂载而非过滤」的落地方式。
+//!
+//! ## 对外开放面的唯一事实源（ADR-057 决策 4）
+//!
+//! [`OPEN_ENDPOINTS`] 是「开放了什么」的唯一定义：路由装配（经
+//! [`RouterAssembly::open_subset`] 派生的白名单）、OpenAPI 生成（[`build_openapi_open`]）、
+//! 测试断言三处都读它。新增条目等于扩大公网攻击面，须走决策流程。
 
 // selfcheck:ignore-coverage
 
+use axum::Json;
 use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
-use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
 use utoipa::OpenApi as OpenApiDerive;
+use utoipa::openapi::extensions::Extensions;
+use utoipa::openapi::path::{PathItem, PathsMap};
+use utoipa::openapi::{InfoBuilder, OpenApiBuilder};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::gateway::handler::business::{
-    agent, auth, chat, conversation, group, llm, log, mcp, media, memory, message, skill, tenant,
-    upload, user,
-};
 use crate::gateway::handler::Namespace;
+use crate::gateway::handler::business::{
+    agent, app_key, auth, chat, conversation, group, llm, log, mcp, media, memory, message, skill,
+    tenant, upload, user,
+};
 use crate::gateway::middleware::auth::role_auth;
 use crate::gateway::middleware::jwt::jwt_auth;
+use crate::gateway::middleware::tenant_key::tenant_key_auth;
 use crate::gateway::AppState;
 use crate::shared::schema::agui::RunAgentInput;
 use crate::shared::schema::chat::{
@@ -31,15 +50,139 @@ use crate::shared::schema::skill::{
     SkillApiDTO, SkillImportAcceptResponse, SkillPreviewResponse,
 };
 
-/// 构建 gateway 主 Router。
+// ── 对外开放面（ADR-057 决策 4）──
+
+/// 开放子集清单（ADR-057 决策 4 的**唯一事实源**）。
 ///
-/// 依次挂载各资源路由组，合并 OpenAPI 文档并挂载 Swagger UI，
-/// 应用中间件链，最后注入共享 `AppState`。
-/// 返回的 Router 已绑定状态，可直接用于 `axum::serve`。
+/// 路径为**不含 `/open/v1` 前缀**的形式，与进程内实际路由一致。
+/// 路由装配、OpenAPI 生成、测试断言三处都读它——「开放了什么」只有一个地方可改。
+///
+/// ⚠️ 本清单即「对外开放面」的定义。新增条目等于扩大公网攻击面，须走决策流程。
+pub const OPEN_ENDPOINTS: &[(&str, &str)] = &[
+    ("POST", "/conversation/create"), // 会话管理（决策 4）
+    ("GET", "/conversation/list"),
+    ("GET", "/conversation/{id}"), // 详情：依赖 ADR-059 的归属校验（决策 10）
+    ("POST", "/chat"),             // 对话主链路
+    ("GET", "/chat/stream"),
+    ("POST", "/chat/stop"),
+    ("GET", "/media/{conversation_id}/{*path}"), // 产物下载（决策 4）
+    ("POST", "/upload/{conversation_id}"),       // 文件上传（决策 4）
+];
+
+/// `/conversation` 的端点白名单（从 [`OPEN_ENDPOINTS`] 派生，剥掉 Namespace 前缀）。
+///
+/// 不手写第二份清单：白名单若另写一份，「开放了什么」就出现两个可改点，
+/// 且两者漂移时（多开放一个端点）不会有任何编译或测试提示。
+fn conversation_whitelist() -> Vec<(&'static str, &'static str)> {
+    const PREFIX: &str = "/conversation";
+    OPEN_ENDPOINTS
+        .iter()
+        .filter_map(|(method, path)| {
+            (*path)
+                .strip_prefix(PREFIX)
+                .map(|rest| (*method, rest))
+        })
+        .collect()
+}
+
+/// 路径归一化：消除「路由通配符写法」与「OpenAPI 路径参数写法」的差异。
+///
+/// `/media/{conversation_id}/{*path}`（axum 0.8 通配段）与
+/// `/media/{conversation_id}/{path}`（OpenAPI path 参数）指向同一端点，
+/// 比对与过滤前统一剥掉 `*`。不做归一化的后果不是报错，而是**静默丢文档**
+/// （过滤不中 → spec 里没有 `/media` 条目）。
+pub(crate) fn normalize_route_path(p: &str) -> String {
+    p.replace("{*", "{")
+}
+
+// ── 装配配置 ──
+
+/// 路由装配配置（ADR-057 决策 6：把装配参数化，而非新增一个函数照抄一遍）。
+///
+/// 用 `Vec` 而非 `HashSet`：装配清单需要**可打印、可断言、稳定有序**（测试要逐条比对），
+/// 且数量是个位数——`HashSet` 的查找优势毫无价值，却丢掉确定性。
+#[derive(Clone, Debug)]
+pub struct RouterAssembly {
+    /// 挂载的 Namespace 子集；`None` = 全部（[`namespaces`] 的结果，并经 `endpoint_whitelist` 过滤）
+    pub namespaces: Option<Vec<Namespace<AppState>>>,
+    /// 每个 Namespace 的端点白名单：`(namespace 路径前缀, [(method, path)])`；
+    /// 未列出的 Namespace 全部端点都挂载
+    pub endpoint_whitelist: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+    /// 是否挂 `/chat` `/chat/stop` `/chat/stream`
+    pub chat: bool,
+    /// 是否挂 `/chat/health`。
+    ///
+    /// 与 `chat` 分开：它是**内部前端心跳探测**端点（ADR-057 决策 4 的开放清单不含它）。
+    /// 开放面需要的是独立健康检查（见 [`build_open_router`] 的 `/open/v1/health`），
+    /// 二者合一会导致「探测端点需要携带 key」，运维监控反而更差。
+    pub chat_health: bool,
+    /// 是否挂 `/skill/upload` `/skill/preview`（skill multipart 组）
+    pub skill_multipart: bool,
+    /// 是否挂 `/upload/{conversation_id}`（用户文件上传）
+    pub user_upload: bool,
+    /// 是否挂 `/agent/{id}/skills` `/agent/{id}/mcps`
+    pub agent_extras: bool,
+    /// 是否挂 `/media/{conversation_id}/{*path}`
+    pub media: bool,
+    /// 是否挂 `/models`
+    pub models: bool,
+    /// 是否挂 Swagger UI + `/api-docs/openapi.json`
+    pub swagger: bool,
+    /// 是否挂全局中间件（`jwt_auth` + `role_auth`）
+    pub global_auth_layer: bool,
+}
+
+impl RouterAssembly {
+    /// 全量装配（与参数化改造前的 `build_router` 行为逐字一致）。
+    pub fn full() -> Self {
+        Self {
+            namespaces: None,
+            endpoint_whitelist: Vec::new(),
+            chat: true,
+            chat_health: true,
+            skill_multipart: true,
+            user_upload: true,
+            agent_extras: true,
+            media: true,
+            models: true,
+            swagger: true,
+            global_auth_layer: true,
+        }
+    }
+
+    /// 开放子集装配（ADR-057 决策 4 的清单）。
+    ///
+    /// `global_auth_layer = false`：开放面用**独立认证中间件**（`tenant_key_auth`），
+    /// 不落进既有 JWT 层。`swagger = false`：把接口地图挂到公网等于给扫描者导航。
+    pub fn open_subset() -> Self {
+        Self {
+            namespaces: Some(vec![conversation::group()]),
+            endpoint_whitelist: vec![("/conversation", conversation_whitelist())],
+            chat: true,
+            chat_health: false,
+            skill_multipart: false,
+            user_upload: true,
+            agent_extras: false,
+            media: true,
+            models: false,
+            swagger: false,
+            global_auth_layer: false,
+        }
+    }
+}
+
+/// 构建 gateway 主 Router（内部通道，行为与参数化改造前一致）。
+///
+/// 保留为薄封装：既有调用点与既有测试无需改动，降低回归面。
 pub fn build_router(state: AppState) -> Router {
-    // 合并 OpenAPI 文档（先借用 namespaces 生成 spec，再消费做路由注册）
-    let namespaces = namespaces();
-    let openapi = build_openapi(&namespaces);
+    build_router_with(state, RouterAssembly::full())
+}
+
+/// 按装配配置构建 Router（开放子集与内部面共用同一实现）。
+pub fn build_router_with(state: AppState, assembly: RouterAssembly) -> Router {
+    let namespaces = select_namespaces(&assembly);
+    // swagger 关闭时不生成 spec——开放面不需要，且生成有成本
+    let openapi = assembly.swagger.then(|| build_openapi(&namespaces));
 
     // 注册路由
     let mut router: Router<AppState> = Router::new();
@@ -51,70 +194,123 @@ pub fn build_router(state: AppState) -> Router {
     // POST /chat：AG-UI 协议入口——写 PG 队列 + 返回 JSON 受理响应（纯触发，ADR-026）
     // POST /chat/stop：协作式停止 run（ADR-025）——幂等 JSON 受理响应
     // GET /chat/stream：会话事件流订阅（SSE，conversation_id 必填，ADR-026）
-    // GET /chat/health：chat 端点可用性探测
-    router = router
-        .route("/chat", axum::routing::post(chat::chat_run))
-        .route("/chat/stop", axum::routing::post(chat::chat_stop))
-        .route("/chat/stream", axum::routing::get(chat::chat_stream))
-        .route("/chat/health", axum::routing::get(chat::chat_health));
+    // GET /chat/health：chat 端点可用性探测（仅内部面）
+    if assembly.chat {
+        router = router
+            .route("/chat", post(chat::chat_run))
+            .route("/chat/stop", post(chat::chat_stop))
+            .route("/chat/stream", get(chat::chat_stream));
+    }
+    if assembly.chat_health {
+        router = router.route("/chat/health", get(chat::chat_health));
+    }
 
-    // multipart/form-data 独立路由（不走 Endpoint 框架）：技能 upload / preview + 用户文件 upload。
-    // 注意：axum 的 Multipart 提取器会在 with_limited_body() 处应用 DefaultBodyLimit，默认上限 2MB，
-    // 上传达较大的 zip/技能包时会因超限在 field.bytes() 处报 "Error parsing `multipart/form-data` request"。
-    // 故这三个 multipart 路由统一抬高 body 上限（仅作用于本子路由，不影响聊天/JSON 等其余路由）。
-    // skill 的 enable / disable / visibility / create / update 均已回归框架，由 /skill Namespace 自动注册。
-    let multipart_router = Router::new()
-        .route("/skill/upload", axum::routing::post(skill::upload_skill))
-        .route("/skill/preview", axum::routing::post(skill::preview_skill))
-        // ADR-053：POST /upload/{conversation_id} 上传文件到会话工作空间 uploads/ 目录，
-        // 返回 workspace 相对路径供 chat file 块引用
-        .route(
-            "/upload/{conversation_id}",
-            axum::routing::post(upload::upload_file),
-        )
-        .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024));
-    router = router.merge(multipart_router);
+    // multipart/form-data 独立路由（不走 Endpoint 框架），两段**分开挂载**：
+    // - skill 组：/skill/upload + /skill/preview（技能上传，开放面不暴露）
+    // - user 组：/upload/{conversation_id}（用户文件上传，开放面暴露）
+    // 拆开是必需的：若不拆，开放面要么连技能上传一起暴露，要么丢掉 100MB 上限
+    // （用户上传大文件会因 2MB 默认上限失败）。
+    if assembly.skill_multipart {
+        router = router.merge(skill_multipart_router());
+    }
+    if assembly.user_upload {
+        router = router.merge(user_upload_router());
+    }
 
     // agent 独立路由：仅 /agent/{id}/skills 与 /agent/{id}/mcps（返回 Vec 顶层列表，
     // 框架 Res 泛型不直接支持 Vec 顶层返回）。get_def / bind / unbind 均已回归框架。
-    router = router
-        .route(
-            "/agent/{id}/skills",
-            axum::routing::get(agent::list_agent_skills),
-        )
-        .route(
-            "/agent/{id}/mcps",
-            axum::routing::get(agent::list_agent_mcps),
-        );
+    if assembly.agent_extras {
+        router = router
+            .route(
+                "/agent/{id}/skills",
+                get(agent::list_agent_skills),
+            )
+            .route(
+                "/agent/{id}/mcps",
+                get(agent::list_agent_mcps),
+            );
+    }
 
     // media 独立路由（产物文件下载，不经过 Endpoint 框架；`{*path}` 为 axum 0.8 通配段）
     // ADR-028 Q1：GET /media/{conversation_id}/{*path} 直读 conversation workspace 文件
-    router = router.route(
-        "/media/{conversation_id}/{*path}",
-        axum::routing::get(media::get_media),
-    );
-
-    // 注：/upload/{conversation_id}（ADR-053）已并入上方 multipart_router 以统一抬高 body 上限。
+    if assembly.media {
+        router = router.route(
+            "/media/{conversation_id}/{*path}",
+            get(media::get_media),
+        );
+    }
 
     // llm 独立路由：GET /models（登录用户可见的三字段精简列表，不走 /llm 超管前缀，
     // 避免最小暴露被超管白名单误挡；返回 Vec 顶层列表，不在 /llm Namespace 挂载）
-    router = router.route("/models", axum::routing::get(llm::list_model_options));
+    if assembly.models {
+        router = router.route("/models", get(llm::list_model_options));
+    }
 
     // Swagger UI 文档界面（/swagger-ui）+ OpenAPI JSON（/api-docs/openapi.json）
-    let swagger = SwaggerUi::new("/swagger-ui")
-        .url("/api-docs/openapi.json", openapi);
-    let router = router.merge(swagger);
+    if let Some(openapi) = openapi {
+        router = router.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", openapi));
+    }
 
     // 全局中间件链（外 → 内）：JWT 认证 → 角色鉴权 → handler
     // jwt_auth 验签后注入 AuthUser，role_auth 基于 AuthUser.role 做路径级权限控制
-    let router = router.layer(from_fn(role_auth));
-    let router = router.layer(from_fn_with_state(state.clone(), jwt_auth));
+    if assembly.global_auth_layer {
+        router = router.layer(from_fn(role_auth));
+        router = router.layer(from_fn_with_state(state.clone(), jwt_auth));
+    }
     router.with_state(state)
+}
+
+/// skill multipart 组（`/skill/upload` + `/skill/preview`），独立 body 上限。
+///
+/// 注：axum 的 Multipart 提取器会在 `with_limited_body()` 处应用 DefaultBodyLimit，
+/// 默认上限 2MB，上传达较大的 zip/技能包时会因超限在 `field.bytes()` 处报
+/// "Error parsing `multipart/form-data` request"，故本子路由抬高 body 上限。
+fn skill_multipart_router() -> Router<AppState> {
+    Router::new()
+        .route("/skill/upload", post(skill::upload_skill))
+        .route("/skill/preview", post(skill::preview_skill))
+        .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024))
+}
+
+/// 用户文件上传（`/upload/{conversation_id}`），独立 body 上限。
+///
+/// ADR-053：上传文件到会话工作空间 `uploads/` 目录，返回 workspace 相对路径供 chat file 块引用。
+/// 上限与 skill 组同为 100MB（用户文件上传本就可能大于 2MB，ADR-053 已确认的现状）。
+fn user_upload_router() -> Router<AppState> {
+    Router::new()
+        .route("/upload/{conversation_id}", post(upload::upload_file))
+        .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024))
+}
+
+/// 按装配配置选取 Namespace 列表（并施加端点白名单）。
+///
+/// 端点白名单以 **Namespace 路径前缀** 为键：未列出的 Namespace 全量挂载。
+///
+/// `pub(crate)`：`src/test/unit/router_assembly.rs` 需要直接对「选了哪些 Namespace、
+/// 各自剩下哪些端点」做静态断言（比构造完整 Router 更精确，且不需要活体 DB）。
+pub(crate) fn select_namespaces(assembly: &RouterAssembly) -> Vec<Namespace<AppState>> {
+    let base: Vec<Namespace<AppState>> = match &assembly.namespaces {
+        Some(ns) => ns.clone(),
+        None => namespaces(),
+    };
+    base.into_iter()
+        .map(|ns| {
+            let prefix = ns.path_prefix;
+            match assembly
+                .endpoint_whitelist
+                .iter()
+                .find(|(p, _)| *p == prefix)
+            {
+                Some((_, routes)) => ns.only(routes.as_slice()),
+                None => ns,
+            }
+        })
+        .collect()
 }
 
 /// 所有资源路由组（集中声明，便于同步维护路由与 OpenAPI 文档）。
 ///
-/// 抽出为独立函数，供 [`build_router`] 与 CLI `gen-doc` 子命令复用，
+/// 抽出为独立函数，供 [`build_router_with`] 与 CLI `gen-doc` 子命令复用，
 /// 避免路由清单在多处重复声明。
 pub fn namespaces() -> Vec<Namespace<AppState>> {
     vec![
@@ -131,8 +327,171 @@ pub fn namespaces() -> Vec<Namespace<AppState>> {
         mcp::group(),
         agent::group(),
         llm::group(),
+        // 租户 key 管理（ADR-057 决策 13）。必须登记在此，否则 `/app-key` 只是
+        // 「Type 系统里存在、Router 上不存在」——路由不会自动挂载。
+        app_key::group(),
     ]
 }
+
+// ── 开放网关 Router（ADR-057 决策 3 / 4 / 6）──
+
+/// 构建开放网关 Router（`fac open-gateway` 专用）。
+///
+/// 结构（外 → 内）：
+/// ```text
+/// /open/v1                                  ← 独立前缀（决策 3）
+/// ├── /health                                ← 免鉴权（在鉴权层之外）
+/// └──（以下全部经 tenant_key_auth）
+///     ├── /conversation/{create,list,{id}}   ← 复用 conversation::group().only(...)
+///     ├── /chat  /chat/stop  /chat/stream    ← 复用 chat handler（不含 /chat/health）
+///     ├── /media/{conversation_id}/{*path}   ← 复用 media handler
+///     └── /upload/{conversation_id}          ← 复用 upload handler（独立 body 上限）
+/// ```
+///
+/// **管理面在此进程内物理不存在**（决策 6）：`RouterAssembly::open_subset()` 只给出
+/// conversation 的 3 个端点，`/user` `/llm` `/skill` `/tenant` `/mcp` `/group` `/app-key`
+/// 的 handler 未被链接进该 Router。
+///
+/// `role_auth` 仍保留（决策 6）：外部身份恒 `role = User`，而 `/open/v1/*` 不以任何
+/// 白名单前缀开头 → 恒放行，日常零成本；它的价值是将来若有人误把管理面 Namespace
+/// 加进开放子集，`/user` 这类路径会在路径层被拦。**这是成本为零的兜底，不是冗余。**
+pub fn build_open_router(state: AppState) -> Router {
+    // 业务子集：不带全局 JWT 层、不带 Swagger
+    let business = build_router_with(state.clone(), RouterAssembly::open_subset())
+        // layer 顺序（外 → 内）：tenant_key_auth 先注入 AuthUser，role_auth 再据此判定
+        .layer(from_fn(role_auth))
+        .layer(from_fn_with_state(state.clone(), tenant_key_auth));
+
+    // 健康检查必须在鉴权层**之外**：先对业务路由施加 layer，再 merge 一个裸的检查路由。
+    // 若把 /health 放进同一 Router 再 layer，探测就需要携带 key——运维监控得管 key 分发，
+    // 且 key 泄露面扩大。
+    let health = Router::new()
+        .route("/health", get(open_health))
+        .with_state(state);
+
+    Router::new().nest("/open/v1", business.merge(health))
+}
+
+/// 开放面健康检查（`GET /open/v1/health`，不鉴权）。
+///
+/// 独立于 `/chat/health`（决策 4 的开放清单不含后者）；响应体不含版本号、
+/// 依赖状态等任何内部信息——公网端点不提供指纹。
+async fn open_health() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+/// 生成开放子集 OpenAPI（路径带 `/open/v1` 前缀，交付外部平台）。
+///
+/// 与 [`build_open_router`] 的**实际路由逐条对应**——这是本函数存在的唯一理由：
+/// 交付给外部平台的 spec 若与实际路径不一致，集成方按文档调必失败。
+///
+/// 做法：生成全量 spec 后按 [`OPEN_ENDPOINTS`]（归一化 + 前缀）过滤 paths——
+/// **按 operation 粒度**过滤，因为同一路径可能挂着未开放的 operation
+/// （`/conversation/{id}` 上同时是 GET 详情与 PUT/DELETE）。
+/// 鉴权元数据改写为 `x-auth: "tenant_key"`：开放面**不认 bearer JWT**，
+/// 沿用全量的 `bearer_jwt` 标注会把集成方引向错误的认证方式。
+pub fn build_openapi_open() -> utoipa::openapi::OpenApi {
+    let mut openapi = build_openapi(&namespaces());
+
+    // 目标集合：(方法, 带前缀路径)
+    let wanted: Vec<(String, String)> = OPEN_ENDPOINTS
+        .iter()
+        .map(|(method, path)| {
+            (
+                method.to_string(),
+                format!("/open/v1{}", normalize_route_path(path)),
+            )
+        })
+        .collect();
+
+    let mut filtered: PathsMap<String, PathItem> = PathsMap::new();
+    let mut kept_tags: Vec<String> = Vec::new();
+
+    for (path, item) in openapi.paths.paths.iter_mut() {
+        let target = format!("/open/v1{}", path.as_str());
+        let mut kept = PathItem::default();
+        let mut any = false;
+
+        for (method, op) in method_operations(item) {
+            let Some(op) = op else { continue };
+            if !wanted.iter().any(|(m, p)| m == method && *p == target) {
+                continue;
+            }
+            set_operation(&mut kept, method, op.clone());
+            any = true;
+            if let Some(tags) = &op.tags {
+                for tag in tags {
+                    if !kept_tags.contains(tag) {
+                        kept_tags.push(tag.clone());
+                    }
+                }
+            }
+        }
+
+        if any {
+            filtered.insert(target, kept);
+        }
+    }
+
+    openapi.paths.paths = filtered;
+
+    // 只保留开放面用到的 tag，避免交付文档出现 /llm、/tenant 等无关分组
+    if let Some(tags) = openapi.tags.take() {
+        openapi.tags = Some(
+            tags.into_iter()
+                .filter(|t| kept_tags.contains(&t.name))
+                .collect(),
+        );
+    }
+
+    // 鉴权元数据改写为租户 key 通道（开放面不认 bearer JWT）
+    for item in openapi.paths.paths.values_mut() {
+        for (_, op) in method_operations(item) {
+            let Some(op) = op else { continue };
+            op.extensions
+                .get_or_insert_with(Extensions::default)
+                .insert("x-auth".to_string(), serde_json::json!("tenant_key"));
+            op.security = None;
+        }
+    }
+
+    openapi
+}
+
+/// 列出 `PathItem` 上的全部 operation（方法名 + 可变引用）。
+///
+/// 抽为函数是因为「遍历 8 个方法字段」这件事在过滤与改写两处都要做，
+/// 散开写容易漏掉某个方法（漏掉即静默丢操作）。
+/// 八个 `as_mut()` 是**同结构体不同字段**的借用，借阅检查器可分离处理，不冲突。
+fn method_operations(
+    item: &mut PathItem,
+) -> [(&'static str, Option<&mut utoipa::openapi::path::Operation>); 8] {
+    [
+        ("GET", item.get.as_mut()),
+        ("PUT", item.put.as_mut()),
+        ("POST", item.post.as_mut()),
+        ("DELETE", item.delete.as_mut()),
+        ("PATCH", item.patch.as_mut()),
+        ("OPTIONS", item.options.as_mut()),
+        ("HEAD", item.head.as_mut()),
+        ("TRACE", item.trace.as_mut()),
+    ]
+}
+
+/// 把 `op` 写入 `item` 的对应方法字段。
+fn set_operation(item: &mut PathItem, method: &str, op: utoipa::openapi::path::Operation) {
+    match method {
+        "GET" => item.get = Some(op),
+        "PUT" => item.put = Some(op),
+        "POST" => item.post = Some(op),
+        "DELETE" => item.delete = Some(op),
+        "PATCH" => item.patch = Some(op),
+        "OPTIONS" => item.options = Some(op),
+        "HEAD" => item.head = Some(op),
+        _ => item.trace = Some(op),
+    }
+}
+
 
 /// 合并所有 Namespace 的 OpenAPI 文档为一份完整的 spec。
 ///
@@ -163,6 +522,14 @@ pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::Ope
     // 附加鉴权元数据（ADR-029 方案 A，纯追加：x-auth / security / securitySchemes；
     // Swagger UI 与既有消费者零影响；MCP 侧纯读 spec 即可返回鉴权要求）
     crate::gateway::spec_auth::annotate_auth(openapi)
+}
+
+/// 按装配配置生成 OpenAPI（全量与子集共用入口）。
+///
+/// 与 [`build_openapi`] 的差别只是「从哪来 Namespace 清单」——装配参数化后，
+/// 在线 Swagger 与离线 `gen-doc` 走同一份过滤逻辑，避免「文档说的」与「实际挂的」漂移。
+pub fn build_openapi_for(assembly: &RouterAssembly) -> utoipa::openapi::OpenApi {
+    build_openapi(&select_namespaces(assembly))
 }
 
 // ── /chat 端点的 OpenAPI 文档（JSON 受理响应 / SSE 流式响应，不接入 Namespace 框架）──

@@ -11,6 +11,9 @@
 //! - 分页（List 自动提取 page / per_page）
 //! - 字段投影（DTO `From<Model>` 自动转换）
 //! - NotFound 判定 + 软删/硬删策略（Delete 默认软删）
+//! - 归属作用域（[`AuthScopes`]）：同一资源的作用域**单点声明**，由 `List` / `Detail` /
+//!   `Update` / `Delete` 共用——列表不可见的资源，按 ID 亦不可见（返回 404），
+//!   且不因角色豁免（ADR-059）
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -18,9 +21,12 @@ use std::sync::Arc;
 
 // selfcheck:ignore-coverage
 // 声明式 CRUD View 生成器：泛型 + axum/utoipa/sea-orm 框架胶水，依赖活体 DB 与
-// 请求构造（Endpoint 集成层），无可测纯逻辑（其行为由 handler 集成测试间接覆盖）
+// 请求构造（Endpoint 集成层），无可测纯逻辑（其行为由 handler 集成测试间接覆盖；
+// 作用域折算的纯逻辑覆盖在 src/test/unit/resource_scope.rs）
 // selfcheck:ignore-contract
-// 本次变更仅为豁免注释，View 生成器 API 结构未变（api-contract 已覆盖既有端点）
+// 本文件是框架层（View 生成器），不是对外 API 契约的承载点——端点的请求/响应结构与
+// 路由由各资源 DTO + spec/api-contract.md 描述。本次「详情/更新/删除与列表作用域对齐」
+// 的行为变化已同步至 spec/auth-contract.md §5 与 spec/api-contract.md（ADR-059）
 
 use futures::future::BoxFuture;
 use sea_orm::{ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter};
@@ -106,6 +112,159 @@ macro_rules! active_from_body_tenant {
 pub(crate) use active_from_body;
 pub(crate) use active_from_body_tenant;
 
+// ── 作用域声明 ──
+
+/// 作用域字段的取值来源：从当前登录用户的身份字段取值。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthScope {
+    /// 取 `auth.tenant_id`
+    TenantId,
+    /// 取 `auth.user_id`
+    UserId,
+}
+
+/// 资源归属作用域声明：一组 `(字段, 取值来源)`。
+///
+/// **单点声明**：同一资源的作用域只在资源装配处声明一次，由 `List` / `Detail` /
+/// `Update` / `Delete` 共用（ADR-059 决策 1）。禁止各 View 各自声明。
+///
+/// 「无归属作用域」必须显式写成 [`AuthScopes::none`]——这是该资源的**意图**，
+/// 而不是漏配（ADR-059 决策 4）。`items` 保持私有，外部无法伪造已声明的作用域。
+#[derive(Clone, Debug, Default)]
+pub struct AuthScopes {
+    items: Vec<(String, AuthScope)>,
+}
+
+impl AuthScopes {
+    /// 显式声明「该资源无归属作用域」——**这是有意为之，不是遗漏**（ADR-059 决策 4）。
+    pub fn none() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    /// 按当前租户过滤指定字段（字段名同 Entity Column 的 snake_case 名）。
+    pub fn tenant(field: &'static str) -> Self {
+        Self {
+            items: vec![(field.to_string(), AuthScope::TenantId)],
+        }
+    }
+
+    /// 按当前登录用户过滤指定字段（字段名同 Entity Column 的 snake_case 名）。
+    pub fn user(field: &'static str) -> Self {
+        Self {
+            items: vec![(field.to_string(), AuthScope::UserId)],
+        }
+    }
+
+    /// 链式追加租户过滤（与 [`Self::tenant`] 等价，用于组合多个字段）。
+    pub fn and_tenant(mut self, field: &'static str) -> Self {
+        self.items.push((field.to_string(), AuthScope::TenantId));
+        self
+    }
+
+    /// 链式追加用户过滤（与 [`Self::user`] 等价，用于组合多个字段）。
+    pub fn and_user(mut self, field: &'static str) -> Self {
+        self.items.push((field.to_string(), AuthScope::UserId));
+        self
+    }
+
+    /// 是否未声明任何作用域。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// 折算为查询过滤条件：`(字段, 取值来源)` → `FilterItem`（EQ，值取自身份）。
+    ///
+    /// **全项目唯一的「作用域 → SQL 条件」转换点**；各处一律复用，禁止自行拼 `FilterItem`
+    /// （`coding-rule.md` §8）。声明顺序即条件顺序，保证同一资源改造前后 SQL 一致。
+    pub(crate) fn to_filters(&self, auth: &AuthUser) -> Vec<FilterItem> {
+        self.items
+            .iter()
+            .map(|(field, scope)| {
+                let value = match scope {
+                    AuthScope::TenantId => auth.tenant_id,
+                    AuthScope::UserId => auth.user_id,
+                };
+                FilterItem {
+                    field: field.clone(),
+                    func: FilterFunc::EQ,
+                    value: Some(FilterValue::Int(value)),
+                }
+            })
+            .collect()
+    }
+}
+
+// ── 资源级组合器 ──
+
+/// 同一资源的 CRUD View 构造器：四类 View 从同一份作用域派生。
+///
+/// 这是「作用域单点声明、各 View 共用」的**结构性保证**——`List` / `Detail` /
+/// `Update` / `Delete` 的 `with_scopes` 为模块内私有，外部只能经本类型构造，
+/// 因而无法给同一资源的 `List` 与 `Detail` 配出不同作用域（ADR-059 理由 2）。
+///
+/// `Create` 不在其中：其归属由 `auth` 填充，不存在「按 ID 访问他人资源」的入口
+/// （ADR-059 决策 6）。
+#[derive(Clone, Default)]
+pub struct Resource {
+    scopes: AuthScopes,
+}
+
+impl Resource {
+    /// 无归属作用域的资源（显式声明意图，见 [`AuthScopes::none`]）。
+    pub fn unscoped() -> Self {
+        Self {
+            scopes: AuthScopes::none(),
+        }
+    }
+
+    /// 带归属作用域的资源。
+    pub fn scoped(scopes: AuthScopes) -> Self {
+        Self { scopes }
+    }
+
+    /// 只读访问本资源的作用域（供测试核对）。
+    pub fn scopes(&self) -> &AuthScopes {
+        &self.scopes
+    }
+
+    /// 分页列表 View（作用域由本资源注入）。
+    pub fn list<E, Dto>(&self) -> List<E, Dto>
+    where
+        E: EntityTrait,
+    {
+        List::with_scopes(self.scopes.clone())
+    }
+
+    /// 全量列表 View（作用域由本资源注入）。
+    pub fn all<E, Dto>(&self) -> All<E, Dto>
+    where
+        E: EntityTrait,
+    {
+        All::with_scopes(self.scopes.clone())
+    }
+
+    /// 详情 View（作用域由本资源注入）。
+    pub fn detail<E, Dto>(&self) -> Detail<E, Dto> {
+        Detail::with_scopes(self.scopes.clone())
+    }
+
+    /// 更新 View（`apply` 闭包语义不变，作用域由本资源注入）。
+    pub fn update<E, B, Dto>(
+        &self,
+        apply: impl Fn(E::Model, &AuthUser, &B) -> E::ActiveModel + Send + Sync + 'static,
+    ) -> Update<E, B, Dto>
+    where
+        E: EntityTrait,
+    {
+        Update::with_scopes(self.scopes.clone(), apply)
+    }
+
+    /// 删除 View（默认软删；`hard_delete` 语义不变，作用域由本资源注入）。
+    pub fn delete<E, Dto>(&self) -> Delete<E, Dto> {
+        Delete::with_scopes(self.scopes.clone())
+    }
+}
+
 // ── List ──
 
 /// 分页列表 View（GET）。
@@ -125,50 +284,27 @@ where
     pub description: &'static str,
     /// 可过滤字段白名单（同时用于 OpenAPI 生成和运行时解析）
     filter_fields: Vec<&'static str>,
-    /// 强制按当前认证用户追加的等值过滤（`(字段, 取值来源)`），查询参数无法覆盖
-    auth_scopes: Vec<(String, AuthScope)>,
+    /// 归属作用域（由 [`Resource`] 在资源装配处单点声明后注入）
+    scopes: AuthScopes,
     _phantom: PhantomData<(E, Dto)>,
-}
-
-/// 列表强制 scope 的取值来源：从当前登录用户的身份字段取值。
-#[derive(Clone)]
-enum AuthScope {
-    /// `auth.tenant_id`
-    TenantId,
-    /// `auth.user_id`
-    UserId,
 }
 
 impl<E, Dto> List<E, Dto>
 where
     E: EntityTrait,
 {
-    /// 创建 List View，默认路径 `/list`。
-    pub fn new() -> Self {
+    /// **无默认构造**：作用域必须显式声明（`AuthScopes::none()` 表示有意不加）。
+    ///
+    /// 模块内可见：外部只能经 [`Resource`] 构造，从而绕不过「同一资源共用一份作用域」
+    /// 的约束（ADR-059 理由 2）。
+    fn with_scopes(scopes: AuthScopes) -> Self {
         Self {
             path: "/list",
             description: "分页查询列表",
             filter_fields: Vec::new(),
-            auth_scopes: Vec::new(),
+            scopes,
             _phantom: PhantomData,
         }
-    }
-
-    /// 强制按当前登录用户的 `user_id` 过滤指定字段（查询参数无法覆盖）。
-    ///
-    /// 适用于"只能看到自己名下资源"的列表，如对话列表。字段名需与 Entity Column
-    /// 的 snake_case 名称一致。
-    pub fn scope_user(mut self, field: &'static str) -> Self {
-        self.auth_scopes.push((field.to_string(), AuthScope::UserId));
-        self
-    }
-
-    /// 强制按当前登录用户的 `tenant_id` 过滤指定字段（查询参数无法覆盖）。
-    ///
-    /// 适用于"仅本租户可见"的列表，与 [`All`] 的默认租户隔离语义一致。
-    pub fn scope_tenant(mut self, field: &'static str) -> Self {
-        self.auth_scopes.push((field.to_string(), AuthScope::TenantId));
-        self
     }
 
     /// 设置可过滤字段白名单。
@@ -194,15 +330,6 @@ where
     }
 }
 
-impl<E, Dto> Default for List<E, Dto>
-where
-    E: EntityTrait,
-{
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<E, Dto> Clone for List<E, Dto>
 where
     E: EntityTrait,
@@ -212,7 +339,7 @@ where
             path: self.path,
             description: self.description,
             filter_fields: self.filter_fields.clone(),
-            auth_scopes: self.auth_scopes.clone(),
+            scopes: self.scopes.clone(),
             _phantom: PhantomData,
         }
     }
@@ -225,14 +352,24 @@ where
     E::Column: ColumnTrait + std::str::FromStr,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    // 路由元数据（ADR-057 决策 4）：`Namespace::only()` 按 (method, path) 挑端点，
+    // 声明式 View 也在此过滤范围内（如 conversation 的 /list 属开放子集）。
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
         let filter_fields = self.filter_fields.clone();
-        let auth_scopes = self.auth_scopes.clone();
+        let scopes = self.scopes.clone();
         let handler = move |state: AppState,
                             req: Req<NoBody, HashMap<String, String>>|
               -> BoxFuture<'static, Result<PaginatedResult<Vec<Dto>>, ApiError>> {
             let filter_fields = filter_fields.clone();
-            let auth_scopes = auth_scopes.clone();
+            let scopes = scopes.clone();
             Box::pin(async move {
                 let params = req.query();
 
@@ -251,18 +388,11 @@ where
                 // 用 eq_query 智能推断值类型，避免 bigint 列触发 `bigint = text` 错误
                 let mut filters = vec![FilterItem::is_null("deleted_at")];
 
-                // 强制按当前登录用户 scope（查询参数无法覆盖），保证列表只会返回本人名下资源
+                // 强制按当前登录用户 scope（查询参数无法覆盖），保证列表只会返回本人名下资源；
+                // 空作用域（AuthScopes::none）时完全跳过，SQL 与改造前逐字一致
                 let auth = req.auth()?;
-                for (field, scope) in &auth_scopes {
-                    let value = match scope {
-                        AuthScope::TenantId => auth.tenant_id,
-                        AuthScope::UserId => auth.user_id,
-                    };
-                    filters.push(FilterItem {
-                        field: field.clone(),
-                        func: FilterFunc::EQ,
-                        value: Some(FilterValue::Int(value)),
-                    });
+                if !scopes.is_empty() {
+                    filters.extend(scopes.to_filters(auth));
                 }
 
                 for field in &filter_fields {
@@ -299,6 +429,14 @@ where
     Dto: ToSchema + Serialize + Send + Sync + 'static,
     PaginatedResult<Vec<Dto>>: ToSchema,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let full_path = format!("{path_prefix}{}", self.path);
 
@@ -379,6 +517,10 @@ where
 /// 全量列表 View（GET）。
 ///
 /// 同 [`List`] 但不分页，返回全部匹配记录。适合数据量可控的场景。
+///
+/// **归属作用域必须由调用方显式声明**（`Resource::scoped(...)`）：改造前本 View 会
+/// 无条件追加 `tenant_id` 过滤，现改为由 [`AuthScopes`] 决定（ADR-059）。启用前
+/// 必须显式声明 `AuthScopes::tenant("tenant_id")`，否则不产生任何租户隔离。
 pub struct All<E, Dto>
 where
     E: EntityTrait,
@@ -386,6 +528,8 @@ where
     pub path: &'static str,
     pub description: &'static str,
     filter_fields: Vec<&'static str>,
+    /// 归属作用域（由 [`Resource`] 在资源装配处单点声明后注入）
+    scopes: AuthScopes,
     _phantom: PhantomData<(E, Dto)>,
 }
 
@@ -393,12 +537,15 @@ impl<E, Dto> All<E, Dto>
 where
     E: EntityTrait,
 {
-    /// 创建 All View，默认路径 `/all`。
-    pub fn new() -> Self {
+    /// **无默认构造**：作用域必须显式声明（`AuthScopes::none()` 表示有意不加）。
+    ///
+    /// 模块内可见：外部只能经 [`Resource`] 构造。
+    fn with_scopes(scopes: AuthScopes) -> Self {
         Self {
             path: "/all",
             description: "查询全部",
             filter_fields: Vec::new(),
+            scopes,
             _phantom: PhantomData,
         }
     }
@@ -422,15 +569,6 @@ where
     }
 }
 
-impl<E, Dto> Default for All<E, Dto>
-where
-    E: EntityTrait,
-{
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<E, Dto> Clone for All<E, Dto>
 where
     E: EntityTrait,
@@ -440,6 +578,7 @@ where
             path: self.path,
             description: self.description,
             filter_fields: self.filter_fields.clone(),
+            scopes: self.scopes.clone(),
             _phantom: PhantomData,
         }
     }
@@ -452,25 +591,32 @@ where
     E::Column: ColumnTrait + std::str::FromStr,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
         let filter_fields = self.filter_fields.clone();
+        let scopes = self.scopes.clone();
         let handler = move |state: AppState,
                             req: Req<NoBody, HashMap<String, String>>|
               -> BoxFuture<'static, Result<Vec<Dto>, ApiError>> {
             let filter_fields = filter_fields.clone();
+            let scopes = scopes.clone();
             Box::pin(async move {
                 let params = req.query();
 
                 // 从白名单 + query params 构造 FilterItem 列表
+                // 作用域由调用方显式声明；空作用域时完全跳过，SQL 与改造前一致
                 let auth = req.auth()?;
-                let mut filters = vec![
-                    FilterItem::is_null("deleted_at"),
-                    FilterItem {
-                        field: "tenant_id".to_string(),
-                        func: FilterFunc::EQ,
-                        value: Some(FilterValue::Int(auth.tenant_id)),
-                    },
-                ];
+                let mut filters = vec![FilterItem::is_null("deleted_at")];
+                if !scopes.is_empty() {
+                    filters.extend(scopes.to_filters(auth));
+                }
                 for field in &filter_fields {
                     if let Some(val) = params.get(*field) {
                         filters.push(FilterItem::eq_query(field, val));
@@ -493,6 +639,14 @@ where
     Dto: ToSchema + Serialize + Send + Sync + 'static,
     Vec<Dto>: ToSchema,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let full_path = format!("{path_prefix}{}", self.path);
 
@@ -553,19 +707,28 @@ where
 
 /// 单条详情 View（GET `/{id}`）。
 ///
-/// 自动处理软删过滤、NotFound 判定、Model → DTO 转换。
+/// 自动处理软删过滤、归属作用域过滤、NotFound 判定、Model → DTO 转换。
+///
+/// **可见性等价**（ADR-059 决策 2）：作用域与同资源的 [`List`] 完全同源，
+/// 列表不可见的资源按 ID 同样不可见；未命中一律 `404`（不以 403 区分「不存在」
+/// 与「无权」，避免泄露资源存在性）。
 pub struct Detail<E, Dto> {
     pub path: &'static str,
     pub description: &'static str,
+    /// 归属作用域（由 [`Resource`] 单点声明后注入）
+    scopes: AuthScopes,
     _phantom: PhantomData<(E, Dto)>,
 }
 
 impl<E, Dto> Detail<E, Dto> {
-    /// 创建 Detail View，默认路径 `/{id}`。
-    pub fn new() -> Self {
+    /// **无默认构造**：作用域必须显式声明（`AuthScopes::none()` 表示有意不加）。
+    ///
+    /// 模块内可见：外部只能经 [`Resource`] 构造。
+    fn with_scopes(scopes: AuthScopes) -> Self {
         Self {
             path: "/{id}",
             description: "查询单条详情",
+            scopes,
             _phantom: PhantomData,
         }
     }
@@ -588,6 +751,7 @@ impl<E, Dto> Clone for Detail<E, Dto> {
         Self {
             path: self.path,
             description: self.description,
+            scopes: self.scopes.clone(),
             _phantom: PhantomData,
         }
     }
@@ -597,21 +761,39 @@ impl<E, Dto> EndpointRegister<AppState> for Detail<E, Dto>
 where
     E: EntityTrait + SoftDeletableEntity + Send + Sync + 'static,
     E::Model: Send + Sync,
+    E::Column: ColumnTrait + std::str::FromStr,
     <E::PrimaryKey as sea_orm::PrimaryKeyTrait>::ValueType: From<i64>,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
+        let scopes = self.scopes.clone();
         let handler = move |state: AppState,
                             req: Req<NoBody, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
+            let scopes = scopes.clone();
             Box::pin(async move {
                 let path: IdPath = req.path()?;
-                let model = reader::one(
-                    &state.db,
-                    E::find_by_id(path.id).filter(E::deleted_at_column().is_null()),
-                )
-                .await?
-                .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
+                // 归属判定所需的身份（不可见与不存在共用同一 NotFound 分支，故无 403）
+                let auth = req.auth()?;
+
+                // 定位：软删过滤 + 归属作用域过滤（空作用域时完全跳过，SQL 与改造前逐字一致）
+                let mut select = E::find_by_id(path.id).filter(E::deleted_at_column().is_null());
+                if !scopes.is_empty() {
+                    select = select.apply_filters(&scopes.to_filters(auth))?;
+                }
+
+                // 未命中 = 不存在 或 不可见 → 404（不泄露存在性）
+                let model = reader::one(&state.db, select)
+                    .await?
+                    .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
                 Ok(Dto::from(model))
             })
         };
@@ -625,6 +807,14 @@ where
     E: EntityTrait + Send + Sync + 'static,
     Dto: ToSchema + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "GET"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let handler = move |_: AppState, _: Req<NoBody, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
@@ -704,6 +894,14 @@ where
     B: DeserializeOwned + Send + Sync + 'static,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "POST"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
         let make_active = Arc::clone(&self.make_active);
         let handler = move |state: AppState,
@@ -729,6 +927,14 @@ where
     B: ToSchema + Send + Sync + 'static,
     Dto: ToSchema + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "POST"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let handler = move |_: AppState, _: Req<B, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
@@ -745,12 +951,17 @@ where
 ///
 /// 通过 `apply` 闭包从当前 Model、认证用户和请求体构造 ActiveModel（处理 Option 部分更新），
 /// 自动 update 并返回 DTO。
+///
+/// **必须先定位成功才动手**（ADR-059 决策 5）：归属作用域加在定位查询上，
+/// 未命中即 `404`，不会走到 `operator::update`——越权写不可逆，这是该决策的核心价值。
 pub struct Update<E, B, Dto>
 where
     E: EntityTrait,
 {
     pub path: &'static str,
     pub description: &'static str,
+    /// 归属作用域（由 [`Resource`] 单点声明后注入）
+    scopes: AuthScopes,
     apply: Arc<dyn Fn(E::Model, &AuthUser, &B) -> E::ActiveModel + Send + Sync>,
     _phantom: PhantomData<Dto>,
 }
@@ -759,16 +970,19 @@ impl<E, B, Dto> Update<E, B, Dto>
 where
     E: EntityTrait,
 {
-    /// 创建 Update View，默认路径 `/{id}`。
+    /// **无默认构造**：作用域必须显式声明（`AuthScopes::none()` 表示有意不加）。
     ///
-    /// `apply` 闭包接收 `(Model, &AuthUser, &RequestBody)` 返回 ActiveModel，
+    /// 模块内可见：外部只能经 [`Resource::update`] 构造（作用域由资源注入）。
+    /// `apply` 闭包语义与改造前一致：`(Model, &AuthUser, &RequestBody) -> ActiveModel`，
     /// 调用方在其中根据 Option 字段决定哪些需要 Set。
-    pub fn new(
+    fn with_scopes(
+        scopes: AuthScopes,
         apply: impl Fn(E::Model, &AuthUser, &B) -> E::ActiveModel + Send + Sync + 'static,
     ) -> Self {
         Self {
             path: "/{id}",
             description: "更新资源",
+            scopes,
             apply: Arc::new(apply),
             _phantom: PhantomData,
         }
@@ -795,6 +1009,7 @@ where
         Self {
             path: self.path,
             description: self.description,
+            scopes: self.scopes.clone(),
             apply: Arc::clone(&self.apply),
             _phantom: PhantomData,
         }
@@ -806,26 +1021,42 @@ where
     E: EntityTrait + SoftDeletableEntity + Send + Sync + 'static,
     E::ActiveModel: sea_orm::ActiveModelBehavior + Send,
     E::Model: IntoActiveModel<E::ActiveModel> + Send + Sync,
+    E::Column: ColumnTrait + std::str::FromStr,
     <E::PrimaryKey as sea_orm::PrimaryKeyTrait>::ValueType: From<i64>,
     B: DeserializeOwned + Send + Sync + 'static,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "PUT"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
         let apply = Arc::clone(&self.apply);
+        let scopes = self.scopes.clone();
         let handler = move |state: AppState,
                             req: Req<B, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
             let apply = Arc::clone(&apply);
+            let scopes = scopes.clone();
             Box::pin(async move {
                 let path: IdPath = req.path()?;
                 let body = req.body();
                 let auth = req.auth()?;
-                let model = reader::one(
-                    &state.db,
-                    E::find_by_id(path.id).filter(E::deleted_at_column().is_null()),
-                )
-                .await?
-                .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
+
+                // 定位：软删过滤 + 归属作用域过滤；未命中 = 不存在 或 不可见 → 404
+                let mut select = E::find_by_id(path.id).filter(E::deleted_at_column().is_null());
+                if !scopes.is_empty() {
+                    select = select.apply_filters(&scopes.to_filters(auth))?;
+                }
+                let model = reader::one(&state.db, select)
+                    .await?
+                    .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
+
+                // 定位成功才执行更新（闭包内不得再补归属判断，否则会引入 403 分支）
                 let active = apply(model, auth, body);
                 let model = operator::update(&state.db, active).await?;
                 Ok(Dto::from(model))
@@ -842,6 +1073,14 @@ where
     B: ToSchema + Send + Sync + 'static,
     Dto: ToSchema + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "PUT"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let handler = move |_: AppState, _: Req<B, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
@@ -858,19 +1097,27 @@ where
 ///
 /// 默认软删（设置 `deleted_at`），可通过 [`Delete::hard_delete`]`(true)` 切换为硬删。
 /// 删除前先加载 Model 以返回 DTO 响应。
+///
+/// **定位失败即 `404`，绝不落到 `soft_delete` / `delete`**（ADR-059 决策 5）：
+/// 越权删除不可逆，这是本批闭合的最高价值项。
 pub struct Delete<E, Dto> {
     pub path: &'static str,
     pub description: &'static str,
+    /// 归属作用域（由 [`Resource`] 单点声明后注入）
+    scopes: AuthScopes,
     soft_delete: bool,
     _phantom: PhantomData<(E, Dto)>,
 }
 
 impl<E, Dto> Delete<E, Dto> {
-    /// 创建 Delete View，默认路径 `/{id}`，默认软删。
-    pub fn new() -> Self {
+    /// **无默认构造**：作用域必须显式声明（`AuthScopes::none()` 表示有意不加）。
+    ///
+    /// 模块内可见：外部只能经 [`Resource::delete`] 构造；默认软删。
+    fn with_scopes(scopes: AuthScopes) -> Self {
         Self {
             path: "/{id}",
             description: "删除资源",
+            scopes,
             soft_delete: true,
             _phantom: PhantomData,
         }
@@ -900,6 +1147,7 @@ impl<E, Dto> Clone for Delete<E, Dto> {
         Self {
             path: self.path,
             description: self.description,
+            scopes: self.scopes.clone(),
             soft_delete: self.soft_delete,
             _phantom: PhantomData,
         }
@@ -911,22 +1159,39 @@ where
     E: EntityTrait + SoftDeletableEntity + Send + Sync + 'static,
     E::ActiveModel: sea_orm::ActiveModelBehavior + crate::shared::db::SoftDeleteActiveModel + Send,
     E::Model: IntoActiveModel<E::ActiveModel> + Send + Sync + Clone,
+    E::Column: ColumnTrait + std::str::FromStr,
     <E::PrimaryKey as sea_orm::PrimaryKeyTrait>::ValueType: From<i64>,
     Dto: From<E::Model> + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "DELETE"
+    }
+
     fn register(&self, router: axum::Router<AppState>) -> axum::Router<AppState> {
+        let scopes = self.scopes.clone();
         let soft_delete = self.soft_delete;
         let handler = move |state: AppState,
                             req: Req<NoBody, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {
+            let scopes = scopes.clone();
             Box::pin(async move {
                 let path: IdPath = req.path()?;
-                let model = reader::one(
-                    &state.db,
-                    E::find_by_id(path.id).filter(E::deleted_at_column().is_null()),
-                )
-                .await?
-                .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
+                let auth = req.auth()?;
+
+                // 定位：软删过滤 + 归属作用域过滤；未命中 = 不存在 或 不可见 → 404
+                let mut select = E::find_by_id(path.id).filter(E::deleted_at_column().is_null());
+                if !scopes.is_empty() {
+                    select = select.apply_filters(&scopes.to_filters(auth))?;
+                }
+                let model = reader::one(&state.db, select)
+                    .await?
+                    .ok_or_else(|| ApiError::NotFound(format!("资源 {} 不存在", path.id)))?;
+
+                // 定位成功才执行删除（越权删除不可逆）
                 let dto = Dto::from(model.clone());
                 let active = model.into_active_model();
                 if soft_delete {
@@ -947,6 +1212,14 @@ where
     E: EntityTrait + Send + Sync + 'static,
     Dto: ToSchema + Serialize + Send + Sync + 'static,
 {
+    fn route_path(&self) -> &'static str {
+        self.path
+    }
+
+    fn route_method(&self) -> &'static str {
+        "DELETE"
+    }
+
     fn to_doc(&self, tag: &str, path_prefix: &str) -> DocEntry {
         let handler = move |_: AppState, _: Req<NoBody, NoQuery>|
               -> BoxFuture<'static, Result<Dto, ApiError>> {

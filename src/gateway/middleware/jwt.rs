@@ -73,6 +73,9 @@ pub struct AuthUser {
 ///
 /// 根据 AppState 中的密钥和有效期（`jwt-exp-hours`）生成 token，
 /// 主要由 `/auth/login` 调用。
+///
+/// `AppState.jwt_secret` 为 `None`（本进程不承载 JWT 通道，如 open 进程）时返回 `Err`
+/// 而非 panic：它在 handler 中被调用，panic 会击穿 handler 变成 500。
 pub fn issue_token(
     state: &AppState,
     user_id: i64,
@@ -80,6 +83,10 @@ pub fn issue_token(
     username: &str,
     role: UserRole,
 ) -> anyhow::Result<String> {
+    let secret = state
+        .jwt_secret
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("本进程未配置 jwt-secret，无法签发 token"))?;
     let exp = (base::now_millis() / 1000) as usize
         + (state.jwt_exp_hours as usize) * 3600;
     let claims = Claims {
@@ -88,11 +95,11 @@ pub fn issue_token(
         username: username.to_string(),
         role,
         exp,
-};
+    };
     let token = encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes()),
     )?;
     Ok(token)
 }
@@ -100,6 +107,8 @@ pub fn issue_token(
 /// JWT 认证中间件（axum `from_fn` 风格）。
 ///
 /// 应用到整个 Router：白名单路径放行，其余路径验签后注入 [`AuthUser`]。
+///
+/// **fail-closed**：`AppState.jwt_secret` 为 `None` 即一律 401（见函数内注释）。
 pub async fn jwt_auth(
     State(state): State<AppState>,
     mut req: Request<axum::body::Body>,
@@ -112,6 +121,15 @@ pub async fn jwt_auth(
         return Ok(next.run(req).await);
     }
 
+    // 无密钥 ⇒ 本进程不承载 JWT 通道 ⇒ 一律拒绝（fail-closed）。
+    // 这是 ADR-057 决策 6「保留 role_auth 作为误配兜底」的必需配套：
+    // open 进程若因误配挂上了 jwt_auth，它拿不到密钥，只能全拒，而非用空密钥验签。
+    // 语义上「本进程不提供 JWT 通道」等价于「一切 Bearer 凭据都无效」，故 401 而非 500
+    //（500 会暗示「服务有故障、可重试」，误导排查方向）。
+    let Some(secret) = state.jwt_secret.as_deref() else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+
     // 提取 Bearer token
     let token = req
         .headers()
@@ -123,7 +141,7 @@ pub async fn jwt_auth(
     // 验签
     let token_data = decode::<Claims>(
         token,
-        &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &DecodingKey::from_secret(secret.as_bytes()),
         &Validation::default(),
     )
     .map_err(|_| StatusCode::UNAUTHORIZED)?;

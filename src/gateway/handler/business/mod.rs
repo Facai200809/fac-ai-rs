@@ -9,6 +9,7 @@
 //! 本目录下的业务模块只消费框架类型，不含框架实现。
 
 pub mod agent;
+pub mod app_key;
 pub mod auth;
 pub mod chat;
 pub mod conversation;

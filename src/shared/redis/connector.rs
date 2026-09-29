@@ -1,6 +1,6 @@
 //! Redis 连接池管理——全局单例池。
 //!
-//! 进程内同一 Redis URL 只建一个池，全部调用方共享
+//! 进程内同一 Redis URL + 同一 tokio runtime 只建一个池，全部调用方共享
 //! （REPL 会话 / RedisStreamSink 发布 / gateway 统一复用）。
 //!
 //! # 历史问题（修复背景）
@@ -13,11 +13,21 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use deadpool_redis::{Config, Pool, Runtime, Timeouts};
+use tokio::runtime::{Handle, Id};
 
 use crate::shared::config::loader::RedisConfig;
 
-/// 全局连接池缓存（key = Redis URL）
-static POOL_CACHE: LazyLock<Mutex<HashMap<String, Pool>>> =
+/// 全局连接池缓存（key = Redis URL + 创建方 runtime 标识）
+///
+/// **key 为什么必须带 runtime 标识**：与 [`crate::shared::db::connector`] 同源——
+/// deadpool 池（`Runtime::Tokio1`）的建连 / 回收任务 spawn 在调用方**当前**的 tokio
+/// runtime 上，池与该 runtime 同生共死。而本缓存是进程级 static：若只按 URL 缓存，
+/// 一个 runtime 关停后，下一个调用方拿到的仍是那个「任务已死、连接已作废」的池。
+/// （`src/test/integration/chat_stop_smoke.rs` 里的共享运行时 `RT` 就是为绕开这一点而设。）
+///
+/// 生产进程只有一个长生命周期 runtime，带上标识后行为与只按 URL 缓存完全一致；
+/// `Id` 由 tokio 全局计数器分配、不复用，故不会出现「新 runtime 命中旧池」。
+static POOL_CACHE: LazyLock<Mutex<HashMap<(String, Option<Id>), Pool>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 创建（或复用）Redis 连接池。
@@ -29,9 +39,12 @@ static POOL_CACHE: LazyLock<Mutex<HashMap<String, Pool>>> =
 /// 调用方通过 `pool.get().await?` 获取连接后执行 redis 命令。
 pub fn create_pool(cfg: &RedisConfig) -> anyhow::Result<Pool> {
     let url = cfg.url();
+    // runtime 标识取不到时退回 `None`（即旧的纯 URL 行为），不 panic——
+    // 走到这里却没在 runtime 内的调用方，后面的 `create_pool(Tokio1)` 本来也会失败。
+    let key = (url.clone(), Handle::try_current().ok().map(|h| h.id()));
 
     // 已缓存 → 直接复用（锁被污染时取内部值继续，容错）
-    if let Some(pool) = POOL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&url) {
+    if let Some(pool) = POOL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(pool.clone());
     }
 
@@ -59,6 +72,6 @@ pub fn create_pool(cfg: &RedisConfig) -> anyhow::Result<Pool> {
     POOL_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(url, pool.clone());
+        .insert(key, pool.clone());
     Ok(pool)
 }

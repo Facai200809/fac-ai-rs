@@ -2,6 +2,27 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// 进程角色——决定配置裁剪形态与校验口径（ADR-057 决策 7）。
+///
+/// 角色是**装载与校验维度**，不是权限维度：它不是运行时 ACL，只回答
+/// 「这个进程按哪些默认值 / 哪些必填项装载配置」。
+///
+/// `config/` 是叶子模块，不能依赖 `cli`，故枚举定义在此、
+/// 「子命令 → 角色」的映射放在 `cli/mod.rs`（`cli → shared` 合法方向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessRole {
+    /// 内网 HTTP 网关（`fac gateway`）：全量配置
+    Gateway,
+    /// 公网开放网关（`fac open-gateway`）：裁剪配置，不持内部密钥
+    OpenGateway,
+    /// 后台 Worker（`fac worker`）：需 agent 段与 LLM 私钥
+    Worker,
+    /// Agent CLI / REPL（`fac agent`）
+    Agent,
+    /// 其余维护型子命令（migration / admin / skill / mcp / test / gen-doc / doc-mcp-server）
+    Maintenance,
+}
+
 /// 应用配置根结构
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
@@ -21,6 +42,37 @@ pub struct AppConfig {
     /// `[policy]` 策略清单覆盖段（ADR-043）——可覆盖各白名单/黑名单，重启生效；缺省 None 回退硬编码默认
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<crate::shared::policy::PolicyConfig>,
+    /// `[open]` 段——开放网关专属配置（ADR-057 决策 8）。
+    ///
+    /// 非 open 角色**不校验**本段（单机部署可用一份 config.toml 同时供 gateway / worker 使用，
+    /// 带上本段是无害的，便于维护一份模板）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<OpenConfig>,
+}
+
+/// `[open]` 段——开放网关（`fac open-gateway`）专属配置（ADR-057 决策 8）。
+///
+/// 独立成段而非并入 `[gateway]`：①open 是独立进程、独立监听地址；
+/// ②段的存在本身就是「我按开放角色启动」的信号（见 `validate_for` 的反向检查）；
+/// ③避免 `[gateway] host` 的「内网绑 `127.0.0.1`」与 open 的「公网绑 `0.0.0.0`」在同一段里语义打架。
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct OpenConfig {
+    /// 监听地址。open 是唯一公网入口（ADR-057 决策 8），故生产应为 `0.0.0.0` / 具体公网网卡；
+    /// 反之内网 gateway 的 `[gateway] host` 不得绑 `0.0.0.0`。
+    /// 该约束由部署侧保证（`DEPLOYMENT.md` §5 检查清单），不在代码层强校验——
+    /// 代码层无法区分「这台机器的公网网卡 IP」与「内网 IP」。
+    pub host: String,
+    pub port: u16,
+    /// 外部身份自动开户开关（ADR-058 决策 7 的应用级开关）。
+    /// `false` 时未开户的外部标识一律 401，不建号。
+    #[serde(rename = "external-auto-provision", default = "default_true")]
+    pub external_auto_provision: bool,
+}
+
+/// `[open] external-auto-provision` 的默认值（true：开箱即可用最省事，
+/// 关闭是「收紧」动作，由运维显式声明）。
+fn default_true() -> bool {
+    true
 }
 
 /// `[llm]` RSA 公私钥配置段（ADR-033 决策 2）。
@@ -90,9 +142,14 @@ pub struct SystemConfig {
 pub struct GatewayConfig {
     pub host: String,
     pub port: u16,
-    /// JWT 签名密钥（HMAC-SHA256），生产环境务必使用高强度随机串
-    #[serde(rename = "jwt-secret")]
-    pub jwt_secret: String,
+    /// JWT 签名密钥（HMAC-SHA256），生产环境务必使用高强度随机串。
+    ///
+    /// `Option`：**open 进程没有它才是正确状态**（ADR-057 决策 7）。
+    /// 改为 `Option` 使这一事实在类型层可见——而不是靠「空串」这种隐式约定。
+    /// `skip_serializing_if` 让 `None` 在语义校验时根本不出现在 JSON 里（天然免于非空校验），
+    /// 故无需给 `jwt-secret` 加豁免表条目。
+    #[serde(rename = "jwt-secret", default, skip_serializing_if = "Option::is_none")]
+    pub jwt_secret: Option<String>,
     /// JWT 有效期（小时）
     #[serde(rename = "jwt-exp-hours")]
     pub jwt_exp_hours: i64,
@@ -325,10 +382,18 @@ impl AppConfig {
     ///
     /// 注意：字段是否"存在"由 serde 在解析阶段保证（缺字段会直接报错）；
     /// 这里负责语义校验，任一校验不过即 `exit(1)`。
+    ///
+    /// 本入口等价于 [`ProcessRole::Gateway`]（全量口径），保留给既有调用点与单测；
+    /// 生产入口用 [`Self::validate_for`]（角色来自子命令）。
     pub fn validate(&self) {
-        let errors = self.collect_errors();
+        self.validate_for(ProcessRole::Gateway)
+    }
+
+    /// 按进程角色校验配置；任一校验不过即打印全部错误并 `exit(1)`。
+    pub fn validate_for(&self, role: ProcessRole) {
+        let errors = self.collect_errors_for(role);
         if !errors.is_empty() {
-            eprintln!("配置校验失败：");
+            eprintln!("配置校验失败（角色：{role:?}）：");
             for e in &errors {
                 eprintln!("  - {e}");
             }
@@ -336,14 +401,19 @@ impl AppConfig {
         }
     }
 
-    /// 收集所有语义校验错误（不打印、不退出进程）。
+    /// 收集所有语义校验错误（不打印、不退出进程），全量口径（等同 `Gateway` 角色）。
     ///
     /// 与 [`validate()`](Self::validate) 共用核心校验逻辑，但仅返回错误列表，
     /// 便于单元测试断言。返回空 Vec 表示配置合法。
+    pub fn collect_errors(&self) -> Vec<String> {
+        self.collect_errors_for(ProcessRole::Gateway)
+    }
+
+    /// 收集按角色校验的错误列表（不打印、不退出，供单测断言）。
     ///
     /// 唯一的副作用分支：配置序列化失败（结构定义有误时才会发生）会直接 `exit(1)`，
     /// 因为此时无法执行任何语义校验。
-    pub fn collect_errors(&self) -> Vec<String> {
+    pub fn collect_errors_for(&self, role: ProcessRole) -> Vec<String> {
         let mut errors: Vec<String> = Vec::new();
 
         match serde_json::to_value(self) {
@@ -363,7 +433,60 @@ impl AppConfig {
             other => errors.push(format!("system.mode 只允许 dev 或 product，当前为 {other}")),
         }
 
+        self.collect_role_errors(role, &mut errors);
+
         errors
+    }
+
+    /// 角色专属检查项（ADR-057 决策 7）。
+    ///
+    /// - `OpenGateway`（**正向**）：`[open]` 段必须存在（否则无法确定监听地址）
+    /// - `OpenGateway`（**反向，关键**）：`gateway.jwt-secret` **必须为 `None`**
+    /// - 其余角色（**正向**）：`gateway.jwt-secret` 必须为 `Some`
+    ///
+    /// **反向检查是本节的另一半核心**：如果只是把 `jwt-secret` 改 `Option` 并允许为空，
+    /// 运维把完整 config.toml 拿去启 open 进程也能起来——密钥面收敛白做。
+    /// ADR-057 决策 7 的意图是「公网进程内存中不含 jwt_secret」，
+    /// 故校验必须双向：open 角色带密钥即启动失败。
+    ///
+    /// 关于 `agent.workspace`：ADR-057 决策 9 要求它与 Worker 共享同一目录
+    /// （`/media` 与 `/upload` 的硬前提）。该条已由通用非空校验覆盖（必填 String），
+    /// 此处不重复收集，以免同一问题产生两条错误。
+    fn collect_role_errors(&self, role: ProcessRole, errors: &mut Vec<String>) {
+        if role == ProcessRole::OpenGateway {
+            if self.open.is_none() {
+                errors.push(
+                    "缺 [open] 配置段——open 进程的监听地址取自 [open] host / port（ADR-057 决策 8）"
+                        .to_string(),
+                );
+            }
+
+            if self.gateway.jwt_secret.is_some() {
+                errors.push(
+                    "gateway.jwt-secret 必须留空——open 进程不得持有内部签名密钥（ADR-057 决策 7）。\
+                     若确需内网网关，请用 fac gateway 启动。注意是**省略该键**而非置空串：\
+                     置空串会得到 Some(\"\")，同样判为「持有了密钥」"
+                        .to_string(),
+                );
+            }
+            return;
+        }
+
+        // 非 open 角色：`jwt-secret` 必填。
+        //
+        // 为什么必须显式检查，而不能指望通用非空校验：
+        // `jwt_secret` 是 `Option` 且带 `skip_serializing_if = "Option::is_none"`，
+        // 值为 `None` 时该键**根本不出现在序列化结果里**，`collect_field_errors`
+        // 遍历不到它（这正是「Option + skip 天然免于非空校验」的含义）。
+        // 改造前它是必填 `String`——缺键直接解析失败，故本检查是**回归等价物**：
+        // 缺省该键的配置在非 open 角色下仍须启动失败。
+        if self.gateway.jwt_secret.is_none() {
+            errors.push(
+                "gateway.jwt-secret 不能为空——非 open 角色需要内部签名密钥（ADR-057 决策 7）。\
+                 只有 fac open-gateway 要求省略该键"
+                    .to_string(),
+            );
+        }
     }
 
     /// 豁免非空 / 非零校验的字段，路径为 serde 序列化后的 kebab-case 全路径。

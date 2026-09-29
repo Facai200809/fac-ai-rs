@@ -140,9 +140,34 @@ pub struct AuthUser {
 
 ### 数据读取
 
-- `View::List` 和 `View::All` **MUST** 自动追加 `tenant_id = auth.tenant_id` 过滤条件。
+- 同一资源的归属作用域 **MUST** 单点声明（`AuthScopes`），由该资源的 `View::List` /
+  `View::Detail` / `View::Update` / `View::Delete` **共用同一份声明**（ADR-059 决策 1）；
+  **MUST NOT** 由各 View 各自声明，也 **MUST NOT** 存在第二条声明路径。
+- `View::List` / `View::All` **MUST** 强制追加其资源声明的作用域过滤（查询参数无法覆盖）；
+  未声明作用域的资源按其显式声明（`AuthScopes::none()`）不追加任何归属过滤。
+- **可见性等价**：`View::List` 可见的资源 **MUST** 可按 ID 访问；`View::List` 不可见的资源
+  **MUST NOT** 可访问（详情 / 更新 / 删除一律不可访问）。
+- 不可见 **MUST** 返回 `404`，**MUST NOT** 用 `403` 区分「不存在」与「无权」（不泄露资源存在性）。
+- 归属作用域 **MUST** 无条件强制，**MUST NOT** 因角色豁免（与 `View::List` 现状一致）。
+  `conversation` 的作用域为 `tenant_id + user_id`，故管理员在详情 / 更新 / 删除接口上
+  同样只能访问本人名下的会话。
+- 每个资源的「无归属作用域」**MUST** 显式声明为 `AuthScopes::none()` 并在资源装配处注明理由，
+  **MUST NOT** 依赖隐式默认（ADR-059 决策 4）。
+- `View::Create` 不在本语义内：其归属由 `AuthUser` 填充（见「数据写入」）。
 - 用户 **MUST NOT** 能通过 API 访问其他租户的数据。
-- `View::Detail` / `View::Update` / `View::Delete` 当前按 `id` 精确查找，未强制 tenant_id（已知限制）。
+
+### 剩余已知限制（收敛后）
+
+- **`message` 资源无归属作用域**：`GET` / `PUT` / `DELETE /message/{id}` 对任意登录用户可达
+  任意租户的消息行——其 `View::List` 本身仅按 `conversation_id` 过滤、未声明作用域，故按
+  ADR-059 决策 4 维持现状；另 `message` 的 `Create` 只填 `auth.tenant_id`、
+  **不校验 `conversation_id` 归属**。这属于「**收紧**」而非「对齐」，**需另立决策**闭合。
+- **`/tenant` 结构性豁免**：`sys_tenants` 是全仓唯一非多租户表（无 `tenant_id` 列），
+  租户作用域在物理上不适用；该资源已由 `SUPER_ADMIN_PATHS` 限定为超管接口。
+- **与 `/media` 的差异显式并存**：`/media` 允许同租户管理员跨用户读取产物
+  （ADR-028 Q1，见下节），本节的「不因角色豁免」不适用于该豁免。结果是「管理员下载得到
+  产物、打不开他人会话详情」。该组合是 ADR-059 负面后果 2 明确接受的状态，
+  **MUST NOT** 静默统一，如需一致须独立修订 ADR-028。
 
 ### 产物文件读取归属（`/media`，ADR-028 Q1）
 

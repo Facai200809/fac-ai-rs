@@ -10,6 +10,8 @@
 //! - [`namespace`]：`gateway::handler::namespace` 模块（路径参数提取、类型判断）。
 //! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
 //! - [`user_role`]：`UserRole` 枚举（DB 字符串转换、serde snake_case）。
+//! - [`user_kind`]：`UserKind` 身份来源枚举（DB 字符串转换、与 `UserRole` 正交，ADR-058 / plan 057-058）。
+//! - [`identity`]：外部身份影子账号（用户名构造 / 标识规范化 / 哨兵密码值，ADR-058 / plan 057-058）。
 //! - [`agent_core`]：`agent` 核心数据结构（ContentBlock / Message / Tool trait）。
 //! - [`artifact_path`]：产物路径工具（shared/schema/artifact.rs——相对/绝对/越界/白名单/workspace_relative_path）。
 //! - [`media`]：gateway media 路由纯逻辑（mime_of 扩展名 → MIME 映射）。
@@ -39,6 +41,11 @@
 //! - [`rsa_crypto`]：shared/auth RSA-OAEP 非对称加密（加解密往返 / 随机性 / 错误密钥，plan 24 步骤 1）。
 //! - [`llm_endpoint`]：运行时端点装配 endpoint_from_env（env 齐备 / 缺失 panic，plan 24 步骤 2）。
 //! - [`skill_handler`]：gateway skill handler 纯逻辑（name/信任级/可见性校验、allowed_tools 归一、zip 预览解析，ADR-040）。
+//! - [`resource_scope`]：资源归属作用域折算（`AuthScopes` → `FilterItem`，ADR-059 / plan 59）。
+//! - [`router_assembly`]：路由装配参数化（Namespace 选取 / 端点白名单 / 开关取值，ADR-057 决策 6）。
+//! - [`open_router`]：开放子集路由清单与开放面 spec（8 端点严格比对，ADR-057 决策 3 / 4）。
+//! - [`tenant_key`]：租户 key 材料生成 / 解析 / 哈希比较 / 可用性判定（ADR-057 决策 1 / 14 / 15）。
+//! - [`app_key`]：`/app-key` 管理面纯逻辑（租户归属判定 / DTO 不泄露 secret，ADR-057 决策 13 / 16）。
 
 pub mod agent_core;
 pub mod agent_repl;
@@ -73,9 +80,16 @@ pub mod markdown;
 pub mod web_search;
 pub mod stream_event;
 pub mod redis_publisher;
+pub mod resource_scope;
+pub mod router_assembly;
+pub mod open_router;
+pub mod tenant_key;
+pub mod app_key;
 pub mod turn_stream;
 pub mod repl_stream;
+pub mod identity;
 pub mod user_role;
+pub mod user_kind;
 pub mod db_reader;
 pub mod jwt_auth;
 pub mod role_auth;
