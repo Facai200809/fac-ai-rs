@@ -171,7 +171,7 @@ pub fn build_openapi_open() -> utoipa::openapi::OpenApi { ... }
 > 装配配置要同时喂路由与文档，一旦两者口径分叉（例如 `assembly.chat` 为真却漏了 `OPEN_ENDPOINTS` 里的 chat 项），
 > 就会出现「文档有、路由无」或反之。让文档侧直接读路由侧那份常量，口径不可能分叉。
 > 早期版本曾留下一份无人调用的 `build_openapi_for` 死代码，审阅阶段（2026-09-29）已删除。
-> 偏差登记见 [README 实现偏差表](README.md#实现偏差与本文档伪代码不一致已确认) #2。
+> 偏差登记见本目录 `README.md` 的「实现偏差」表 #2。
 
 `build_router_with` 内部结构（顺序与改造前一致，每段用 `if` 包裹）：
 

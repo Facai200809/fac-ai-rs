@@ -149,7 +149,8 @@ fn init_snowflake_per_role(cfg: &AppConfig, command: &Commands) {
 /// 落库撞 `chat_messages_pkey`（ADR-050 的真实事故形态）。守门测试见
 /// `src/test/unit/snowflake_node.rs`。
 ///
-/// 取 `rem_euclid(32)` 而非 `+`：node 只有 5 位（`0~31`），配置值贴近上界时相加会溢出该字段。
+/// 取 `rem_euclid(32)` 而非 `+`：node 只有 5 位（`0~31`），配置值贴近上界时相加会溢出该位段
+/// （ADR-050 负面后果 2），归一化到合法域后结果才是确定的。
 pub(crate) fn offset_node_id(base: i32, command: &Commands) -> i32 {
     match command {
         Commands::Worker => (base + WORKER_NODE_OFFSET).rem_euclid(32),
