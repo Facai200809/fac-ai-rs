@@ -15,7 +15,10 @@
 //! - **开放面**（`build_open_router`）：`tenant_key_auth` + `/open/v1` 开放子集
 //!
 //! 覆盖点（对应各步验收清单）：
-//! - 开放面 8 端点之外的路径**不存在**（PUT / DELETE、swagger、管理面）
+//! - 开放子集的路由边界分两种（**不可混称「都不存在」**，见 `开写路径未挂载…` 用例）：
+//!   - **路径整体不存在 → 404**：swagger（`/open/v1/swagger-ui`、`/api-docs`）、管理面（`/user` `/llm` …）
+//!   - **路径存在、方法未注册 → 405 + `Allow`**：`/conversation/{id}` 的 `PUT` / `DELETE`
+//!     （该路径的 `GET` 详情是开放端点，故路径在路由表里是存在的）
 //! - 无 key / key 不存在 / 禁用 / 过期 / secret 错 → 状态码与响应体**全部一致**
 //! - 合法 key → 建会话 → `conversation.user_id` = 影子行 id（ADR-059 作用域自然生效）
 //! - 跨外部标识隔离：读他人会话 → 404

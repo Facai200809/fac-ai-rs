@@ -12,6 +12,11 @@
 //! - 偏移量取值固定（改常量 = 改协议，必须显式确认）
 //! - 全配置域覆盖下的两两不等
 //! - 结果恒落在 5 位 node 字段的合法域 `0..=31`（`rem_euclid` 而非 `+`）
+//!
+//! **已知覆盖边界（不假装已覆盖）**：本文件测的是纯函数 `offset_node_id` 本身，
+//! **测不到**「`init_snowflake_per_role` 确实把它的返回值交给了 `init_snowflake`」这一层接线
+//! ——因为 `init_snowflake` 是 `OnceLock::set`，在单测里调用会污染同进程的全局 ID 生成器
+//! （其它用例依赖其未初始化状态），代价大于收益。该接线层是 3 行直通代码，靠 code review 守。
 
 use crate::cli::{Commands, offset_node_id};
 
@@ -31,7 +36,8 @@ fn 三角色偏移量分别为0_8_16() {
 
 #[test]
 fn 非worker_open命令保持配置原值() {
-    // 其余命令（含 Migration / GenDoc 等维护类）不写库即不需要隔离，保持原值与历史数据一致
+    // ADR-050 决策 2 的口径是「Gateway 及其余命令 → 配置原值」——不含「不写库」这类限定，
+    // 故这里取 Gateway 与两个维护类命令做代表，断言它们一律不加偏移。
     for command in [Commands::Gateway, Commands::Migration, Commands::DocMcpServer] {
         for base in [0, 7, 31] {
             assert_eq!(offset_node_id(base, &command), base, "base={base}");
