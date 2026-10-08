@@ -151,6 +151,9 @@ bash .workbuddy/skills/facai-selfcheck/scripts/selfcheck.sh
 | # | 计划伪代码 | 实现 | 理由 |
 |---|---|---|---|
 | 1 | 步骤 05：`new_app_id() -> String`、`generate() -> GeneratedKey` | `anyhow::Result<String>` / `anyhow::Result<GeneratedKey>` | 二者都要读熵源（`/dev/urandom`），失败**必须可传播**（`?`），不能在库代码里 `unwrap` / `panic`（`coding-rule.md` 错误处理；调用方是 `/app-key` handler，panic 会击穿成 500）。审阅（2026-09-29）确认该偏差成立；因其为**计划伪代码级**而非 ADR 级，未收入上表 |
+| 2 | 步骤 03：`build_openapi_for(assembly: &RouterAssembly)`（按装配配置取子集） | 无参 `build_openapi_open()`：取全量 spec 后按 `OPEN_ENDPOINTS` **按 operation 粒度**过滤 paths + 改写鉴权元数据 | 子集口径的事实源是 **`OPEN_ENDPOINTS`（步骤 07）而非 `RouterAssembly`**——同一份装配配置要同时喂路由与文档，口径一旦分叉（`assembly.chat` 为真但 `OPEN_ENDPOINTS` 漏 chat）就会产出「文档有、路由无」的 spec。让文档侧直读路由侧那份常量，分叉在结构上不可能。早期遗留的无调用点死代码 `build_openapi_for` 已于审阅阶段删除（2026-09-29） |
+| 3 | 步骤 07 验收：`PUT` / `DELETE /conversation/{id}` → **404** | 实为 **405** | `/conversation/{id}` **路径本身存在**（`GET` 详情已开放），只是 `PUT`/`DELETE` 未注册 → axum 的 method-not-allowed 回退给出 405（带 `Allow` 头）。订正（2026-10-08，实测）已同步 `spec/api-contract.md` §11 与交付文档 `docs/external/open-channel-integration-guide.md`（该文档面向外部集成方，口径错了会直接误导） |
+| 4 | 步骤 09 不变量 7：`grep NODE_OFFSET src/cli/mod.rs` 静态核验 | 追加单测 `src/test/unit/snowflake_node.rs`，偏移量计算抽为纯函数 `cli::offset_node_id(base, command)` | grep 只能证明「常量声明了三个不同值」，证明不了「分支挂对了偏移」与「折算后 node 位两两不等」——把 `Worker` 分支误写 `OPEN_NODE_OFFSET` 时 grep 全绿（三个值都在），但 worker 与 open 共用 `+16` 恒碰撞。node 位退化**无编译错误、无既有测试变红**，只有断言能拦。抽纯函数的前提是 `init_snowflake` 为 `OnceLock::set`（进程内只能初始化一次，单测无法直接调 `init_snowflake_per_role`） |
 
 ## 关键设计决策（各步骤展开）
 

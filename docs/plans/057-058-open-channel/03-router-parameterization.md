@@ -157,10 +157,21 @@ pub fn build_router_with(state: AppState, assembly: RouterAssembly) -> Router { 
 /// `namespaces()` 不变（全量清单），新增按 assembly 过滤：
 fn select_namespaces(assembly: &RouterAssembly) -> Vec<Namespace<AppState>> { ... }
 
-/// OpenAPI 同步参数化：`build_openapi`（全量）与 `build_openapi_for(&assembly)`（子集）。
+/// OpenAPI 同步参数化：`build_openapi(namespaces)`（全量）与 `build_openapi_open()`（开放子集）。
 pub fn build_openapi(namespaces: &[Namespace<AppState>]) -> utoipa::openapi::OpenApi { /* 不变 */ }
-pub fn build_openapi_for(assembly: &RouterAssembly) -> utoipa::openapi::OpenApi { ... }
+
+/// 开放子集：先取全量 spec，再按 `OPEN_ENDPOINTS`（归一化 + `/open/v1` 前缀）**按 operation 粒度**过滤。
+pub fn build_openapi_open() -> utoipa::openapi::OpenApi { ... }
 ```
+
+> **实现偏差（2026-10-08 订正）**：本节原设计为 `build_openapi_for(&assembly)`——复用装配配置做子集过滤。
+> 实际实现走**无参** `build_openapi_open()`：取全量 spec 后按 `OPEN_ENDPOINTS` 常量过滤 paths（按 operation
+> 粒度，因为同一路径可能挂未开放的 operation），并把鉴权元数据改写为 `x-auth: tenant_key`。
+> 差异理由：子集口径的真正事实源是 `OPEN_ENDPOINTS`（步骤 07），而**不是** `RouterAssembly`——同一份
+> 装配配置要同时喂路由与文档，一旦两者口径分叉（例如 `assembly.chat` 为真却漏了 `OPEN_ENDPOINTS` 里的 chat 项），
+> 就会出现「文档有、路由无」或反之。让文档侧直接读路由侧那份常量，口径不可能分叉。
+> 早期版本曾留下一份无人调用的 `build_openapi_for` 死代码，审阅阶段（2026-09-29）已删除。
+> 偏差登记见 [README 实现偏差表](README.md#实现偏差与本文档伪代码不一致已确认) #2。
 
 `build_router_with` 内部结构（顺序与改造前一致，每段用 `if` 包裹）：
 
@@ -208,7 +219,8 @@ cli/gateway.rs ──▶ gateway::run(cfg) ──▶ build_router(state)
 cli/open_gateway.rs ──▶ gateway::run_open(cfg) ──▶ build_router_with(state, RouterAssembly::open_subset())
                                                     └─▶ 再叠加 /open/v1 前缀 + tenant_key_auth
 
-cli/gen_doc.rs ──▶ build_openapi_for(&RouterAssembly::full() | &RouterAssembly::open_subset())
+cli/gen_doc.rs ──▶ build_openapi(&namespaces())        （--profile full，默认）
+             └──▶ build_openapi_open()                （--profile open，交付外部平台）
 
 Namespace（举例：conversation::group()）
   ├─ .only(&[("POST","/create"), ("GET","/list"), ("GET","/{id}")])
@@ -243,7 +255,7 @@ cargo run -- gen-doc -o /tmp/full.yaml     # 与改造前 spec 逐字一致（�
 
 - [ ] `RouterAssembly::full()` 装配结果与改造前 `build_router` **逐字节一致**（用 `gen-doc` 输出 diff 验证 + 既有集成测试全绿）
 - [ ] `RouterAssembly::open_subset()` 的 `route_paths()` 精确等于 ADR-057 决策 4 的清单（无多、无少）
-- [ ] `build_openapi_for(open_subset)` 只含开放端点，且不含 `update` / `delete`
+- [ ] `build_openapi_open()` 只含开放端点（8 条，全部带 `x-auth`），且不含 `update` / `delete`
 - [ ] `/upload/{conversation_id}` 与 `/skill/upload` 分别可独立挂载，各自 body 上限仍为 100MB
 - [ ] `swagger = false` 时 `/swagger-ui` 与 `/api-docs/openapi.json` 均不存在
 - [ ] `global_auth_layer = false` 时不挂 `jwt_auth` / `role_auth`

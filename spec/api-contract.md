@@ -666,7 +666,11 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 **开放子集有意不含的端点**：
 
 - **不含 `PUT` / `DELETE /conversation/{id}`**（ADR-057 决策 10）：外部平台不可改写或删除会话。
-  请求这两个路径 → **404**（路由根本不存在，不是 403）。
+  请求这两个路径 → **405**（路径存在但方法未注册），**不是 404 也不是 403**：开放子集经
+  `conversation::group().only([...])` 只保留 `POST /create` / `GET /list` / `GET /{id}`，
+  而 `/conversation/{id}` **这条路径本身仍存在**（`GET` 详情已开放）→ axum 的
+  method-not-allowed 回退给出 405（带 `Allow` 头）。405 与 404 对集成方的语义不同：
+  405 告知「资源存在、方法不对」，404 不泄露任何存在性线索。
 - **不含 `agent` 列举**（ADR-057 决策 17）：外部平台不可枚举 agent；但 `POST /conversation/create`
   的 `agent_id` **强校验**——`agent_id` 确实存在、`enabled = true`、归属当前租户，
   且该 agent 已绑定 `model_id`；任一不满足 **422**。

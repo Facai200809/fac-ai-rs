@@ -83,7 +83,7 @@
   - `cargo check --all-targets` 零 error；`cargo run -- gen-doc --profile open` 产出 **8 条 `/open/v1/*`**、全部带 `x-auth`
   - **反向校验**：`FACAI_CONFIG=src/shared/config/config.toml fac open-gateway` → **拒绝启动**，两条文案分别指向决策 8（缺 `[open]`）与决策 7（持有 `jwt-secret`）
   - **正向校验**：open 进程真实启动后 `GET /open/v1/health` → **200 `{"status":"ok"}`**；`/open/v1/conversation/list` 无 key → **401**；`/open/v1/swagger-ui`、`/open/v1/api-docs/openapi.json`、`/user/list`、`/open/v1/user/list`、`/open/v1/app-key/list` → **404**（临时配置 `0o600` 生成、验完即删，进程已停，无残留）
-  - `cargo test --lib` **1051 passed / 1 failed**（`mcp_probe::探测_连接被拒_返回网络不可达`——沙箱 `HTTP_PROXY` 把「连接被拒」转成 502 的**环境性**失败，与本计划无关）；`cargo test --lib -- integration:: --ignored` **71 passed / 0 failed**；`selfcheck.sh` **PASS 19 / WARN 0 / FAIL 0**
+  - `cargo test --lib` **1051 passed / 1 failed**（`mcp_probe::探测_连接被拒_返回网络不可达`——沙箱 `HTTP_PROXY` 把「连接被拒」转成 502 的**环境性**失败，与本计划无关）；`cargo test --lib -- integration:: --ignored` **71 passed / 0 failed**；`selfcheck.sh` **PASS 19 / WARN 0 / FAIL 0**（**2026-10-08 更新**：新增 `snowflake_node` 单测 5 条后为 `--lib` **1057 passed / 1 failed** / 110 ignored，失败项与原因不变）
   > 运行态清单中「真实外部平台调用 + A/B 标识隔离实跑 + 双进程 node 位比对」仍**留待部署时**执行——需真实 key 与外部调用方，静态核验无法覆盖；隔离不变量已由 `integration::open_channel_smoke` 在进程内覆盖（`开认证失败五种情形` / `开端到端_跨外部标识读会话返回404`）。
 - [x] **回归补跑（2026-09-29 补）**：`chat_stop_smoke` 2 条已修（新增 `ensure_llm_fixture` 夹具，`model_id` 由硬编码改为按夹具行实际雪花 id），**并顺带发现同类缺陷 2 处 + 测试数据不匹配 1 处**（原文未记，但属步骤 09 门禁「`integration:: --ignored` 全绿」的必做项）：
   - `worker_smoke`（2 条红）：`model_id` 硬编码 `1001/1002/1003` 且从不铺行 → 同款 `ensure_llm_fixture(db, cfg, tag)` 夹具。**修的过程还暴露两个更深的测试基建缺陷**：① 该套件从不调 `base::init_snowflake`，使 `next_id()` 恒返回 0（`ID_GEN` 未初始化 → `unwrap_or(0)`）——原实现每张表只插一行故未暴露，夹具一多即撞主键；已在其 `test_db()` 内显式初始化，顺带消除「单独跑 / 全量跑行为不一致」的顺序依赖；② 该用例的清理只在跑完时执行，装配失败中断会残留 `材料分析员` 撞 `uk_agent_defs_name` → 新增 `purge_stale_bound_fixture` 幂等前置
@@ -99,6 +99,11 @@
   - **② 外部后端不直连前端**：不作外部书面确认，改以**声明**落地——计划 README 新增「架构前提（声明）」块，外部接入指引已含 §〇 前提 1 与 §七「必须由你方后端调用」。
   - **③ `deploy.sh` 纳入 open 进程托管**：裁定**本阶段不纳入**——open 需独立 `config.open.toml`，而该脚本现按「一份 config 供 gateway / worker 共用」建模，纳入须同时改造配置分发与部署流程，属独立改造。`DEPLOYMENT.md` §2.1 与步骤 09 §4 同步为「已裁定」。
   - **④ `csv` 纳入产物白名单**：`shared/policy/artifact.rs` 写入白名单加 `csv`（展示侧派生自动放行），单测 + `spec/{agent,auth,api}-contract.md` + `decisions/044` 修订记录同步；`upload_file_smoke` 用例回改 `.csv`。
+- [x] **计划文档三处偏差回填（2026-10-08，管理员裁定「回填偏差」）**：批二编码完成度核查时发现「计划文档 ≠ 实现」三处，逐处订正 + 补测试：
+  - **① 步骤 03：`build_openapi_for(&assembly)` 名漂移**：实际实现是**无参** `build_openapi_open()`——取全量 spec 后按 `OPEN_ENDPOINTS`（归一化 + `/open/v1` 前缀）**按 operation 粒度**过滤 paths，并把鉴权元数据改写为 `x-auth: tenant_key`。差异理由是口径事实源的选择：子集应由 **`OPEN_ENDPOINTS`（步骤 07）** 单点决定，而不是 `RouterAssembly`——同一份装配配置要同时喂路由与文档，一旦分叉就会产出「文档有、路由无」的 spec。已订正 plan 03 的函数签名 / 调用链 / 验收项共 3 处，并登记计划 README 实现偏差表 #2
+  - **② 步骤 07：`PUT` / `DELETE /conversation/{id}` 实为 405，计划写 404**（实测）：`/conversation/{id}` **路径本身存在**（`GET` 详情已开放），只是两方法未注册 → axum 的 method-not-allowed 回退给出 **405**（带 `Allow` 头）。与「跨租户 / 路径整体不存在」的 404 语义不同（405 泄露「资源存在」这一点，恰好是对集成方的有用提示）。**共 4 处口径同步**：plan 07 验收表、plan 09 阶段 2 检查表、`spec/api-contract.md` §11、交付文档 `docs/external/open-channel-integration-guide.md`（边界表 + 错误码表新增 405 行）——后两者面向外部集成方，口径错了会直接误导调用方；另同步 plan 08 的错误码清单
+  - **③ node 位 `+8 ≠ +16` 可测未测**：原仅有步骤 09 不变量 7 的 `grep NODE_OFFSET` 级核验。**grep 只能证明「常量声明了三个不同值」，证明不了「分支挂对了偏移」**——把 `Commands::Worker` 分支误写成 `OPEN_NODE_OFFSET`（常量各自没错、grep 全绿）时 worker 与 open 共用 `+16` 恒碰撞。处置：把偏移量计算抽为纯函数 `cli::offset_node_id(base, command)`（抽出的前提是 `init_snowflake` 为 `OnceLock::set`、进程内只能初始化一次，单测**无法**直接调 `init_snowflake_per_role`），新增 `src/test/unit/snowflake_node.rs` 5 条用例（取值 0/8/16、其余命令保持原值、`base` 全合法域 `0..=31` 两两不等、恒落 5 位域、模 32 边界语义）；不变量 7 升级为「grep + 单测」双层；`spec/database-contract.md` §1 补 OpenGateway 偏移（原文只写 Worker，属契约遗漏）
+  > 三处偏差均登记计划 README「实现偏差」表（#2 / #3 / #4）；编码侧零行为变更（`offset_node_id` 与原 match 分支逐路径等价）。
 
 ---
 

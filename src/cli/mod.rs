@@ -136,17 +136,25 @@ const OPEN_NODE_OFFSET: i32 = 16;
 /// 时序约束（ADR-057 决策 11）：本函数必须先于路由装配执行——open 通道的中间件与 handler
 /// 都会调 `next_id()`（建影子身份 / 建会话），届时再初始化已经来不及。
 fn init_snowflake_per_role(cfg: &AppConfig, command: &Commands) {
-    let (machine_id, node_id) = match command {
-        Commands::Worker => (
-            cfg.system.snowflake_machine_id,
-            (cfg.system.snowflake_node_id + WORKER_NODE_OFFSET).rem_euclid(32),
-        ),
-        Commands::OpenGateway => (
-            cfg.system.snowflake_machine_id,
-            (cfg.system.snowflake_node_id + OPEN_NODE_OFFSET).rem_euclid(32),
-        ),
+    let node_id = offset_node_id(cfg.system.snowflake_node_id, command);
+    crate::shared::models::base::init_snowflake(cfg.system.snowflake_machine_id, node_id);
+}
+
+/// 按进程角色把配置 `node_id` 折算为实际写入的 `node_id`（纯函数）。
+///
+/// 抽为独立纯函数的理由：`init_snowflake` 底层是 `OnceLock::set`，进程内只能初始化一次，
+/// 单测**无法**调用 [`init_snowflake_per_role`] 去反复验证「三个角色的 node 位两两不等」——
+/// 而这条不变量最容易静默退化：把 `OPEN_NODE_OFFSET` 误写成 `WORKER_NODE_OFFSET` 不会有
+/// 任何编译错误，既有测试也不会红，后果是 open 与 worker 共用 DB 时产出相同 ID、
+/// 落库撞 `chat_messages_pkey`（ADR-050 的真实事故形态）。守门测试见
+/// `src/test/unit/snowflake_node.rs`。
+///
+/// 取 `rem_euclid(32)` 而非 `+`：node 只有 5 位（`0~31`），配置值贴近上界时相加会溢出该字段。
+pub(crate) fn offset_node_id(base: i32, command: &Commands) -> i32 {
+    match command {
+        Commands::Worker => (base + WORKER_NODE_OFFSET).rem_euclid(32),
+        Commands::OpenGateway => (base + OPEN_NODE_OFFSET).rem_euclid(32),
         // gateway 及其余命令保持配置值，与历史数据一致
-        _ => (cfg.system.snowflake_machine_id, cfg.system.snowflake_node_id),
-    };
-    crate::shared::models::base::init_snowflake(machine_id, node_id);
+        _ => base,
+    }
 }
