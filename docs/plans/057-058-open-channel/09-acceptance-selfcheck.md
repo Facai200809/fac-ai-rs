@@ -48,7 +48,7 @@
 | 通道不互通 | 内部 JWT 用户调 `GET /conversation/{open 建的会话 id}` | **404**（同上作用域） |
 | 主链路 | 完整走一遍 create → `/chat/stream` 订阅 → `/chat` 发送 → 收事件 → `/upload` 传文件 → 再 `/chat` 引用 file 块 → `/media` 取产物 | 全链路通；产物体积与 `Conversation.artifacts` 一致 |
 | agent 强校验 | `POST /open/v1/conversation/create` 不传 `agent_id` / 传他租户 agent / 传禁用 agent / 传无 model 的 agent | **全部 422**（ADR-057 决策 17） |
-| 不可变端点 | `PUT` / `DELETE /open/v1/conversation/{id}` | **404**（决策 10：不纳入开放子集） |
+| 不可变端点 | `PUT` / `DELETE /open/v1/conversation/{id}` | **405**（决策 10：不纳入开放子集。**订正 2026-10-08**：原文写 404，实测为 405——`/conversation/{id}` 路径存在（`GET` 已开放），只是两方法未注册 → method-not-allowed） |
 | 无 Swagger | `GET /open/v1/swagger-ui` / `/open/v1/api-docs/openapi.json` | 404 |
 | 健康检查 | `GET /open/v1/health`（无 key） | 200 `{"status":"ok"}` |
 | 签发权限 | TenantAdmin 不传 `tenant_id` / 传他人 `tenant_id`；SuperAdmin 传任意；普通用户调任一 `/app-key/*` | 200 / **403** / 200 / **403** |
@@ -82,11 +82,14 @@ grep -rn "kind" src/gateway/handler/business/conversation.rs src/gateway/handler
 # 6. 影子账号角色不得从库读取（应无输出；role 必须硬编码 User）
 grep -rn "UserRole::from_db_str" src/gateway/identity.rs
 
-# 7. snowflake 偏移不得重复
-grep -n "NODE_OFFSET" src/cli/mod.rs
+# 7. snowflake 偏移不得重复（静态 grep + 单测双层）
+grep -n "NODE_OFFSET" src/cli/mod.rs          # 三个取值应分别为 0（其余命令）/ 8（worker）/ 16（open）
+cargo test --lib snowflake_node               # 断言三角色偏移两两不等 + 恒落 5 位 node 域
 ```
 
 不变量 5 是**本计划最重要的架构断言**：一旦 `kind` 出现在归属校验相关 handler 里，说明「影子账号让业务层零改动」这个前提被破坏，方案已走样（ADR-058 备选方案 B 的失败模式）。
+
+不变量 7 原为纯 grep 级核验，2026-10-08 补单测后升级为双层：**grep 只能证明「常量声明了三个不同的值」，证明不了「折算后的 node 位两两不等」**。反例：把 `Commands::Worker` 分支误写成 `OPEN_NODE_OFFSET`（常量本身各自没写错、grep 看到三个值都在且各不相同），但 worker 与 open 实际共用 `+16` → 恒碰撞。同理，漏掉 `.rem_euclid(32)`、或让 `_` 分支也带上偏移，grep 都看不出来。真正的判据是「对配置值全合法域 `0..=31` 逐一求值后三角色两两不等」（数学上等价于「三者的偏移量 mod 32 互不相同」，但这层等价关系必须由测试钉住，不能靠人记得）。这正是 `src/test/unit/snowflake_node.rs` 的覆盖范围——偏移量计算已抽为纯函数 `cli::offset_node_id`，因为 `init_snowflake` 是 `OnceLock::set`，进程内只能初始化一次，单测无法直接调 `init_snowflake_per_role`。
 
 ---
 

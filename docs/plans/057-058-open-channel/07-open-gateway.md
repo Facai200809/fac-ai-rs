@@ -286,6 +286,8 @@ fac open-gateway
 1. **`OPEN_ENDPOINTS` 是「对外开放面」的唯一事实源**：路由装配、OpenAPI、测试断言三处读同一份常量。这样「open 进程到底开了什么」只在一个地方可改，也让步骤 09 的验收能给出可 grep 的不变量。
 2. **健康检查必须在鉴权层之外**：先对含业务路由的 Router 施加 `.layer(tenant_key_auth)`，**再** `merge` 一个裸的健康检查 Router。若把 `/health` 放在同一 Router 内再 layer，探测就需要携带 key——运维监控得管 key 分发，且 key 泄露面扩大。ADR-057 本身也把 `/chat/health` 与「独立健康检查端点」当成两回事。
 3. **`OPEN_NODE_OFFSET = 16`**：与 `WORKER_NODE_OFFSET = 8` 一样，只需保证模 32 后互不相等。`base+8` 与 `base+16` 恒不等 ✓。**不能省这一步**——ADR-050 的真实事故是「两进程共用 node_id → 产出相同 ID → `chat_messages_pkey` 主键冲突」，open 进程会写库（建影子身份、建会话、写 `agent_run_jobs`）。
+   - **取模而非相加**：node 只有 5 位（`0~31`），配置值贴近上界时 `base+16` 会溢出该字段，故实现用 `rem_euclid(32)`。
+   - **本条的偏移量计算已抽为纯函数** `cli::offset_node_id(base, command)`，由 `src/test/unit/snowflake_node.rs` 断言「三角色对任意合法 base 两两不等 + 恒落 5 位域」。**纯 grep 级核验不够**：把 `OPEN_NODE_OFFSET` 误写成 `WORKER_NODE_OFFSET` 不会有任何编译错误，既有测试也不会红，只有断言能拦——步骤 09 的不变量 7 因此升级为「grep + 单测」双层。抽纯函数的必要条件是 `init_snowflake` 是 `OnceLock::set`（进程内只能初始化一次），单测无法直接调用 `init_snowflake_per_role`。
 4. **`run_open` 与 `run` 的差异只有三处、且集中在 AppState 构造**：这个「差异最小化」本身是设计目标——它保证 `/media`、`/upload`、`/chat` 这些复用 handler 在两侧行为一致。若两侧出现第四处差异，说明开放面正在长出独立语义，应该回去重新审视决策。
 5. **`gen-doc --profile open` 而不是新增 `gen-doc-open` 子命令**：两者是同一件事（生成 spec），差别只是一个路径过滤；新增子命令会让 `cli` 的命令表变长而无新能力。
 6. **路径归一化（`{*path}` ↔ `{path}`）必须在比对前做**：axum 0.8 的通配段写法与 OpenAPI 的路径参数写法不同，`/media` 恰好同时出现在路由表与文档表里。不归一化的后果不是报错，而是**静默丢文档**（过滤不中 → spec 里没有 `/media` 条目）。
@@ -316,8 +318,15 @@ cargo run -- gen-doc --profile open -o /tmp/open.yaml
 - [ ] `GET /open/v1/health` 无 key 可达；`GET /open/v1/conversation/list` 无 key → 401
 - [ ] `POST /open/v1/conversation/create` 带合法 key → 200，`conversation.user_id` = 影子行 id
 - [ ] `GET /open/v1/conversation/{他人会话 id}` → **404**（ADR-059 归属校验生效，无需额外代码）
-- [ ] `PUT /open/v1/conversation/{id}` / `DELETE` → **404**（路由不存在）
+- [ ] `PUT /open/v1/conversation/{id}` / `DELETE` → **405**（**非 404**）
+  > 订正（2026-10-08，实测）：原文写 404，实际是 405。机制：open 子集经 `conversation::group().only([...])` 只保留
+  > `POST /create` / `GET /list` / `GET /{id}`，`/conversation/{id}` **这条路径仍然存在**（GET 已注册），
+  > 只是 PUT/DELETE 两个方法未注册 → axum 的 method-not-allowed 回退给出 **405**（带 `Allow` 头）。
+  > 与上一行的「404」区分：404 是**路径整体不存在**（如 `/open/v1/user/list`、跨租户的他人会话 id），
+  > 405 是**路径存在但方法未开放**。两者对集成方的语义不同——405 明确告知「这个资源存在，换方法或别调」，
+  > 404 不给任何存在性线索。集成指南按此口径编写
 - [ ] `GET /open/v1/swagger-ui` / `/open/v1/api-docs/openapi.json` → 404（未挂载）
 - [ ] `gen-doc --profile open` 产出的 spec 中每条 path 都能与 `OPEN_ENDPOINTS` 对上（含 `/media`）
 - [ ] 用完整 `config.toml` 启动 open 进程 → 启动失败，文案指向 ADR-057 决策 7
 - [ ] open 进程与 gateway 同时运行，各自建会话，`node_id` 位不同（取两行 `id` 比对 node 位）
+  > 运行态比对留待部署时执行（需真实 key 与外部调用方）；**静态侧已由 `src/test/unit/snowflake_node.rs` 覆盖**（三角色偏移对任意合法 base 两两不等 + 恒落 5 位域），不必等到运行态才发现退化
