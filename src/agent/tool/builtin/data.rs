@@ -1,8 +1,8 @@
-//! 文件读写工具（read_file / write_file / ls_dir）——步骤 8
+//! 文件读写工具（read_file / write_file / edit_file / ls_dir / delete_file）——步骤 8
 //!
 //! workspace 内的文件读写。`read_file` / `ls_dir` 是只读工具（可并行），
-//! `write_file` 是有状态工具（串行）。工具路径自动拼接会话工作目录前缀，
-//! 并做路径边界检查，防止 `../` 穿越。
+//! `write_file` / `edit_file` / `delete_file` 是有状态工具（串行）。工具路径自动拼接会话
+//! 工作目录前缀，并做路径边界检查，防止 `../` 穿越。
 //! `write_file` / `edit_file` 的可写类型取自 `shared/policy/artifact.rs` 的
 //! `ALLOWED_ARTIFACT_EXTENSIONS`，提示词与报错文案由该清单拼接生成（ADR-043）。
 //!
@@ -546,6 +546,140 @@ impl EditFileTool {
         out.append(&mut new_lines);
         out.extend_from_slice(&lines[end_line..]);
         Ok(out.join("\n"))
+    }
+}
+
+// ── 删除工具 ──
+
+/// workspace 内的运行期状态目录（工具输出缓存 + 会话绑定技能副本）
+///
+/// 由 [`DeleteFileTool`] 硬保护：删除会破坏运行期状态（ADR-060 决策 2）。
+const PROTECTED_STATE_DIR: &str = ".agents";
+
+/// 删除 workspace 内的文件或目录（ADR-060）
+///
+/// 边界（MUST）：
+/// - 默认只删**单个文件**；删除**目录**需显式 `recursive=true`（空目录同样要求，消歧义）
+/// - 符号链接**只删链接本身**，不跟随目标（`symlink_metadata` 判定）
+/// - workspace **根目录**与 `.agents/**` 拒绝删除
+/// - 目标不存在 → 返回错误，不静默成功
+///
+/// 删除不即时登记产物：沿用 batch 末 workspace walker 契约（ADR-037），不新增删除事件。
+pub struct DeleteFileTool;
+
+impl DeleteFileTool {
+    /// 删除目标的边界判定（纯函数，便于单测）
+    ///
+    /// 依据「workspace 相对路径的首个 Normal 组件」判定：
+    /// - 无 Normal 组件（`.` / 空串 / workspace 本身）→ workspace 根，拒绝
+    /// - 首组件为 `.agents` → 运行期状态目录，拒绝
+    fn guard(workspace: &Path, full: &Path) -> Result<(), &'static str> {
+        let Ok(rel) = full.strip_prefix(workspace) else {
+            return Err("路径越界：不允许的路径");
+        };
+        let first = rel.components().find_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n),
+            _ => None, // `.` / 空串不计入
+        });
+        match first {
+            None => Err("拒绝删除：workspace 根目录不可删除"),
+            Some(name) if name == PROTECTED_STATE_DIR => {
+                Err("禁止删除 .agents/ 内部路径（工具输出缓存与会话绑定技能副本）")
+            }
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for DeleteFileTool {
+    fn name(&self) -> &str {
+        "delete_file"
+    }
+
+    fn description(&self) -> &str {
+        "删除 workspace 内的文件或目录（不可恢复）。默认只删单个文件；删除目录必须显式传 \
+         recursive=true（连同其下全部内容）。仅用于清理自己产生的中间文件，或用户明确要求删除的目标；\
+         workspace 根目录与 .agents 目录不可删除，符号链接只删链接本身。"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "workspace 内的相对路径（文件或目录）"
+                },
+                "recursive": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "删除目录时必须为 true（连同其下全部内容）；删除文件时忽略"
+                }
+            },
+            "required": ["path"]
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        false // 有状态，串行
+    }
+
+    async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let path = match args["path"].as_str() {
+            Some(p) => p,
+            None => return ToolResult::error(&ctx.session_id, "缺少 path 参数"),
+        };
+        let recursive = args["recursive"].as_bool().unwrap_or(false);
+
+        // 路径自动拼接会话工作目录前缀 + 越界校验（与 write_file / edit_file 同一套）
+        let full = match resolve_workspace_path(&ctx.workspace, path) {
+            Some(p) => p,
+            None => return ToolResult::error(&ctx.session_id, "路径越界：不允许的路径"),
+        };
+        if let Err(msg) = Self::guard(&ctx.workspace, &full) {
+            return ToolResult::error(&ctx.session_id, msg);
+        }
+
+        // symlink_metadata：不跟随符号链接，避免「删链接=删目标」
+        let meta = match tokio::fs::symlink_metadata(&full).await {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return ToolResult::error(&ctx.session_id, format!("删除失败：目标不存在：{path}"))
+            }
+            Err(e) => return ToolResult::error(&ctx.session_id, format!("删除失败：{e}")),
+        };
+
+        if meta.file_type().is_symlink() {
+            return match tokio::fs::remove_file(&full).await {
+                Ok(()) => ToolResult::ok(
+                    &ctx.session_id,
+                    format!("已删除符号链接：{path}（未跟随目标）"),
+                ),
+                Err(e) => ToolResult::error(&ctx.session_id, format!("删除失败：{e}")),
+            };
+        }
+
+        if meta.file_type().is_dir() {
+            if !recursive {
+                return ToolResult::error(
+                    &ctx.session_id,
+                    format!("目标是目录：删除目录需显式传 recursive=true（路径：{path}）"),
+                );
+            }
+            return match tokio::fs::remove_dir_all(&full).await {
+                Ok(()) => ToolResult::ok(&ctx.session_id, format!("已删除目录：{path}")),
+                Err(e) => ToolResult::error(&ctx.session_id, format!("删除失败：{e}")),
+            };
+        }
+
+        match tokio::fs::remove_file(&full).await {
+            Ok(()) => ToolResult::ok(
+                &ctx.session_id,
+                format!("已删除文件：{path}（{} 字节）", meta.len()),
+            ),
+            Err(e) => ToolResult::error(&ctx.session_id, format!("删除失败：{e}")),
+        }
     }
 }
 

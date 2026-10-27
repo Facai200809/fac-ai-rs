@@ -6,13 +6,15 @@
 //! - 黑名单聚焦**危险标准库模块**（os/subprocess/socket/pty 等）与**动态执行/进程环境 API**。
 //!
 //! [`PY_PREINSTALL_TABLE`] 为预装库白名单（供 `run_python_script` 的 description 拼接），
-//! 与 `scripts/deploy.sh` 的 `PY_WHITELIST_PKGS`（bash）同值——跨语言无法共享，
-//! 改动本表时需双端同步（ADR-043 标注）。
+//! 与 `scripts/deploy.sh` 的 `PY_WHITELIST_PKGS`（bash）同源——跨语言无法共享，
+//! 改动本表时需双端同步（ADR-043 标注）。差异仅一处：`et-xmlfile` 是 openpyxl 的
+//! 传递依赖，部署侧显式钉版本，本表不单独提示（不作为可直接 import 的库宣传）。
 
 use std::sync::LazyLock;
 
-/// 预装白名单库表（包名, 提示词标注）——唯一事实源，供 description 拼接；
-/// 与 `scripts/deploy.sh::PY_WHITELIST_PKGS` 保持一致，改动需双端同步。
+/// 预装白名单库表（包名, 导入名标注）——唯一事实源，供 description 拼接；
+/// 与 `scripts/deploy.sh::PY_WHITELIST_PKGS` 保持同步（该清单另含 et-xmlfile 传递依赖），
+/// 改动需双端同步。
 pub static PY_PREINSTALL_TABLE: LazyLock<&'static [(&'static str, &'static str)]> = LazyLock::new(|| {
     super::pairs_or(
         super::get().map(|c| c.py_preinstall_table.as_slice()),
@@ -23,6 +25,14 @@ pub static PY_PREINSTALL_TABLE: LazyLock<&'static [(&'static str, &'static str)]
             ("python-docx", "docx"),
             ("pypdf", ""),
             ("requests", ""),
+            // 2026-10-27 扩容（ADR-041 决策 3 修订）：文档/图表/校验类
+            ("jinja2", ""),
+            ("matplotlib", ""),
+            ("pillow", "PIL"),
+            ("python-pptx", "pptx"),
+            ("lxml", ""),
+            ("XlsxWriter", "xlsxwriter"),
+            ("pydantic", ""),
         ],
     )
 });

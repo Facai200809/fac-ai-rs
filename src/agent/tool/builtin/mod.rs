@@ -3,7 +3,7 @@
 //! 步骤 7~8 的内置工具统一归入此模块：
 //! - [`script`]（步骤 7）：`run_script_by_deno` 脚本执行工具（Deno 沙箱）
 //! - [`python`]（ADR-041）：`run_python_script` Python 脚本执行工具（uv venv 沙箱）
-//! - [`data`]（步骤 8）：`read_file` / `write_file` 文件读写
+//! - [`data`]（步骤 8）：`read_file` / `write_file` / `edit_file` / `ls_dir` / `delete_file` 文件读写与删除
 //! - [`http`]（步骤 8）：`http_request` 受限 HTTP 调用
 //! - [`web`]：`web_structure` 结构提取 + `web_fetch` 正文抓取 + `web_search` 元搜索
 //! - [`memory`]（步骤 8）：`memory_read` / `memory_write` 持久记忆
@@ -23,7 +23,7 @@ pub mod script;
 /// Python 脚本运行时工具（run_python_script + uv venv 沙箱，ADR-041）
 pub mod python;
 
-/// 文件读写工具（read_file / write_file）
+/// 文件读写与删除工具（read_file / write_file / edit_file / ls_dir / delete_file）
 pub mod data;
 
 /// HTTP 请求工具（http_request）
@@ -58,6 +58,7 @@ pub mod control;
 /// | `write_file` | data | ✗ | | |
 /// | `edit_file` | data | ✗ | | |
 /// | `ls_dir` | data | ✓ | | |
+/// | `delete_file` | data | ✗ | | |
 /// | `http_request` | http | ✗ | | |
 /// | `web_structure` | web | ✓ | | |
 /// | `web_fetch` | web | ✓ | | |
@@ -90,6 +91,8 @@ pub fn register_builtin_tools(
     registry.register(Arc::new(data::WriteFileTool));
     registry.register(Arc::new(data::EditFileTool));
     registry.register(Arc::new(data::LsDirTool));
+    // 删除（ADR-060：目录需 recursive=true，workspace 根与 .agents 禁删）
+    registry.register(Arc::new(data::DeleteFileTool));
 
     // 网络
     registry.register(Arc::new(http::HttpRequestTool::new()));
