@@ -89,6 +89,30 @@ fn python_validator_拒绝越权路径() {
     );
 }
 
+// ── 预装白名单表（提示词事实源）──
+
+#[test]
+fn python_预装白名单包含文档图表库且标注导入名差异() {
+    use crate::shared::policy::python::PY_PREINSTALL_TABLE;
+    let names: Vec<&str> = PY_PREINSTALL_TABLE.iter().map(|(n, _)| *n).collect();
+    // ADR-041 决策 3（2026-10-27 扩容）必须包含的库
+    for pkg in ["jinja2", "matplotlib", "pillow", "python-pptx", "lxml", "XlsxWriter", "pydantic"] {
+        assert!(names.contains(&pkg), "白名单缺少 {pkg}（需与 deploy.sh 同步）");
+    }
+    // 包名 ≠ 导入名的库必须带标注，否则提示词会教模型 import 不存在的模块
+    let gloss = |pkg: &str| {
+        PY_PREINSTALL_TABLE
+            .iter()
+            .find(|(n, _)| *n == pkg)
+            .map(|(_, g)| *g)
+            .unwrap_or("")
+    };
+    assert_eq!(gloss("pillow"), "PIL");
+    assert_eq!(gloss("python-pptx"), "pptx");
+    assert_eq!(gloss("XlsxWriter"), "xlsxwriter");
+    assert_eq!(gloss("python-docx"), "docx");
+}
+
 // ── resolve_script_path 扩展名与越界 ──
 
 #[test]

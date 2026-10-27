@@ -39,7 +39,11 @@ UV_BIN="${HOME}/.facai/bin/uv"
 VENV_DIR="${HOME}/.facai/venvs/facai-py"
 
 # Python venv 预装白名单库（与 ADR-041 / config python-path 语义一致）
-PY_WHITELIST_PKGS="pandas numpy openpyxl python-docx pypdf requests"
+#
+# 同时服务两条通道：`run_python_script`（直接 spawn 该 venv 的 python）与
+# `run_skill_script` 的 `.py` 脚本（`uv run` 经 VIRTUAL_ENV 指向同一 venv，见 start_one）。
+# 改动本清单时必须同步 src/shared/policy/python.rs::PY_PREINSTALL_TABLE（提示词来源）。
+PY_WHITELIST_PKGS="pandas numpy openpyxl python-docx pypdf requests jinja2 matplotlib pillow python-pptx lxml XlsxWriter pydantic et-xmlfile"
 
 # deno-allowlist / config 中引用的 deno 路径；部署后写回配置用的占位
 DENO_PATH="${DENO_DIR}/deno"
@@ -101,6 +105,22 @@ install_uv() {
     info "uv 安装完成: ${UV_BIN}"
 }
 
+# 包名 → 顶层导入名（两者不一致的包在此登记；未登记时取包名首个 '-' 前的片段）
+#
+# 存在的意义：白名单完整性检查用 `import <名>` 判断，包名与导入名不一致的包
+# （pillow→PIL、python-pptx→pptx、XlsxWriter→xlsxwriter …）若不登记，检查恒失败，
+# 每次 install-env 都会重装一遍白名单库。
+py_import_name() {
+    case "$1" in
+        pillow)      echo "PIL" ;;
+        python-docx) echo "docx" ;;
+        python-pptx) echo "pptx" ;;
+        XlsxWriter)  echo "xlsxwriter" ;;
+        et-xmlfile)  echo "et_xmlfile" ;;
+        *)           echo "${1%%-*}" ;;
+    esac
+}
+
 setup_venv() {
     # 创建 venv（幂等：已存在则跳过，仅确保 python 可执行）
     if [ ! -x "${VENV_DIR}/bin/python" ]; then
@@ -112,7 +132,7 @@ setup_venv() {
     local missing=""
     for pkg in ${PY_WHITELIST_PKGS}; do
         # 仅检查顶层导入名是否可解析（-c 无 pip 依赖，避免误把缺传递依赖当缺失）
-        if ! "${VENV_DIR}/bin/python" -c "import ${pkg%%-*} " >/dev/null 2>&1; then
+        if ! "${VENV_DIR}/bin/python" -c "import $(py_import_name "${pkg}")" >/dev/null 2>&1; then
             missing="${missing} ${pkg}"
         fi
     done
@@ -305,6 +325,7 @@ start_one() {
     info "启动 ${name} ..."
     # nohup + 后台；PID 落盘；stdout/stderr 均入日志
     # 注意：FACAI_CONFIG 强制指向 deploy/config.toml，避免二进制读到源码树内配置
+    # 运行时环境（PATH / VIRTUAL_ENV）在 start() 内统一 export，由子进程继承。
     (
         cd "${REPO_ROOT}"
         FACAI_CONFIG="${CONFIG_PATH}" nohup "${BIN_PATH}" "${name}" \
@@ -318,6 +339,17 @@ start() {
     [ -x "${BIN_PATH}" ] || err "二进制不存在: ${BIN_PATH}，请先 build"
     prepare_config
     [ -f "${CONFIG_PATH}" ] || err "生产配置不存在: ${CONFIG_PATH}，请先准备 deploy/config.toml"
+    # 统一运行时环境（gateway / worker 共用，nohup 子进程继承）：
+    # - PATH 补 ~/.local/bin（uv 安装位置）与 DENO_DIR：非交互 shell 的 PATH 常不含它们，
+    #   否则 run_skill_script 的 `uv` 直接 ENOENT（2026-10-27 线上重启踩坑）
+    # - VIRTUAL_ENV 指向预装 venv：`run_skill_script` 的 .py 走 `uv run`，uv 据此选中
+    #   该 venv，使技能脚本与 `run_python_script` 共用 ADR-041 白名单库（ADR-035）
+    export PATH="${HOME}/.local/bin:${DENO_DIR}:${PATH}"
+    if [ -x "${VENV_DIR}/bin/python" ]; then
+        export VIRTUAL_ENV="${VENV_DIR}"
+    else
+        warn "venv 未就绪（${VENV_DIR}），技能 .py 将回落到裸 Python；建议先执行 install-env"
+    fi
     start_one gateway
     start_one worker
 }

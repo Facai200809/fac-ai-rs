@@ -732,7 +732,9 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 ### workspace 路径安全
 
-- `read_file` / `write_file` / `run_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
+- `read_file` / `write_file` / `edit_file` / `ls_dir` / `delete_file` / `run_script` / `run_python_script` 工具的路径操作 **MUST** 以 `ctx.workspace` 为根。
+
+- `delete_file` 的符号链接处理 **MUST** 采用「只删链接本身、不跟随目标」（`symlink_metadata` 判定）；workspace 根目录与 `{workspace}/.agents/**` **MUST NOT** 可删（ADR-060）。
 
 - `run_script` 的 `file_path` **MUST** 接受 workspace 内的 `.ts` / `.tsx` / `.js` 脚本（相对路径或 workspace 内绝对路径），**MUST** 拒绝其他扩展名，并在读取文件前完成路径边界校验；文件内容读取后才执行静态安全校验（ADR-038）。
 
@@ -754,6 +756,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `write_file`       | data    |      ✗      |     <br />    | 路径限制在 workspace 内，相对路径自动拼接；仅允许 `ALLOWED_ARTIFACT_EXTENSIONS`（md / json / html / ts / tsx / js / svg / pptx / py / pyc / ppt / xlsx / xls / pdf / docx / doc / csv）文件类型，提示词与报错文案由该清单拼接生成（ADR-043）；**不即时登记产物**——落盘后由 batch 末 workspace walker 统一扫描派发（ADR-037 解耦，移除 `produces_artifact()` 绑定）                                                                      |
 | `edit_file`        | data    |      ✗      |     <br />    | 精准编辑 workspace 内已有文件（白名单与 write\_file 同一套 `ALLOWED_ARTIFACT_EXTENSIONS`，ADR-043）；两种互斥模式：① 查找替换（`old` 必须命中否则报错，`replace_all` 控制全替换/仅首个）；② 行区间替换（`start_line`/`end_line` 1-based 含端点，`new` 可为多行、空串即删行）；**不即时登记产物**，size 变化由 batch 末 walker 判定为 `artifact-updated`（ADR-037） |
 | `ls_dir`           | data    |      ✓      |     <br />    | 目录树（默认深度 2，最大 5）；路径限制在 workspace 内                                                                                                                                                                                                       |
+| `delete_file`      | data    |      ✗      |     <br />    | 删除 workspace 内的文件/目录（不可恢复）；**MUST** 仅删单个文件，删目录 **MUST** 显式 `recursive=true`；workspace 根目录与 `{workspace}/.agents/**` **MUST NOT** 可删；符号链接 **MUST** 只删链接本身（`symlink_metadata`，不跟随目标）；目标不存在 **MUST** 返回错误；**不即时登记产物**（沿用 batch 末 walker，不新增删除事件）（ADR-060） |
 | `http_request`     | http    |      ✗      |     <br />    | 域名白名单（支持子域名后缀匹配）                                                                                                                                                                                                                         |
 | `web_structure`    | web     |      ✓      |     <br />    | 抓取 URL 返回 DOM 结构摘要（Markdown），不返回正文；输出截断与落盘见"工具输出截断与落盘"                                                                                                                                                                          |
 | `web_fetch`        | web     |      ✓      |     <br />    | 抓取 URL，HTML → Markdown 压缩（200KB 上限，超限引导）                                                                                                                                                                                                 |
@@ -861,7 +864,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - `register_builtin_tools(registry, deno_path, python_path, db, searxng_url)` **MUST** 在 agent 启动时调用一次。
 
-- 基础注册 13 个内置工具（含 `run_python_script`、`ls_dir`、`web_structure`、`web_fetch`、`web_search`）；名单随 ADR-021/022/034/041 演进迭代。
+- 基础注册 15 个内置工具（含 `run_python_script`、`ls_dir`、`delete_file`、`web_structure`、`web_fetch`、`web_search`）；名单随 ADR-021/022/034/041/060 演进迭代。
 
 - `run_skill_script` **MUST NOT** 经 `register_builtin_tools` 注册，而由 `SkillManager::register_skill_script` 注册（与 `activate_skill` 同轨；catalog 空则不注册，ADR-035）。
 

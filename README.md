@@ -126,7 +126,7 @@ bash scripts/deploy.sh status      # 查看 gateway/worker 状态
 bash scripts/deploy.sh restart     # 停旧 + 启新
 ```
 
-首次部署后请编辑 `deploy/config.toml`（自动基于模板生成，含数据库/Redis/JWT/LLM 密钥），再执行 `restart` 生效。沙箱二进制路径（`deno-path` / `python-path`）由脚本在**每次 start 时幂等补齐**为实际安装位置——缺失则补、仍是模板裸名则改写、已自定义则原样保留（改动前自动备份）；venv 预装白名单库为 `pandas numpy openpyxl python-docx pypdf requests`（对应 `run_python_script` 可用的库）。
+首次部署后请编辑 `deploy/config.toml`（自动基于模板生成，含数据库/Redis/JWT/LLM 密钥），再执行 `restart` 生效。沙箱二进制路径（`deno-path` / `python-path`）由脚本在**每次 start 时幂等补齐**为实际安装位置——缺失则补、仍是模板裸名则改写、已自定义则原样保留（改动前自动备份）；venv 预装白名单库为 `pandas numpy openpyxl python-docx pypdf requests jinja2 matplotlib pillow python-pptx lxml XlsxWriter pydantic`（对应 `run_python_script` 可用的库，`run_skill_script` 的 `.py` 脚本经 `VIRTUAL_ENV` 共用同一 venv）。
 
 ---
 
@@ -168,6 +168,7 @@ src/
 | `run_script` | script | | | Deno 沙箱执行 LLM 生成代码 |
 | `read_file` | data | ✓ | | 读取工作区文件（路径安全检查，不限类型） |
 | `write_file` | data | | | 写入工作区文件（仅限 md/json/html/ts/tsx/svg） |
+| `delete_file` | data | | | 删除工作区文件/目录（目录需 recursive=true；workspace 根与 .agents 禁删） |
 | `http_request` | http | | | 受限 HTTP 调用（域名白名单） |
 | `web_search` | search | ✓ | | 网页搜索 |
 | `web_fetch` | search | ✓ | | 网页内容抓取 |

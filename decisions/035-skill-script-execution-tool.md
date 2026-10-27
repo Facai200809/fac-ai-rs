@@ -20,6 +20,8 @@
 2. **文件白名单（MUST）**：`script` 字段只接受 `skills/<skill>/scripts/` 目录下**已存在**的文件名，且仅当该文件位于 `scripts/` 一层深内。杜绝执行任意路径 / 任意代码。
 3. **`skills/` 目录只读铁律（MUST）**：workspace 与 `skills/` 根物理隔离，LLM 可写范围（workspace / `write_file` 目标）不得覆盖 `skills/`。一旦 AI 能改写 `scripts/` 下的脚本，白名单即失效 → 退化为任意代码执行。
 
+**运行时环境（2026-10-27 补充）**：`.py` 脚本经 `uv run` 执行时，**与 `run_python_script` 共用同一个预装 venv**（ADR-041 白名单同源），不再默认落到裸系统 Python、也无须逐次 `--with` 联网装包。环境选择靠 `deploy.sh` 启动 gateway / worker 时注入 `VIRTUAL_ENV`（uv 据此选中该 venv）；未注入时 uv 仍按既有规则向父目录探测 `.venv`。`with` 参数语义不变：在其上叠加**临时**环境，不回写共享 venv。
+
 备选方案对比表：
 
 | 备选方案 | 优点 | 缺点 | 结论 |
@@ -56,3 +58,4 @@
 | 日期 | 变更摘要 |
 |------|---------|
 | 2026-09-02 | 初次建档 |
+| 2026-10-27 | 补「运行时环境」：`.py` 与 `run_python_script` 共用 ADR-041 预装 venv（deploy.sh 注入 `VIRTUAL_ENV`），`--with` 仍为叠加临时环境 |

@@ -2,6 +2,7 @@
 //!
 //! 测试覆盖：
 //! - ReadFileTool / WriteFileTool：文件读写、路径越界、行分页与续读回执、文件类型限制
+//! - DeleteFileTool：删除/递归/根目录与 .agents 保护（ADR-060）
 //! - HttpRequestTool：域名白名单拒绝、参数校验
 //! - WebFetchTool：url 参数校验
 //! - MemoryReadTool / MemoryWriteTool：纯内存模式降级
@@ -11,7 +12,7 @@
 
 use crate::agent::tool::builtin::control::{AskUserTool, FinishTool};
 use crate::agent::tool::builtin::data::{
-    EditFileTool, LsDirTool, ReadFileTool, WriteFileTool,
+    DeleteFileTool, EditFileTool, LsDirTool, ReadFileTool, WriteFileTool,
 };
 use crate::agent::tool::builtin::http::HttpRequestTool;
 use crate::agent::tool::builtin::memory::{MemoryReadTool, MemoryWriteTool};
@@ -891,6 +892,149 @@ async fn 普通工具is_terminal默认false() {
 }
 
 // ════════════════════════════════════════════════════════════════
+// DeleteFileTool 测试（ADR-060）
+// ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn delete_file删除文件成功() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::write(ws.join("tmp.json"), "{}").unwrap();
+
+    let result = DeleteFileTool
+        .call(json!({"path": "tmp.json"}), &ctx)
+        .await;
+
+    assert!(!result.is_error, "删除已有文件应成功：{}", result.content);
+    assert!(result.content.contains("已删除文件"));
+    assert!(!ws.join("tmp.json").exists(), "文件应已被删除");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file目标不存在返回错误() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+
+    let result = DeleteFileTool
+        .call(json!({"path": "missing.json"}), &ctx)
+        .await;
+
+    assert!(result.is_error, "目标不存在应为 is_error");
+    assert!(result.content.contains("不存在"));
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file路径越界被拒绝() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+
+    let result = DeleteFileTool
+        .call(json!({"path": "../../../etc/passwd"}), &ctx)
+        .await;
+
+    assert!(result.is_error, "路径越界应为 is_error");
+    assert!(result.content.contains("越界"));
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file目录需显式recursive() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::create_dir_all(ws.join("out/nested")).unwrap();
+    std::fs::write(ws.join("out/nested/a.txt"), "x").unwrap();
+
+    let result = DeleteFileTool.call(json!({"path": "out"}), &ctx).await;
+
+    assert!(result.is_error, "未传 recursive 删目录应为 is_error");
+    assert!(result.content.contains("recursive=true"));
+    assert!(ws.join("out/nested/a.txt").exists(), "拒绝时不得删除任何内容");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file递归删除目录() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::create_dir_all(ws.join("out/nested")).unwrap();
+    std::fs::write(ws.join("out/nested/a.txt"), "x").unwrap();
+
+    let result = DeleteFileTool
+        .call(json!({"path": "out", "recursive": true}), &ctx)
+        .await;
+
+    assert!(!result.is_error, "递归删目录应成功：{}", result.content);
+    assert!(result.content.contains("已删除目录"));
+    assert!(!ws.join("out").exists(), "目录应已被删除");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file拒绝删除workspace根() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+
+    for path in [".", ""] {
+        let result = DeleteFileTool
+            .call(json!({"path": path, "recursive": true}), &ctx)
+            .await;
+        assert!(result.is_error, "删 workspace 根（path={path:?}）应被拒绝");
+        assert!(result.content.contains("根目录"));
+    }
+    assert!(ws.exists(), "workspace 必须仍在");
+    cleanup_workspace(&ws);
+}
+
+#[tokio::test]
+async fn delete_file拒绝删除dot_agents内部路径() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    std::fs::create_dir_all(ws.join(".agents/tool-result-cache")).unwrap();
+    std::fs::write(ws.join(".agents/tool-result-cache/x.txt"), "x").unwrap();
+
+    for path in [".agents", ".agents/tool-result-cache/x.txt"] {
+        let result = DeleteFileTool
+            .call(json!({"path": path, "recursive": true}), &ctx)
+            .await;
+        assert!(result.is_error, ".agents 内部路径（{path}）应被拒绝");
+        assert!(result.content.contains(".agents"));
+    }
+    assert!(ws.join(".agents/tool-result-cache/x.txt").exists(), "运行期状态必须保留");
+    cleanup_workspace(&ws);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_file符号链接只删链接不删目标() {
+    let ws = make_temp_workspace();
+    let ctx = make_ctx(ws.clone());
+    let target = ws.join("real.txt");
+    std::fs::write(&target, "keep").unwrap();
+    std::os::unix::fs::symlink(&target, ws.join("link.txt")).unwrap();
+
+    let result = DeleteFileTool
+        .call(json!({"path": "link.txt"}), &ctx)
+        .await;
+
+    assert!(!result.is_error, "删符号链接应成功：{}", result.content);
+    assert!(result.content.contains("符号链接"));
+    assert!(
+        !ws.join("link.txt").symlink_metadata().is_ok(),
+        "链接本身应已删除"
+    );
+    assert!(target.exists(), "链接目标不得被删除");
+    cleanup_workspace(&ws);
+}
+
+#[test]
+fn delete_file为串行工具且非终止() {
+    assert!(!DeleteFileTool.read_only(), "delete_file 应为串行（有状态）工具");
+    assert!(!DeleteFileTool.is_terminal());
+}
+
+// ════════════════════════════════════════════════════════════════
 // register_builtin_tools 测试
 // ════════════════════════════════════════════════════════════════
 
@@ -906,7 +1050,7 @@ fn register_builtin_tools注册内置工具() {
         51_200,
     );
 
-    assert_eq!(registry.len(), 14, "应注册 14 个内置工具");
+    assert_eq!(registry.len(), 15, "应注册 15 个内置工具");
 
     let names = registry.names();
     assert!(names.contains(&"ls_dir".to_string()), "应注册 ls_dir");
@@ -917,6 +1061,7 @@ fn register_builtin_tools注册内置工具() {
         "write_file",
         "edit_file",
         "ls_dir",
+        "delete_file",
         "http_request",
         "web_structure",
         "web_fetch",

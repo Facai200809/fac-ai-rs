@@ -50,13 +50,13 @@
 | 032 | [对话启动按会话绑定 Agent](./032-agent-bound-conversation-launch.md) | Accepted | 2026-08-24 | 每对话绑定一次，未绑定维持现状，模型优先级 agent>conversation>全局 |
 | 033 | [LLM 资源数据库化（provider/models）](./033-llm-resource-db-provisioning.md) | Accepted | 2026-08-26 | 新增两表存LLM源，api-key非对称加密+读写分置，模型解析收敛DB，is_default兜底 |
 | 034 | [产物路径去重与 edit_file 编辑工具](./034-artifact-path-dedup-edit-file.md) | Accepted | 2026-09-02 | 产物按path去重/覆盖+artifact-updated事件+edit_file精准编辑（修订028决策5） |
-| 035 | [Skill 捆绑脚本可信执行工具](./035-skill-script-execution-tool.md) | Accepted | 2026-09-02 | 新增 run_skill_script 本机直跑可信脚本，三 MUST 锁边界 |
+| 035 | [Skill 捆绑脚本可信执行工具](./035-skill-script-execution-tool.md) | Accepted | 2026-10-27 | 新增 run_skill_script 本机直跑可信脚本，三 MUST 锁边界；.py 与 run_python 共用预装 venv |
 | 036 | [Skill 导入改为 zip 异步队列](./036-skill-zip-async-import.md) | Accepted | 2026-09-03 | skill 上传改 zip+PG队列异步，复用 ADR-014，非阻塞 |
 | 037 | [产物解耦 write_file 改 workspace walker](./037-artifact-workspace-walker.md) | Accepted | 2026-09-04 | 删 produces_artifact，batch 末 walker 扫描派发产物事件/消息/索引 |
 | 038 | [run_script 改按 file_path 执行](./038-run-script-file-path-execution.md) | Accepted | 2026-09-07 | run_script 收 file_path 运行落盘的 .ts/.tsx 脚本，失败可定点修补 |
 | 039 | [技能存租户隔离目录](./039-skill-tenant-scoped-storage.md) | Accepted | 2026-09-07 | skill 落盘改 skills/{tenant_id}/{name}，跨租户同名不互踩 |
 | 040 | [技能表单直填创建/预览/更新 + allowed-tools](./040-skill-form-create-preview-update.md) | Accepted | 2026-09-08 | 补 create/preview/update 三接口，新增 allowed_tools 白名单列 |
-| 041 | [run_python 虚拟环境沙箱工具](./041-run-python-venv-sandbox.md) | Accepted | 2026-09-09 | 新增 run_python 独立工具，uv venv+预装白名单库，权限模型对齐 run_script |
+| 041 | [run_python 虚拟环境沙箱工具](./041-run-python-venv-sandbox.md) | Accepted | 2026-10-27 | 新增 run_python 独立工具，uv venv+预装白名单库（10-27 扩容至 13 库） |
 | 042 | [MCP 传输健壮性改造](./042-mcp-transport-robustness.md) | Accepted | 2026-09-08 | 多传输+自动探测+工程加固，扩展 ADR-009 决策 3 |
 | 043 | [策略清单（白名单/黑名单）集中托管](./043-policy-lists-centralization.md) | Superseded by 056 | 2026-09-09 | 白名单/黑名单集中至 shared/policy/，去重+提示词拼接化 |
 | 044 | [拆分写入与产物展示白名单](./044-split-write-vs-display-whitelist.md) | Accepted | 2026-09-10 | 脚本类(ts/tsx/js/py/pyc)可写但不上产物展示 |
@@ -76,6 +76,7 @@
 | 057 | [租户 key 鉴权通道与开放进程形态](./057-tenant-key-open-channel.md) | Accepted | 2026-09-28 | 新增 /open/v1 通道与 open-gateway 进程，管理员签发租户 key |
 | 058 | [外部用户身份与影子账号模型](./058-external-user-identity.md) | Accepted | 2026-09-28 | 外部身份落 sys_users 影子行（kind 区分），映射表支撑归属 |
 | 059 | [资源详情作用域与列表对齐](./059-resource-scope-alignment.md) | Accepted | 2026-09-28 | 详情/改/删作用域与列表对齐，闭合越权读写缺口 |
+| 060 | [新增 delete_file 删除工具](./060-delete-file-tool.md) | Accepted | 2026-10-27 | 补文件删除能力：目录需 recursive 显式，根目录与 .agents 禁删 |
 
 ## 历史决策前身（docs/design/，不迁移）
 
