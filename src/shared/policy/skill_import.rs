@@ -12,12 +12,13 @@ use std::sync::LazyLock;
 ///
 /// 2026-09-18 扩项（ADR-043 修订记录）：新增 `js` / `css` / `less` / `scss` / `jsx`，
 /// 补齐前端类技能所需的脚本、样式与 JSX 源文件，15 → 20 项。
+/// 2026-10-28 扩项：新增 `csv`，支持数据类技能上传逗号分隔值数据文件，20 → 21 项。
 pub static SKILL_IMPORT_EXTENSIONS: LazyLock<&'static [&'static str]> = LazyLock::new(|| {
     super::strings_or(
         super::get().map(|c| c.skill_import_extensions.as_slice()),
         &[
             "md", "json", "xls", "xlsx", "ppt", "pptx", "doc", "docx", "ts", "html", "py",
-            "sh", "swift", "tsx", "xsd", "js", "css", "less", "scss", "jsx",
+            "sh", "swift", "tsx", "xsd", "js", "css", "less", "scss", "jsx", "csv",
         ],
     )
 });
