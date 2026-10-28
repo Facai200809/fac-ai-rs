@@ -47,6 +47,8 @@ fn extension_whitelist() {
     assert!(is_allowed_extension("assets/theme.less"));
     assert!(is_allowed_extension("assets/theme.scss"));
     assert!(is_allowed_extension("components/Card.jsx"));
+    // 2026-10-28 扩项：csv 数据文件放行
+    assert!(is_allowed_extension("data/scores.csv"));
     // 大写扩展名归一放行
     assert!(is_allowed_extension("assets/THEME.CSS"));
     assert!(!is_allowed_extension("run.sh.example"));

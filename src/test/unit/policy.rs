@@ -70,6 +70,7 @@ fn python_策略默认禁项() {
 fn skill_import_白名单与跳过() {
     assert!(is_allowed_import_extension("md"));
     assert!(is_allowed_import_extension("pptx"));
+    assert!(is_allowed_import_extension("csv"));
     assert!(!is_allowed_import_extension("exe"));
     assert!(should_skip("__MACOSX/._foo"));
     assert!(should_skip(".DS_Store"));
