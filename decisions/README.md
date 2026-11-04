@@ -77,6 +77,7 @@
 | 058 | [外部用户身份与影子账号模型](./058-external-user-identity.md) | Accepted | 2026-09-28 | 外部身份落 sys_users 影子行（kind 区分），映射表支撑归属 |
 | 059 | [资源详情作用域与列表对齐](./059-resource-scope-alignment.md) | Accepted | 2026-09-28 | 详情/改/删作用域与列表对齐，闭合越权读写缺口 |
 | 060 | [新增 delete_file 删除工具](./060-delete-file-tool.md) | Accepted | 2026-10-27 | 补文件删除能力：目录需 recursive 显式，根目录与 .agents 禁删 |
+| 061 | [LLM 调用 usage 计费记录](./061-llm-usage-billing.md) | Accepted | 2026-11-04 | 每轮推理一行 usage 明细，token 与成本关联用户落库 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

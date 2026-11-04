@@ -695,6 +695,16 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 - 启动时自动重置 stale 状态：claimed job 超过 30 分钟标记 failed；running conversation 超过 30 分钟重置为 active。
 - SIGINT 优雅退出：停止轮询，等待所有 in-flight job 完成后退出。
 
+### LLM usage 计费记录（`/usage`，ADR-061）
+
+> **权限**：登录用户（JWT），仅查询**本人名下**（`tenant_id + user_id` 由 auth 填充，ADR-059 对齐），不开放跨用户查询。
+> **写入方**：LoopEngine 推理后安全点每次 LLM 调用落一行（见 `agent-contract` 侧 ADR-061），本组只读。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/usage/records` | 需要 | 分页查询本人 usage 明细（`page` / `per_page`，按 `created_at` 倒序），元素：`id` / `conversation_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd` / `created_at` |
+| GET | `/usage/summary` | 需要 | 本人 usage 汇总聚合：`calls` / `input_tokens` / `output_tokens` / `cost_usd` |
+
 ---
 
 ## 6. 响应格式

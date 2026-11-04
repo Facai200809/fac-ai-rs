@@ -284,6 +284,16 @@ impl GenaiProvider {
             .map(|usage| calculate_cost(usage, &self.model))
             .unwrap_or(0.0);
 
+        // 提取 usage 元数据（ADR-061 计费记录；无捕获时为 None）
+        let prompt_tokens = end
+            .captured_usage
+            .as_ref()
+            .and_then(|u| u.prompt_tokens.map(|t| t.max(0) as u64));
+        let completion_tokens = end
+            .captured_usage
+            .as_ref()
+            .and_then(|u| u.completion_tokens.map(|t| t.max(0) as u64));
+
         // 8. 发出各内容的 End 事件（如果曾 Started），TextEnd 携带 whole
         if let Some(msg_id) = &accum.text_message_id {
             emit_event(sink, AgentStreamEvent::TextEnd {
@@ -324,6 +334,9 @@ impl GenaiProvider {
             tool_calls,
             cost_usd,
             reasoning,
+            model: self.model.clone(),
+            prompt_tokens,
+            completion_tokens,
         })
     }
 }
@@ -570,6 +583,10 @@ pub(crate) fn build_partial_response(accum: &StreamAccum) -> ProviderResponse {
         } else {
             Some(accum.partial_reasoning.clone())
         },
+        // 取消路径无 usage 捕获：token 记 None（ADR-061 决策 3，不伪造 0 值行）
+        model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -815,6 +832,9 @@ fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
         tool_calls,
         cost_usd,
         reasoning,
+        model: model.to_string(),
+        prompt_tokens: res.usage.prompt_tokens.map(|t| t.max(0) as u64),
+        completion_tokens: res.usage.completion_tokens.map(|t| t.max(0) as u64),
     }
 }
 
