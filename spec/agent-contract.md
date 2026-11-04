@@ -691,6 +691,8 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 不同操作对身份的依赖：`save_msg` / `save_tool_execution` 只需 `tenant_id`；`save_memory` 还需 `user_id`。
 
+- usage 计费记录（ADR-061）：`save_usage` **MUST** 由 LoopEngine 在推理后安全点对**有 usage 捕获的响应**调用（每次推理一行）；落库失败 **MUST** `warn!` 不阻断推理闭环（计费是旁路观测，对齐上表「审计写入失败」语义）；取消 / 失败路径无 usage 捕获，**MUST NOT** 伪造 0 值行。
+
 ### 工具执行审计截断
 
 - `args` JSON **MUST** 截断到 4KB。

@@ -22,7 +22,10 @@ impl LlmProvider for MockTitleProvider {
             tool_calls: vec![],
             cost_usd: 0.0,
             reasoning: None,
-        })
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
     }
 }
 

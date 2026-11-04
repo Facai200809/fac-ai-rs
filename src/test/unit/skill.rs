@@ -692,7 +692,10 @@ impl LlmProvider for RecordingProvider {
             tool_calls: vec![],
             cost_usd: 0.0,
             reasoning: None,
-        })
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
     }
 }
 
@@ -722,7 +725,10 @@ impl LlmProvider for ActivateThenEndProvider {
                 }],
                 cost_usd: 0.0,
                 reasoning: None,
-            })
+                    model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
         } else {
             Ok(ProviderResponse {
                 stop_reason: StopReason::EndTurn,
@@ -730,7 +736,10 @@ impl LlmProvider for ActivateThenEndProvider {
                 tool_calls: vec![],
                 cost_usd: 0.0,
                 reasoning: None,
-            })
+                    model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
         }
     }
 }
@@ -920,7 +929,10 @@ impl LlmProvider for ActivateThenBlockedThenEndProvider {
             tool_calls: calls,
             cost_usd: 0.0,
             reasoning: None,
-        })
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
     }
 }
 
