@@ -193,8 +193,8 @@
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
 | `llm_providers` | 平台级 | `name`（提供方名称，如 DeepSeek / OpenAI）, `base_url`（服务 base_url）, `provider`（provider 适配名：openai / deepseek / anthropic / gemini / ollama）, `api_key_ciphertext`（`text`，RSA 公钥加密后的 base64 密文，**绝不存明文**；gateway 侧加密写入，agent/worker 私钥解密读取） |
-| `llm_models` | 平台级 | `model_name`（模型名，如 deepseek-chat）, `provider_id`（FK → `llm_providers.id`，创建 / 更新时校验 provider 存在，保证不悬挂，ADR-033 决策 7）, `is_default`（`boolean NOT NULL DEFAULT false`，全局默认兜底模型标记；同一时刻至多一条 `true`，由 `POST /llm/models/{id}/default` 单事务「先全量清 false 再置单条 true」保证唯一，ADR-033 决策 6） |
-| `llm_usage_records` | 多租户 | `conversation_id`（FK 语义 → `chat_conversations.id`，无显式外键）, `user_id`（记账主体，沿 conversation 解析，ADR-016）, `batch` / `turn`（该次推理所在坐标）, `model_name`（provider 实际请求的模型名）, `input_tokens` / `output_tokens`（provider usage 元数据）, `cost_usd`（沿价格表计算，`0.0` = 模型不在价格表） —— 每次推理（一个 turn 一次 LLM 调用）一行 usage 明细（ADR-061）；取消 / 失败路径无 usage 捕获，不产生行 |
+| `llm_models` | 平台级 | `model_name`（模型名，如 deepseek-chat）, `provider_id`（FK → `llm_providers.id`，创建 / 更新时校验 provider 存在，保证不悬挂，ADR-033 决策 7）, `is_default`（`boolean NOT NULL DEFAULT false`，全局默认兜底模型标记；同一时刻至多一条 `true`，由 `POST /llm/models/{id}/default` 单事务「先全量清 false 再置单条 true」保证唯一，ADR-033 决策 6）, `input_price` / `output_price`（`DOUBLE PRECISION NOT NULL DEFAULT 0.0`，输入/输出单价，语义单位元/M = 每百万 token 人民币单价；0.0 = 未定价，超管经模型 CRUD 配置，ADR-063） |
+| `llm_usage_records` | 多租户 | `conversation_id`（FK 语义 → `chat_conversations.id`，无显式外键）, `user_id`（记账主体，沿 conversation 解析，ADR-016）, `batch` / `turn`（该次推理所在坐标）, `model_name`（provider 实际请求的模型名）, `input_tokens` / `output_tokens`（provider usage 元数据）, `cost_usd`（沿价格表计算，`0.0` = 模型不在价格表）, `input_price` / `output_price`（计费时点单价快照，元/M；`0.0` = 未定价，ADR-063 拍照语义）, `cost_cny`（本次成本，元，按快照单价 × token 计算；出账口径，ADR-063） —— 每次推理（一个 turn 一次 LLM 调用）一行 usage 明细（ADR-061）；取消 / 失败路径无 usage 捕获，不产生行 |
 
 > `llm_models.provider_id` 显式外键约束 `fk_llm_models_provider`（ADR-033 决策 7，偏离 §6「系统 MUST NOT 创建外键约束」的通用约定，仅此表建立强关联）。
 

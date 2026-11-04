@@ -467,8 +467,8 @@ HTTP Request
 **请求 / 响应**：
 - `POST /llm/providers` 请求体 `CreateProviderRequest { name, base_url, provider, api_key }`（`api_key` 为明文入参，落库前加密）；响应 `ProviderMeta { id: string, name, base_url, provider }`（不含 api-key 明文字段）。
 - `PUT /llm/providers/{id}` 请求体 `UpdateProviderRequest { name?, base_url?, provider?, api_key? }`（全字段可选）。
-- `POST /llm/models` 请求体 `CreateModelRequest { model_name, provider_id }`；响应 `ModelMeta { id: string, model_name, provider_id: string, is_default: bool }`。
-- `PUT /llm/models/{id}` 请求体 `UpdateModelRequest { model_name?, provider_id? }`。
+- `POST /llm/models` 请求体 `CreateModelRequest { model_name, provider_id, input_price?, output_price? }`（单价元/M，不传 = 0.0 未定价，ADR-063）；响应 `ModelMeta { id: string, model_name, provider_id: string, is_default: bool, input_price, output_price }`。
+- `PUT /llm/models/{id}` 请求体 `UpdateModelRequest { model_name?, provider_id?, input_price?, output_price? }`（单价元/M，None = 不更新，ADR-063）。
 - `POST /llm/models/{id}/default` 无请求体；响应 `ModelMeta`。
 - 雪花 ID（`id` / `provider_id`）**MUST** 序列化为 string（ADR-015）。
 - 删除模型 `{id}` 不存在 → 404；创建 / 更新 model 关联的 provider 不存在或软删 → 422（Validation）。
@@ -702,8 +702,8 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/usage/records` | 需要 | 分页查询本人 usage 明细（`page` / `per_page`，按 `created_at` 倒序），元素：`id` / `conversation_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd` / `created_at` |
-| GET | `/usage/summary` | 需要 | 本人 usage 汇总聚合：`calls` / `input_tokens` / `output_tokens` / `cost_usd` |
+| GET | `/usage/records` | 需要 | 分页查询本人 usage 明细（`page` / `per_page`，按 `created_at` 倒序），元素：`id` / `conversation_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd` / `input_price` / `output_price`（计费时点单价快照，元/M）/ `cost_cny`（本次成本，元，出账口径）/ `created_at` |
+| GET | `/usage/summary` | 需要 | 本人 usage 汇总聚合：`calls` / `input_tokens` / `output_tokens` / `cost_usd` / `cost_cny`（元，出账口径） |
 
 ---
 

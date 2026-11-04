@@ -20,6 +20,12 @@ pub struct UsageRecord {
     pub output_tokens: i64,
     /// 本次调用成本（美元；0.0 = 模型不在价格表）
     pub cost_usd: f64,
+    /// 计费时点输入单价快照（元/M；0.0 = 未定价）
+    pub input_price: f64,
+    /// 计费时点输出单价快照（元/M；0.0 = 未定价）
+    pub output_price: f64,
+    /// 本次调用成本（元，按快照单价 × token 计算；出账口径）
+    pub cost_cny: f64,
     pub created_at: i64,
 }
 
@@ -34,6 +40,9 @@ impl From<crate::shared::models::usage::llm_usage::Model> for UsageRecord {
             input_tokens: m.input_tokens,
             output_tokens: m.output_tokens,
             cost_usd: m.cost_usd,
+            input_price: m.input_price,
+            output_price: m.output_price,
+            cost_cny: m.cost_cny,
             created_at: m.created_at,
         }
     }
@@ -50,6 +59,8 @@ pub struct UsageSummary {
     pub output_tokens: i64,
     /// 成本总数（美元）
     pub cost_usd: f64,
+    /// 成本总数（元，按计费时点快照单价结算；出账口径）
+    pub cost_cny: f64,
 }
 
 /// 明细分页查询参数。

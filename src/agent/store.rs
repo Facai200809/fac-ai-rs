@@ -399,11 +399,13 @@ impl ConversationContext {
         Ok(())
     }
 
-    /// 保存一次 LLM 调用的 usage 计费记录（ADR-061）
+    /// 保存一次 LLM 调用的 usage 计费记录（ADR-061 / ADR-063）
     ///
     /// 每次推理（一个 turn 一次调用）一行：输入/输出 token + 成本，
     /// 身份取缓存的 tenant_id / user_id（与 conversation 同源）。
-    /// 调用方（LoopEngine）对失败仅 warn 不阻断推理闭环——计费是旁路观测。
+    /// 价格按 ADR-063 拍照：落库时按 model_name 查 `llm_models` 取**当时**单价（元/M），
+    /// 快照入行并计算 `cost_cny`；查不到 / 未定价 → 快照 0.0、成本 0.0。
+    /// 查价失败仅 warn（快照 0.0），不阻断推理闭环——计费是旁路观测。
     pub async fn save_usage(
         &self,
         batch: i32,
@@ -413,6 +415,11 @@ impl ConversationContext {
         output_tokens: i64,
         cost_usd: f64,
     ) -> anyhow::Result<()> {
+        // ADR-063 拍照：取计费时点单价（平台级 llm_models，软删过滤）
+        let pricing = model_pricing_snapshot(&self.db, model_name).await;
+        let (input_price, output_price) = pricing.unwrap_or((0.0, 0.0));
+        let cost_cny = usage_cost_cny(input_tokens, output_tokens, input_price, output_price);
+
         let active = llm_usage::ActiveModel {
             tenant_id: Set(self.tenant_id),
             user_id: Set(self.user_id),
@@ -423,6 +430,9 @@ impl ConversationContext {
             input_tokens: Set(input_tokens),
             output_tokens: Set(output_tokens),
             cost_usd: Set(cost_usd),
+            input_price: Set(input_price),
+            output_price: Set(output_price),
+            cost_cny: Set(cost_cny),
             ..Default::default()
         };
         operator::insert(&self.db, active).await?;
@@ -1088,4 +1098,42 @@ pub(crate) fn model_to_message(m: &message::Model) -> anyhow::Result<Message> {
         batch: m.batch,
         turn: m.turn,
     })
+}
+
+// ── 计费拍照辅助（ADR-063）──
+
+/// 按模型名取计费时点单价（元/M）
+///
+/// 平台级 `llm_models`（软删过滤），取 `(input_price, output_price)`；
+/// 查不到返回 `None`（调用方按 0.0 落快照）。查询失败仅 warn，不阻断计费落库。
+async fn model_pricing_snapshot(db: &DatabaseConnection, model_name: &str) -> Option<(f64, f64)> {
+    use crate::shared::models::llm::llm_model;
+    let row = llm_model::Entity::find()
+        .filter(llm_model::Column::ModelName.eq(model_name))
+        .filter(llm_model::Column::DeletedAt.is_null())
+        .one(db)
+        .await;
+    match row {
+        Ok(Some(m)) => Some((m.input_price, m.output_price)),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(
+                model = model_name,
+                error = %e,
+                "usage 计费拍照查价失败（快照按 0.0 落库）"
+            );
+            None
+        }
+    }
+}
+
+/// 按快照单价（元/M）计算人民币成本：`tokens/1e6 × price` 求和。
+pub(crate) fn usage_cost_cny(
+    input_tokens: i64,
+    output_tokens: i64,
+    input_price: f64,
+    output_price: f64,
+) -> f64 {
+    (input_tokens as f64 / 1_000_000.0) * input_price
+        + (output_tokens as f64 / 1_000_000.0) * output_price
 }

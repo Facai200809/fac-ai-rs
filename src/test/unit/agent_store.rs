@@ -3,7 +3,7 @@
 //! 聚焦纯逻辑函数：`role_to_string` / `truncate_str` / `truncate_json`。
 //! ConversationContext 的异步方法依赖 DB 连接，属于活体资源测试，不在本文件覆盖。
 
-use crate::agent::store::{role_to_string, truncate_json, truncate_str};
+use crate::agent::store::{role_to_string, truncate_json, truncate_str, usage_cost_cny};
 use crate::shared::schema::chat::{ConversationArtifact, MessageRole};
 
 // ── role_to_string ──
@@ -558,4 +558,25 @@ async fn load_recent_messages_分界cutoff排除摘要点前整轮且保留摘�
     assert!(matches!(b2[1].role, MessageRole::Assistant), "batch 2 assistant 在后");
 
     cleanup(&db, conv_id).await;
+}
+
+// ── usage_cost_cny（ADR-063 计费拍照）──
+
+#[test]
+fn usage_cost_cny_按快照单价计算() {
+    // 1M 输入 × 2 元/M + 0.5M 输出 × 8 元/M = 2 + 4 = 6 元
+    let cost = usage_cost_cny(1_000_000, 500_000, 2.0, 8.0);
+    assert!((cost - 6.0).abs() < 1e-9, "cost = {cost}");
+}
+
+#[test]
+fn usage_cost_cny_不足百万按比例() {
+    // 1k × 0.14 元/M + 2k × 0.28 元/M
+    let cost = usage_cost_cny(1_000, 2_000, 0.14, 0.28);
+    assert!((cost - (0.14 * 0.001 + 0.28 * 0.002)).abs() < 1e-12, "cost = {cost}");
+}
+
+#[test]
+fn usage_cost_cny_未定价为零() {
+    assert_eq!(usage_cost_cny(1_000_000, 1_000_000, 0.0, 0.0), 0.0);
 }
