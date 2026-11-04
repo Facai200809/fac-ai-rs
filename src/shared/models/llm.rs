@@ -39,6 +39,10 @@ pub mod llm_model {
         provider_id: i64,
         /// 全局默认兜底模型标记（同一时刻至多 true 一条，由应用层事务保证）
         is_default: bool,
+        /// 输入单价（元/M：每百万输入 token 的人民币单价；0.0 = 未定价，ADR-063）
+        input_price: f64,
+        /// 输出单价（元/M：每百万输出 token 的人民币单价；0.0 = 未定价，ADR-063）
+        output_price: f64,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

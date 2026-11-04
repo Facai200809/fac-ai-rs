@@ -79,6 +79,7 @@
 | 060 | [新增 delete_file 删除工具](./060-delete-file-tool.md) | Accepted | 2026-10-27 | 补文件删除能力：目录需 recursive 显式，根目录与 .agents 禁删 |
 | 061 | [LLM 调用 usage 计费记录](./061-llm-usage-billing.md) | Accepted | 2026-11-04 | 每轮推理一行 usage 明细，token 与成本关联用户落库 |
 | 062 | [AI 交互可观测日志底座](./062-interaction-observability-log.md) | Accepted | 2026-11-10 | 单表按元素记录每轮推理全要素，坐标可追溯不截断 |
+| 063 | [模型单价可配置（元/M）与计费拍照](./063-configurable-model-pricing.md) | Accepted | 2026-11-04 | llm_models 配置输入/输出单价（元/M），usage 行快照当时单价与 cost_cny |
 
 ## 历史决策前身（docs/design/，不迁移）
 

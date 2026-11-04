@@ -246,6 +246,8 @@ async fn create_model(
         model_name: Set(body.model_name.clone()),
         provider_id: Set(body.provider_id.into()),
         is_default: Set(false),
+        input_price: Set(body.input_price.max(0.0)),
+        output_price: Set(body.output_price.max(0.0)),
         ..Default::default()
     };
     let model = operator::insert(&state.db, active).await?;
@@ -309,6 +311,12 @@ async fn update_model(
     }
     if let Some(pid) = body.provider_id {
         active.provider_id = Set(pid.into());
+    }
+    if let Some(v) = body.input_price {
+        active.input_price = Set(v.max(0.0));
+    }
+    if let Some(v) = body.output_price {
+        active.output_price = Set(v.max(0.0));
     }
     let model = operator::update(&state.db, active).await?;
     Ok(ModelMeta::from(model))

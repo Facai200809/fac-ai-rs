@@ -49,6 +49,10 @@ pub struct ModelMeta {
     pub provider_id: crate::shared::schema::SnowflakeId,
     /// 全局默认兜底模型标记
     pub is_default: bool,
+    /// 输入单价（元/M：每百万输入 token 的人民币单价；0.0 = 未定价）
+    pub input_price: f64,
+    /// 输出单价（元/M：每百万输出 token 的人民币单价；0.0 = 未定价）
+    pub output_price: f64,
 }
 
 /// 创建模型请求体。
@@ -57,6 +61,12 @@ pub struct CreateModelRequest {
     pub model_name: String,
     /// provider 雪花 ID——雪花 ID 类型，接受 string/number
     pub provider_id: crate::shared::schema::SnowflakeId,
+    /// 输入单价（元/M；不传 = 0.0 未定价）
+    #[serde(default)]
+    pub input_price: f64,
+    /// 输出单价（元/M；不传 = 0.0 未定价）
+    #[serde(default)]
+    pub output_price: f64,
 }
 
 /// 更新模型请求体（全字段可选）。
@@ -66,6 +76,12 @@ pub struct UpdateModelRequest {
     /// provider 雪花 ID（可空）——雪花 ID 类型，接受 string/number
     #[serde(default)]
     pub provider_id: Option<crate::shared::schema::SnowflakeId>,
+    /// 输入单价（元/M；None = 不更新）
+    #[serde(default)]
+    pub input_price: Option<f64>,
+    /// 输出单价（元/M；None = 不更新）
+    #[serde(default)]
+    pub output_price: Option<f64>,
 }
 
 /// 登录用户可见的精简模型项（ADR-033 决策 4：仅三字段，供前端模型选择控件）。
@@ -85,5 +101,5 @@ model_dto!(
 model_dto!(
     ModelMeta,
     crate::shared::models::llm::llm_model::Model,
-    { id, model_name, provider_id, is_default }
+    { id, model_name, provider_id, is_default, input_price, output_price }
 );
