@@ -61,7 +61,10 @@ impl LlmProvider for MockProvider {
             tool_calls: vec![],
             cost_usd: 0.0,
             reasoning: None,
-        }))
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    }))
     }
 }
 
@@ -235,6 +238,9 @@ fn end_turn(text: &str) -> ProviderResponse {
         tool_calls: vec![],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -246,6 +252,9 @@ fn tool_use(calls: Vec<ToolCall>) -> ProviderResponse {
         tool_calls: calls,
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -257,6 +266,9 @@ fn max_tokens(text: &str) -> ProviderResponse {
         tool_calls: vec![],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -289,6 +301,9 @@ fn finish_use_with_text(body: &str, summary: &str) -> ProviderResponse {
         }],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -678,7 +693,10 @@ async fn 空工具调用列表_提前终止不产生脏消息() {
             tool_calls: vec![],
             cost_usd: 0.01,
             reasoning: None,
-        },
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    },
         end_turn("不应到达"),
     ]);
     let engine = LoopEngine::new(
@@ -708,6 +726,9 @@ async fn 空文本响应_提前终止不产生空消息() {
         tool_calls: vec![],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }]);
     let engine = LoopEngine::new(
         Box::new(provider),
@@ -2299,7 +2320,10 @@ impl LlmProvider for PartialCancelProvider {
             tool_calls: vec![],
             cost_usd: 0.0,
             reasoning: None,
-        })
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
     }
 }
 

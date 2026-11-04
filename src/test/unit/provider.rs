@@ -119,6 +119,9 @@ fn 响应消息_endturn生成纯文本助手消息() {
         tool_calls: vec![],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let msg = resp.to_message();
     assert!(matches!(msg.role, MessageRole::Assistant));
@@ -137,6 +140,9 @@ fn 响应消息_endturn无文本时生成空字符串消息() {
         tool_calls: vec![],
         cost_usd: 0.0,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let msg = resp.to_message();
     assert!(matches!(
@@ -158,6 +164,9 @@ fn 响应消息_tooluse生成工具调用消息() {
         tool_calls: tool_calls.clone(),
         cost_usd: 0.005,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let msg = resp.to_message();
     assert!(matches!(msg.role, MessageRole::Assistant));
@@ -187,6 +196,9 @@ fn 响应消息_tooluse无正文时仅生成工具调用消息() {
         tool_calls: tool_calls.clone(),
         cost_usd: 0.005,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let msg = resp.to_message();
     assert_eq!(msg.content.len(), 1);
@@ -206,6 +218,9 @@ fn 响应消息_maxtokens保留部分文本() {
         tool_calls: vec![],
         cost_usd: 0.0,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let msg = resp.to_message();
     assert_eq!(msg.content.len(), 1);
@@ -344,7 +359,10 @@ impl crate::agent::provider::LlmProvider for MockProvider {
             tool_calls: vec![],
             cost_usd: 0.0,
             reasoning: None,
-        })
+                model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
     }
 }
 

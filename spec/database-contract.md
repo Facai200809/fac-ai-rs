@@ -193,6 +193,7 @@
 |------|------|----------|
 | `llm_providers` | 平台级 | `name`（提供方名称，如 DeepSeek / OpenAI）, `base_url`（服务 base_url）, `provider`（provider 适配名：openai / deepseek / anthropic / gemini / ollama）, `api_key_ciphertext`（`text`，RSA 公钥加密后的 base64 密文，**绝不存明文**；gateway 侧加密写入，agent/worker 私钥解密读取） |
 | `llm_models` | 平台级 | `model_name`（模型名，如 deepseek-chat）, `provider_id`（FK → `llm_providers.id`，创建 / 更新时校验 provider 存在，保证不悬挂，ADR-033 决策 7）, `is_default`（`boolean NOT NULL DEFAULT false`，全局默认兜底模型标记；同一时刻至多一条 `true`，由 `POST /llm/models/{id}/default` 单事务「先全量清 false 再置单条 true」保证唯一，ADR-033 决策 6） |
+| `llm_usage_records` | 多租户 | `conversation_id`（FK 语义 → `chat_conversations.id`，无显式外键）, `user_id`（记账主体，沿 conversation 解析，ADR-016）, `batch` / `turn`（该次推理所在坐标）, `model_name`（provider 实际请求的模型名）, `input_tokens` / `output_tokens`（provider usage 元数据）, `cost_usd`（沿价格表计算，`0.0` = 模型不在价格表） —— 每次推理（一个 turn 一次 LLM 调用）一行 usage 明细（ADR-061）；取消 / 失败路径无 usage 捕获，不产生行 |
 
 > `llm_models.provider_id` 显式外键约束 `fk_llm_models_provider`（ADR-033 决策 7，偏离 §6「系统 MUST NOT 创建外键约束」的通用约定，仅此表建立强关联）。
 
@@ -234,6 +235,8 @@
 | `ext_user_identities` | `user_id`（`idx_ext_user_identities_user_id`，ADR-058） |
 | `ext_user_identities` | `tenant_id`（`idx_ext_user_identities_tenant_id`，ADR-058） |
 | `sys_tenant_keys` | `tenant_id`（`idx_tenant_keys_tenant_id`，ADR-057；管理端列表维度） |
+| `llm_usage_records` | `tenant_id`, `user_id`（复合，`idx_llm_usage_records_user`，ADR-061） |
+| `llm_usage_records` | `conversation_id`（`idx_llm_usage_records_conversation`，ADR-061） |
 | `chat_conversations` | `user_id` |
 | `chat_conversations` | `tenant_id` |
 | `chat_conversations` | `agent_id`（`idx_chat_conversations_agent`，ADR-031） |
