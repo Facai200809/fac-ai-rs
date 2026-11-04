@@ -41,6 +41,7 @@ pub mod m20260908_000001_agent_skills_allowed_tools;
 pub mod m20260915_000001_chat_compaction_summaries;
 pub mod m20260928_000001_external_user_identities;
 pub mod m20260928_000002_tenant_keys;
+pub mod m20261104_000001_llm_usage_records;
 
 use sea_orm_migration::prelude::*;
 
@@ -76,6 +77,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260915_000001_chat_compaction_summaries::Migration),
             Box::new(m20260928_000001_external_user_identities::Migration),
             Box::new(m20260928_000002_tenant_keys::Migration),
+            Box::new(m20261104_000001_llm_usage_records::Migration),
         ]
     }
 }

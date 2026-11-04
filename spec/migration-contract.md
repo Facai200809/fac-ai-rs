@@ -86,6 +86,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20260928_000001 | `m20260928_000001_external_user_identities.rs` | 增量：外部用户身份（ADR-058 决策 2 / 4）—— ① `sys_users` 增 `kind` 列（`VARCHAR(16) NOT NULL DEFAULT 'platform'`，存量行自动归类为平台用户，**零回填、零停服**）；② 建 `ext_user_identities` 表（四固定字段 + `app_id` / `external_user_id` / `user_id` / `display_name`）；③ 3 条索引：`idx_ext_user_identities_user_id`、`idx_ext_user_identities_tenant_id`、部分唯一索引 `uk_ext_user_identities_app_external`（`(tenant_id, app_id, external_user_id) WHERE deleted_at IS NULL`，原生 SQL 创建） |
 
 | m20260928_000002 | `m20260928_000002_tenant_keys.rs` | 增量：租户 key（ADR-057 决策 2 / 14，plan 057-058 步骤 05）—— ① 建 `sys_tenant_keys` 表（四固定字段 + `key_id` / `secret_hash`（`VARCHAR(64)` 定长，SHA-256 hex 恒 64 字符，换算法必然改长度、在 DDL 层可见）/ `app_id` / `status`（默认 `active`）/ `expires_at`（毫秒时间戳，可空）/ `name`（备注名，可空））；② 2 条索引：部分唯一 `uk_tenant_keys_key_id`（`key_id WHERE deleted_at IS NULL`，原生 SQL 创建——sea-query 的 Index builder 无 condition 方法）与普通 `idx_tenant_keys_tenant_id`。**不设 `last_used_at`**（key 校验在每请求热路径，逐请求 UPDATE 属写放大）；`app_id` **不建唯一索引**（同租户下多把 key 复用同一 `app_id` 是轮换的常态） |
+| m20261104_000001 | `m20261104_000001_llm_usage_records.rs` | 增量：LLM 调用 usage 计费记录（ADR-061）——建 `llm_usage_records` 表（四固定字段 + `conversation_id` / `user_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd`）+ 2 条索引：`idx_llm_usage_records_user`（`tenant_id` + `user_id` 复合）、`idx_llm_usage_records_conversation` | 
 
 ### 初始迁移（m000001）覆盖范围
 

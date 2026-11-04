@@ -22,6 +22,7 @@ use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution
 use crate::shared::models::base;
 use crate::shared::models::chat::{compaction_summary, conversation, message};
 use crate::shared::models::memory::{cold, hot, warm};
+use crate::shared::models::usage::llm_usage;
 use crate::shared::schema::chat::{
     ContentBlock, ConversationArtifact, Message, MessageRole,
 };
@@ -283,6 +284,36 @@ impl ConversationContext {
             key: Set(key.into()),
             value: Set(value.into()),
             conversation_id: Set(Some(self.conversation_id)),
+            ..Default::default()
+        };
+        operator::insert(&self.db, active).await?;
+        Ok(())
+    }
+
+    /// 保存一次 LLM 调用的 usage 计费记录（ADR-061）
+    ///
+    /// 每次推理（一个 turn 一次调用）一行：输入/输出 token + 成本，
+    /// 身份取缓存的 tenant_id / user_id（与 conversation 同源）。
+    /// 调用方（LoopEngine）对失败仅 warn 不阻断推理闭环——计费是旁路观测。
+    pub async fn save_usage(
+        &self,
+        batch: i32,
+        turn: i32,
+        model_name: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        cost_usd: f64,
+    ) -> anyhow::Result<()> {
+        let active = llm_usage::ActiveModel {
+            tenant_id: Set(self.tenant_id),
+            user_id: Set(self.user_id),
+            conversation_id: Set(self.conversation_id),
+            batch: Set(batch),
+            turn: Set(turn),
+            model_name: Set(model_name.into()),
+            input_tokens: Set(input_tokens),
+            output_tokens: Set(output_tokens),
+            cost_usd: Set(cost_usd),
             ..Default::default()
         };
         operator::insert(&self.db, active).await?;

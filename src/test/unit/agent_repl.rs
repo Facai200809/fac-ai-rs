@@ -101,6 +101,9 @@ fn end_turn_response(text: &str) -> ProviderResponse {
         tool_calls: vec![],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 
@@ -116,6 +119,9 @@ fn ask_user_response() -> ProviderResponse {
         }],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     }
 }
 

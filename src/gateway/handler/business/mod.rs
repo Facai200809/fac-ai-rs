@@ -23,4 +23,5 @@ pub mod llm;
 pub mod skill;
 pub mod tenant;
 pub mod upload;
+pub mod usage;
 pub mod user;

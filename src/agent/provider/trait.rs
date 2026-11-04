@@ -49,6 +49,15 @@ pub struct ProviderResponse {
     /// 多轮对话中必须原样回传给 API（DeepSeek 要求），否则返回 400。
     /// 存入 Assistant 消息的 [`ContentBlock::Reasoning`] 块，持久化到 DB。
     pub reasoning: Option<String>,
+
+    /// 实际请求的模型名（计费记录用；ADR-061）
+    pub model: String,
+
+    /// 输入 token 数（provider usage 元数据；None = 未捕获，如取消路径）
+    pub prompt_tokens: Option<u64>,
+
+    /// 输出 token 数（provider usage 元数据；None = 未捕获，如取消路径）
+    pub completion_tokens: Option<u64>,
 }
 
 impl ProviderResponse {

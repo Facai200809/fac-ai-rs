@@ -1197,6 +1197,33 @@ impl LoopEngine {
                 .await
                 .map_err(anyhow::Error::msg)?;
 
+            // ── usage 计费记录（ADR-061，旁路观测）──
+            // 每次推理一行 usage 明细（token + 成本，关联 tenant/user/conversation/turn）。
+            // 取消路径无 usage 捕获（token = None），不产生行；落库失败仅 warn，
+            // 不阻断推理闭环——计费是旁路，不能让账本故障打断用户对话。
+            if let Some(ref store) = self.store {
+                if response.prompt_tokens.is_some() || response.completion_tokens.is_some() {
+                    let saved = store
+                        .save_usage(
+                            batch as i32,
+                            turn as i32,
+                            &response.model,
+                            response.prompt_tokens.unwrap_or(0) as i64,
+                            response.completion_tokens.unwrap_or(0) as i64,
+                            response.cost_usd,
+                        )
+                        .await;
+                    if let Err(e) = saved {
+                        tracing::warn!(
+                            error = %format!("{e:#}"),
+                            batch,
+                            turn,
+                            "usage 计费记录落库失败（不阻断推理）"
+                        );
+                    }
+                }
+            }
+
             // ── 推理后安全点（ADR-025 决策 2：chunk 级 break 的收口点，同轮即停）──
             // chunk 级检查（Provider 实现）在流式消费循环内 break 后返回部分响应；
             // 此处判定停止并收口，避免部分响应被当作正常响应进入决策逻辑（否则会误走 Completed 路径）。

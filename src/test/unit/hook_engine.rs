@@ -667,6 +667,9 @@ async fn run_after_inference_调用hook并修改响应() {
         }],
         cost_usd: 0.01,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     engine
         .run_after_inference(&mock_ctx(), &mut resp)
@@ -689,6 +692,9 @@ async fn run_after_inference_错误向上传播() {
         tool_calls: vec![],
         cost_usd: 0.0,
         reasoning: None,
+            model: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
     };
     let err = engine
         .run_after_inference(&mock_ctx(), &mut resp)

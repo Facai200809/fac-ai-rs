@@ -15,6 +15,7 @@ pub mod serde_helpers;
 pub mod skill;
 pub mod stream;
 pub mod system;
+pub mod usage;
 
 pub use serde_helpers::SnowflakeId;
 
