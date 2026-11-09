@@ -120,3 +120,4 @@ pub mod mcp_probe;
 pub mod mcp_sse_event;
 pub mod mcp_cli_transport;
 pub mod mcp_assembly;
+pub mod interaction_log;
