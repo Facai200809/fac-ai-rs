@@ -30,7 +30,7 @@ description: 依据 conversationId 交叉核对数据库（dbx 的 facai-pg.faca
 | 会话元信息 | `chat_conversations` | `SELECT * FROM chat_conversations WHERE id = <id>`（`status` 值域见 `spec/database-contract.md` §5：`active/running/waiting/completed/budget_exhausted/stopped`；`artifacts` 为会话产物索引 JSONB） |
 | 语义消息 | `chat_messages` | `SELECT id, role, content, token_count, batch, turn, created_at FROM chat_messages WHERE conversation_id=<id> ORDER BY created_at` |
 | 工具调用审计 | `agent_tool_executions` | `SELECT tool_name, args, result_summary, is_error, duration_ms, batch, turn FROM agent_tool_executions WHERE conversation_id=<id> ORDER BY created_at`（重点看 `is_error=true`） |
-| checkpoint 快照 | `agent_run_snapshots` | `SELECT status, batch, turn, total_turns, cost_usd FROM agent_run_snapshots WHERE conversation_id=<id>`（每会话仅一份最新，含 state JSONB 现场） |
+| checkpoint 快照 | `agent_run_snapshots` | `SELECT status, batch, turn, total_turns, cost_cny FROM agent_run_snapshots WHERE conversation_id=<id>`（每会话仅一份最新，含 state JSONB 现场） |
 | 队列任务 | `agent_run_jobs` | `SELECT status, job_type, error_message, claimed_at, completed_at FROM agent_run_jobs WHERE conversation_id=<id> ORDER BY created_at`（`status`：pending/claimed/completed/failed；`error_message` 往往直接给根因） |
 | agent 日志落库 | `sys_agent_logs` | `SELECT level, module, message, created_at FROM sys_agent_logs WHERE conversation_id=<id> ORDER BY created_at` |
 | 挂起决策 | `agent_resume_decisions` | 若状态 `waiting`，查 `SELECT action, mode, value FROM agent_resume_decisions WHERE conversation_id=<id>` |

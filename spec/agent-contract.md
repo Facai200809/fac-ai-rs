@@ -59,10 +59,10 @@ StepEnd checkpoint()（唯一写入口，单事务：
 | `Completed { text }`                           | `stop_reason == EndTurn`                                    | `"completed"`        |
 | `Completed { text }`                           | 终止工具（`finish`）触发                                            | `"completed"`        |
 | `Completed { text }`                           | `stop_reason` 非 `ToolUse` 非 `EndTurn`（如 `MaxTokens`）        | `"completed"`        |
-| `BudgetExhausted { turns, cost_usd, partial }` | 轮次或成本超限                                                     | `"budget_exhausted"` |
+| `BudgetExhausted { turns, cost_cny, partial }` | 轮次或成本超限                                                     | `"budget_exhausted"` |
 | `Suspended { text, suspended_calls }`          | 存在挂起信号（`ask_user` / Hook `Suspend` 决策）                      | `"waiting"`          |
 | `Completed { text }`                           | 空响应防御：`ToolUse` 但无工具调用，或文本与工具调用均为空                          | `"completed"`        |
-| `Failed { reason, turns, cost_usd, partial }`  | `provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断） | `"failed"`           |
+| `Failed { reason, turns, cost_cny, partial }`  | `provider.chat_stream()` 返回 `Err`（如 400 Bad Request / 网络中断） | `"failed"`           |
 | `Stopped { partial }`                          | `/chat/stop` 协作式停止（入口 / 轮头 / chunk 安全点触发，ADR-025）           | `"stopped"`          |
 
 > **finish 物化不变式（ADR-027）**：`LoopOutcome::Completed { text }` 的最终文本
@@ -114,7 +114,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
 - **失败语义**：入口消费失败 fail-open（Redis 故障时 run 不受影响继续）；watcher 探测 / 收口删除失败仅 warn（TTL 兜底）。
 
-- **已知限制**：工具执行期不可中断（取消在下一安全点生效）；`waiting` 会话 stop 仅返回提示（两步语义）；chunk 级中断的部分输出不计成本（`cost_usd = 0`）；无 `cancelling` 中间状态（停止过程 conversation 仍显示 `running` 直到收口）。
+- **已知限制**：工具执行期不可中断（取消在下一安全点生效）；`waiting` 会话 stop 仅返回提示（两步语义）；chunk 级中断的部分输出不计成本（`cost_cny = 0`）；无 `cancelling` 中间状态（停止过程 conversation 仍显示 `running` 直到收口）。
 
 ### LLM 调用失败兜底（闭环保证）
 
@@ -125,7 +125,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
   1. 记录 `error!` 日志（含原始错误摘要）
   2. 经 `event_sink` 推送 `StreamError` 事件（前端可感知并展示错误）
   3. 将已积累的 `seed_messages` 经 `checkpoint()` 落盘（审计完整性；POST 路径用户消息已即时落盘故 seed 为空，非 POST 路径由此处兜底）
-  4. 返回 `LoopOutcome::Failed { reason, turns, cost_usd, partial }`
+  4. 返回 `LoopOutcome::Failed { reason, turns, cost_cny, partial }`
 
 - `run()` 末尾的最终状态 checkpoint 将 `Failed` 映射为 `status = "failed"`。
 
@@ -210,7 +210,7 @@ StepEnd checkpoint()（唯一写入口，单事务：
 
   - base\_prompt **MUST** 在 MASTER 基础上追加 `agent.custom_system_prompt`；
 
-  - 预算 **MUST** 在 `agent.max_turns` / `agent.max_cost_usd` 非 0 时以其为准，否则回退会话/全局默认。
+  - 预算 **MUST** 在 `agent.max_turns` / `agent.max_cost_cny` 非 0 时以其为准，否则回退会话/全局默认。
 
   - **强约束**（ADR-032 决策 3 修订）：绑定 agent 但 `model_id` 为空（0）且 `conversation.model_id` 未显式非 0 → 装配期报错，**MUST NOT** 静默回退。
 
@@ -423,9 +423,9 @@ MAS 内部的三层循环概念与 AG-UI 协议的三层生命周期**严格一�
 | `batch`        | 当前批次号（从 1 起；0 = 尚无输入）               | -                                                |
 | `turns`        | batch 内相对轮次（每次 `start_batch` 归零）    | `max_turns > 0 && turns >= max_turns`            |
 | `total_turns`  | 会话级累计轮次（跨 batch 单调递增，checkpoint 投影） | -                                                |
-| `cost_usd`     | 已消耗成本（美元）                           | `max_cost_usd > 0.0 && cost_usd >= max_cost_usd` |
+| `cost_cny`     | 已消耗成本（元，四舍五入到 4 位小数，ADR-063 精度口径）          | `max_cost_cny > 0.0 && cost_cny >= max_cost_cny` |
 | `max_turns`    | 轮次上限（按 batch 内相对轮次生效，每批次独立配额）       | `0` = 无限制                                        |
-| `max_cost_usd` | 成本上限                                | `0.0` = 无限制                                      |
+| `max_cost_cny` | 成本上限（元）                              | `0.0` = 无限制                                      |
 
 - 预算检查在每轮 REASON 之后、DISPATCH 之前执行（CAP 阶段）。
 
@@ -611,29 +611,15 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 ### 成本计算
 
-- Provider **MUST** 在 `ProviderResponse.cost_usd` 中回传本次推理的美元成本。
+- 成本按 ADR-063 人民币唯一口径计算：Provider 层只回传 `prompt_tokens` / `completion_tokens`，**不再**回传美元成本（`cost_usd` 字段已退役）。
 
-- 成本由 `model_pricing()` 查询模型价格表计算：`(input_tokens / 1M) * input_price + (output_tokens / 1M) * output_price`。
+- 落库时按 `model_name` 查 `llm_models` 取**当时**单价快照（元/M），由 `save_usage` 计算 `cost_cny = (input_tokens / 1M) * input_price + (output_tokens / 1M) * output_price`，四舍五入到 4 位小数（ADR-063 精度口径）。
 
-- 未收录的模型 **MUST** 返回 `0.0`（成本计算跳过，`warn!` 日志）。
+- 查不到 / 未定价 **MUST** 按 `0.0` 单价结算（成本 0.0）；查价失败仅 `warn!` 不阻断推理——计费是旁路观测。
 
-- 价格表使用前缀匹配（如 `deepseek-chat` 匹配 `deepseek-chat-v3`）。
+- 查价按 `model_name` 精确匹配 `llm_models`（软删过滤）；模型未登记 / 未定价 / 查价失败时单价快照按 `0.0` 落库。
 
-### 已收录模型定价
-
-| 模型前缀                                | input $/M | output $/M |
-| ----------------------------------- | --------- | ---------- |
-| `deepseek-v4-flash`                 | 0.14      | 0.28       |
-| `deepseek-chat` / `deepseek-v3`     | 0.27      | 1.10       |
-| `deepseek-reasoner` / `deepseek-r1` | 0.55      | 2.19       |
-| `gpt-4o-mini`                       | 0.15      | 0.60       |
-| `gpt-4o`                            | 2.50      | 10.00      |
-| `gpt-4-turbo`                       | 10.00     | 30.00      |
-| `claude-3-5-sonnet`                 | 3.00      | 15.00      |
-| `claude-3-5-haiku`                  | 0.80      | 4.00       |
-| `claude-3-opus`                     | 15.00     | 75.00      |
-
-> 价格来源：各 provider 官方定价，后续迁移到配置文件。
+> 价格维护：由超级管理员经 gateway `/llm` 模型 CRUD 配置单价（元/M，ADR-063），不再使用代码内静态美元价格表（已随 ADR-063 修订退役）。
 
 ***
 
@@ -643,7 +629,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 
 - 运行时对 DB 的一切写入 **MUST** 经 `ConversationContext::checkpoint(delta)` 唯一入口（对齐 `coding-rule.md` §10.1）。
 
-- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_usd / state）、压缩摘要（`summary`，仅压缩当轮 `Some`）。产物不随 checkpoint 写（ADR-037：产物由 batch 末 workspace walker 单独落盘）。
+- `CheckpointDelta` 包含：本轮新增消息（(消息, batch, turn) 三元组）、工具执行审计、run 状态投影（status / **batch** / turn（batch 内相对）/ **total\_turns**（会话累计）/ cost\_cny / state）、压缩摘要（`summary`，仅压缩当轮 `Some`）。产物不随 checkpoint 写（ADR-037：产物由 batch 末 workspace walker 单独落盘）。
 
 - `checkpoint()` **MUST** 在单个 DB 事务内提交：消息 + 审计 + `agent_run_snapshots` 快照 + `chat_conversations` 状态 +（压缩当轮）`chat_compaction_summaries`；任一失败 **MUST** 整体回滚。（`chat_conversations.artifacts` 不再由 checkpoint 维护，改由 walker 的 `persist_artifact_batch` 单事务全量覆盖，ADR-037。）
 
@@ -1099,7 +1085,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `workspace`             | String          | agent 工作目录根路径                                                  |
 | `deno-path`             | String          | Deno 可执行文件路径                                                   |
 | `max-turns`             | usize           | 全局默认最大轮次（默认 0 = 无限制）                                           |
-| `max-cost-usd`          | f64             | 全局默认成本上限（美元）                                                   |
+| `max-cost-cny`          | f64             | 全局默认成本上限（元）                                                    |
 | `tool-timeout-secs`     | u64             | 单次工具执行超时（秒）                                                    |
 | `skill-enable`          | bool            | skill 扩展层总闸（false = 不注入 catalog、不注册 `activate_skill`，行为与无技能一致） |
 | `skill-remote-enabled`  | bool            | 远程 Git URL 安装开关（安全默认关，硬门禁）                                     |

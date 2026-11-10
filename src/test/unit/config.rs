@@ -42,7 +42,7 @@ fn valid_config() -> AppConfig {
             deno_path: "deno".into(),
             python_path: "python".into(),
             max_turns: 50,
-            max_cost_usd: 5.0,
+            max_cost_cny: 5.0,
             tool_timeout_secs: 30,
             compaction_threshold: 400_000,
             max_warm_records: 10,
@@ -341,7 +341,7 @@ a2a-enable = true
 workspace = "./workspace"
 deno-path = "deno"
 max-turns = 50
-max-cost-usd = 5.0
+max-cost-cny = 5.0
 tool-timeout-secs = 30
 compaction-threshold = 400000
 max-warm-records = 10
@@ -422,7 +422,7 @@ a2a-enable = true
 workspace = "./workspace"
 deno-path = "deno"
 max-turns = 50
-max-cost-usd = 5.0
+max-cost-cny = 5.0
 tool-timeout-secs = 30
 compaction-threshold = 400000
 max-warm-records = 10
@@ -480,7 +480,7 @@ a2a-enable = true
 workspace = "./workspace"
 deno-path = "deno"
 max-turns = 50
-max-cost-usd = 5.0
+max-cost-cny = 5.0
 tool-timeout-secs = 30
 compaction-threshold = 400000
 max-warm-records = 10
@@ -552,7 +552,7 @@ a2a-enable = true
 workspace = "./workspace"
 deno-path = "deno"
 max-turns = 50
-max-cost-usd = 5.0
+max-cost-cny = 5.0
 tool-timeout-secs = 30
 compaction-threshold = 400000
 max-warm-records = 10
@@ -795,7 +795,7 @@ a2a-enable = false
 workspace = "/srv/facai/workspace"
 deno-path = "deno"
 max-turns = 1
-max-cost-usd = 1.0
+max-cost-cny = 1.0
 tool-timeout-secs = 1
 max-warm-records = 1
 tool-output-max-bytes = 1

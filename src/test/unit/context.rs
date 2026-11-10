@@ -34,7 +34,7 @@ fn test_config() -> SessionConfig {
         system_prompt: "你是测试助手".into(),
         workspace_root: PathBuf::from("/tmp/ws-test"),
         max_turns: 5,
-        max_cost_usd: 1.0,
+        max_cost_cny: 1.0,
         tool_timeout_secs: 10,
         compaction_threshold: 400_000,
     }

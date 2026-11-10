@@ -3,7 +3,7 @@
 //! 聚焦纯逻辑函数：`role_to_string` / `truncate_str` / `truncate_json`。
 //! ConversationContext 的异步方法依赖 DB 连接，属于活体资源测试，不在本文件覆盖。
 
-use crate::agent::store::{role_to_string, truncate_json, truncate_str};
+use crate::agent::store::{role_to_string, truncate_json, truncate_str, usage_cost_cny};
 use crate::shared::schema::chat::{ConversationArtifact, MessageRole};
 
 // ── role_to_string ──
@@ -94,9 +94,9 @@ async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         total_turns: Set(0),
-        total_cost_usd: Set(0.0),
+        total_cost_cny: Set(0.0),
         ..Default::default()
     };
     let res = conversation::ActiveModel::insert(active, db)
@@ -129,7 +129,7 @@ fn batch_delta() -> CheckpointDelta {
         batch: 2,
         turn: 0,
         total_turns: 5,
-        cost_usd: 0.03,
+        cost_cny: 0.03,
         state: None,
         summary: None,
     }
@@ -284,7 +284,7 @@ async fn load_checkpoint_旧快照batch0归一为1() {
         batch: Set(0),
         turn: Set(2),
         total_turns: Set(3),
-        cost_usd: Set(0.01),
+        cost_cny: Set(0.01),
         state: Set(None),
         ..Default::default()
     };
@@ -323,7 +323,7 @@ fn artifact_delta(paths: Vec<&str>) -> CheckpointDelta {
         batch: 1,
         turn: 0,
         total_turns: 1,
-        cost_usd: 0.0,
+        cost_cny: 0.0,
         state: None,
         summary: None,
     }
@@ -558,4 +558,36 @@ async fn load_recent_messages_分界cutoff排除摘要点前整轮且保留摘�
     assert!(matches!(b2[1].role, MessageRole::Assistant), "batch 2 assistant 在后");
 
     cleanup(&db, conv_id).await;
+}
+
+// ── usage_cost_cny（ADR-063 计费拍照）──
+
+#[test]
+fn usage_cost_cny_按快照单价计算() {
+    // 1M 输入 × 2 元/M + 0.5M 输出 × 8 元/M = 2 + 4 = 6 元
+    let cost = usage_cost_cny(1_000_000, 500_000, 2.0, 8.0);
+    assert!((cost - 6.0).abs() < 1e-9, "cost = {cost}");
+}
+
+#[test]
+fn usage_cost_cny_不足百万按比例() {
+    // 1k × 0.14 元/M + 2k × 0.28 元/M
+    let cost = usage_cost_cny(1_000, 2_000, 0.14, 0.28);
+    assert!((cost - (0.14 * 0.001 + 0.28 * 0.002)).abs() < 1e-12, "cost = {cost}");
+}
+
+#[test]
+fn usage_cost_cny_未定价为零() {
+    assert_eq!(usage_cost_cny(1_000_000, 1_000_000, 0.0, 0.0), 0.0);
+}
+
+#[test]
+fn usage_cost_cny_四舍五入到4位小数() {
+    // ADR-063 精度口径：人民币成本四舍五入到 4 位小数
+    // 1k × 0.075 元/M = 0.000075 → 四舍五入 0.0001
+    let up = usage_cost_cny(1_000, 0, 0.075, 0.0);
+    assert_eq!(up, 0.0001, "cost = {up}");
+    // 1k × 0.04 元/M = 0.00004 → 舍去为 0.0
+    let down = usage_cost_cny(1_000, 0, 0.04, 0.0);
+    assert_eq!(down, 0.0, "cost = {down}");
 }

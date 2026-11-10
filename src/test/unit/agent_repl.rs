@@ -57,7 +57,7 @@ fn test_config() -> AppConfig {
             deno_path: "deno".into(),
             python_path: "python".into(),
             max_turns: 10,
-            max_cost_usd: 5.0,
+            max_cost_cny: 5.0,
             tool_timeout_secs: 30,
             compaction_threshold: 400_000,
             max_warm_records: 10,
@@ -99,7 +99,6 @@ fn end_turn_response(text: &str) -> ProviderResponse {
         stop_reason: StopReason::EndTurn,
         text: Some(text.into()),
         tool_calls: vec![],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -117,7 +116,6 @@ fn ask_user_response() -> ProviderResponse {
             name: "ask_user".into(),
             args: json!({ "question": "请确认目标" }),
         }],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -215,7 +213,9 @@ async fn 多轮对话_history累积且预算递增() {
     assert_eq!(session.budget().batch, 2);
     assert_eq!(session.budget().turns, 1);
     assert_eq!(session.budget().total_turns, 2);
-    assert_eq!(session.budget().cost_usd, 0.02);
+    // 成本口径（ADR-063 修订）：turn 成本来自 save_usage 落库返回值，
+    // 纯内存会话无 store → 恒 0.0（成本累计语义由带真实 DB 的集成测试覆盖）
+    assert_eq!(session.budget().cost_cny, 0.0);
 }
 
 #[tokio::test]

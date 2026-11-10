@@ -61,7 +61,7 @@ async fn insert_agent(db: &sea_orm::DatabaseConnection, model_id: i64, enabled: 
         system_prompt: Set("工作流指令".into()),
         model_id: Set(model_id),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         enabled: Set(enabled),
         ..Default::default()
     }
@@ -89,7 +89,7 @@ async fn 未绑定_model取conversation_model() {
     assert!(rt.agent_def.is_none(), "未绑定会话 agent_def 应为 None");
     assert_eq!(rt.model_id, Some(1001), "未绑定按会话 model_id");
     assert_eq!(rt.max_turns, 30, "未绑定沿用默认轮次上限");
-    assert_eq!(rt.max_cost_usd, 5.0);
+    assert_eq!(rt.max_cost_cny, 5.0);
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -136,7 +136,7 @@ async fn 绑定agent_会话model优先() {
     assert!(rt.agent_def.is_some(), "绑定启用 agent 应解析到定义");
     assert_eq!(rt.model_id, Some(7777), "conversation.model_id 显式非 0 应覆盖绑定 agent 的 model_id");
     assert_eq!(rt.max_turns, 10, "绑定 agent 的 max_turns 非 0 覆盖默认");
-    assert_eq!(rt.max_cost_usd, 1.0);
+    assert_eq!(rt.max_cost_cny, 1.0);
 
     let _ = conversation::Entity::delete_many()
         .filter(conversation::Column::Id.eq(conv_id))
@@ -213,7 +213,7 @@ async fn 绑定异租户agent_降级为未绑定() {
         system_prompt: Set("x".into()),
         model_id: Set(1001),
         max_turns: Set(0),
-        max_cost_usd: Set(0.0),
+        max_cost_cny: Set(0.0),
         enabled: Set(true),
         ..Default::default()
     }

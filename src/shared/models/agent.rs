@@ -78,7 +78,7 @@ pub mod resume_decision {
 
 /// run 快照表——每 conversation 一份最新 run 快照（事务性 checkpoint 落盘点）
 ///
-/// `status` / `turn` / `cost_usd` 记录执行现场，崩溃恢复时据此还原 Budget；
+/// `status` / `turn` / `cost_cny` 记录执行现场，崩溃恢复时据此还原 Budget；
 /// `state` 为扩展状态（挂起调用清单等，演进重构步骤 4 使用）。
 pub mod run_snapshot {
     use crate::shared::models::base::entity_base_with_tenant;
@@ -92,7 +92,7 @@ pub mod run_snapshot {
         turn: i32,
         /// 会话级累计轮次（恢复 Budget.total_turns）
         total_turns: i32,
-        cost_usd: f64,
+        cost_cny: f64,
         state: Option<Json>,
     });
 
@@ -327,8 +327,8 @@ pub mod agent_def {
         model_id: i64,
         /// 预算：轮次上限（0 = 无限制）
         max_turns: i32,
-        /// 预算：成本上限（美元，0 = 无限制）
-        max_cost_usd: f64,
+        /// 预算：成本上限（元，0 = 无限制）
+        max_cost_cny: f64,
         enabled: bool,
     });
 

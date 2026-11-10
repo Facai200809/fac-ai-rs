@@ -22,8 +22,12 @@ pub mod llm_usage {
         input_tokens: i64,
         /// 输出 token 数（provider usage.completion_tokens）
         output_tokens: i64,
-        /// 本次调用成本（美元；0.0 = 模型不在价格表，见 provider calculate_cost）
-        cost_usd: f64,
+        /// 计费时点输入单价快照（元/M；0.0 = 未定价，ADR-063 拍照语义）
+        input_price: f64,
+        /// 计费时点输出单价快照（元/M；0.0 = 未定价，ADR-063 拍照语义）
+        output_price: f64,
+        /// 本次调用成本（元，按快照单价 × token 计算；出账口径，ADR-063）
+        cost_cny: f64,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

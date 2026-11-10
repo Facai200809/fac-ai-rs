@@ -109,7 +109,7 @@ impl AgentSession {
         let rt = crate::agent::resolve_runtime_cfg(
             &ctx,
             cfg.agent.max_turns,
-            cfg.agent.max_cost_usd,
+            cfg.agent.max_cost_cny,
         )
         .await?;
         // ③ provider 按 model_id 解析端点（conversation.model_id 优先 → agent.model_id → is_default 兜底）
@@ -138,7 +138,7 @@ impl AgentSession {
                 system_prompt: rt.base_prompt.clone(),
                 workspace_root: PathBuf::from(&cfg.agent.workspace),
                 max_turns: rt.max_turns,
-                max_cost_usd: rt.max_cost_usd,
+                max_cost_cny: rt.max_cost_cny,
                 tool_timeout_secs: cfg.agent.tool_timeout_secs,
                 compaction_threshold: cfg.agent.compaction_threshold,
             },
@@ -292,7 +292,7 @@ fn session_config(cfg: &AppConfig) -> SessionConfig {
         system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
         workspace_root: PathBuf::from(&cfg.agent.workspace),
         max_turns: cfg.agent.max_turns,
-        max_cost_usd: cfg.agent.max_cost_usd,
+        max_cost_cny: cfg.agent.max_cost_cny,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         compaction_threshold: cfg.agent.compaction_threshold,
     }
