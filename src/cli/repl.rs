@@ -252,10 +252,10 @@ fn handle_outcome(
         }
         LoopOutcome::BudgetExhausted {
             turns,
-            cost_usd,
+            cost_cny,
             partial,
         } => {
-            println!("（预算耗尽：{turns} 轮，${cost_usd:.4}）");
+            println!("（预算耗尽：{turns} 轮，¥{cost_cny:.4}）");
             if let Some(p) = partial {
                 println!("（部分结果）{p}");
             }
@@ -264,11 +264,11 @@ fn handle_outcome(
         LoopOutcome::Failed {
             reason,
             turns,
-            cost_usd,
+            cost_cny,
             partial,
         } => {
             println!("（失败：{reason}）");
-            println!("  已执行 {turns} 轮，消耗 ${cost_usd:.4}");
+            println!("  已执行 {turns} 轮，消耗 ¥{cost_cny:.4}");
             if let Some(p) = partial {
                 println!("  部分结果：{p}");
             }
@@ -373,9 +373,9 @@ fn cmd_new_persist(
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(state.cfg.agent.max_turns as i32),
-        max_cost_usd: Set(state.cfg.agent.max_cost_usd),
+        max_cost_cny: Set(state.cfg.agent.max_cost_cny),
         total_turns: Set(0),
-        total_cost_usd: Set(0.0),
+        total_cost_cny: Set(0.0),
         ..Default::default()
     };
     let model = rt.block_on(operator::insert(&db, active))?;
@@ -439,7 +439,7 @@ fn cmd_convs(
             r.id,
             r.status,
             r.total_turns,
-            r.total_cost_usd,
+            r.total_cost_cny,
             fmt_ts(r.updated_at),
             truncate_display(&r.title, 40)
         );
@@ -493,7 +493,7 @@ fn cmd_status(state: &ReplState) -> anyhow::Result<()> {
             println!("状态:        {}", run_status_str(s.run_status()));
             println!("批次/轮次:   {}/{}（累计 {} 轮）", format_batch(s.budget().batch), s.budget().turns, s.budget().total_turns);
             println!("轮次上限:    {}（batch 内）", format_turn_limit(s.budget().max_turns));
-            println!("成本:        ${:.4} / ${}", s.budget().cost_usd, s.budget().max_cost_usd);
+            println!("成本:        ¥{:.4} / ¥{}", s.budget().cost_cny, s.budget().max_cost_cny);
             println!("挂起调用:    {}", s.suspended_calls().len());
             println!("workspace:   {}", s.workspace().display());
         }
@@ -527,7 +527,7 @@ fn cmd_budget(state: &ReplState) -> anyhow::Result<()> {
     println!("轮次:      {}（batch 内相对）", b.turns);
     println!("累计轮次:  {}", b.total_turns);
     println!("轮次上限:  {}（batch 内配额）", format_turn_limit(b.max_turns));
-    println!("已用成本:  ${:.4} / ${}", b.cost_usd, b.max_cost_usd);
+    println!("已用成本:  ¥{:.4} / ¥{}", b.cost_cny, b.max_cost_cny);
     println!("预算内:    {}", b.is_within());
     Ok(())
 }
@@ -603,7 +603,7 @@ fn cmd_snapshot(
             println!("batch:        {}", s.batch);
             println!("turn:         {}（batch 内相对）", s.turn);
             println!("total_turns:  {}（会话累计）", s.total_turns);
-            println!("cost:         ${:.4}", s.cost_usd);
+            println!("cost:         ¥{:.4}", s.cost_cny);
             if let Some(st) = s.state {
                 println!("state:        {st}");
             }

@@ -41,9 +41,6 @@ pub struct ProviderResponse {
     /// 模型请求的工具调用（`ToolUse` 时有值）
     pub tool_calls: Vec<ToolCall>,
 
-    /// 本次推理消耗的成本（美元）
-    pub cost_usd: f64,
-
     /// 推理内容（如 DeepSeek thinking mode 的 reasoning_content）
     ///
     /// 多轮对话中必须原样回传给 API（DeepSeek 要求），否则返回 400。

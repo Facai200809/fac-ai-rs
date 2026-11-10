@@ -348,7 +348,7 @@ async fn worker_绑定agent的run_装配其skill与模型预算() {
             system_prompt: Set("你是材料分析专家".into()),
             model_id: Set(agent_model_id),
             max_turns: Set(13),
-            max_cost_usd: Set(3.5),
+            max_cost_cny: Set(3.5),
             enabled: Set(true),
             ..Default::default()
         },
@@ -403,9 +403,9 @@ async fn worker_绑定agent的run_装配其skill与模型预算() {
             system_prompt: Set(Some("无关".into())),
             status: Set("idle".into()),
             max_turns: Set(0),
-            max_cost_usd: Set(0.0),
+            max_cost_cny: Set(0.0),
             total_turns: Set(0),
-            total_cost_usd: Set(0.0),
+            total_cost_cny: Set(0.0),
             artifacts: Set(serde_json::json!([])),
             agent_id: Set(Some(agent_id)),
             ..Default::default()
@@ -429,8 +429,8 @@ async fn worker_绑定agent的run_装配其skill与模型预算() {
     // 断言 B：agent 预算覆盖在 resolver 下发（非 cfg.agent 默认、非 conversation 默认）
     assert_eq!(session.budget().max_turns, 13, "agent 的 max_turns 应生效");
     assert_eq!(
-        session.budget().max_cost_usd, 3.5,
-        "agent 的 max_cost_usd 应生效"
+        session.budget().max_cost_cny, 3.5,
+        "agent 的 max_cost_cny 应生效"
     );
     // 断言 C：绑定 skill 已物化进会话沙箱（worker 按会话绑定 agent 的决定性信号）
     let mat_skill = session
@@ -486,9 +486,9 @@ async fn worker_未绑定agent的run_回退默认装配且不物化agent_skill()
             system_prompt: Set(None),
             status: Set("idle".into()),
             max_turns: Set(0),
-            max_cost_usd: Set(0.0),
+            max_cost_cny: Set(0.0),
             total_turns: Set(0),
-            total_cost_usd: Set(0.0),
+            total_cost_cny: Set(0.0),
             artifacts: Set(serde_json::json!([])),
             agent_id: Set(None),
             ..Default::default()

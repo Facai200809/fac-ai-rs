@@ -5,7 +5,6 @@
 //! - `build_client`：从 [`ResolvedLlmEndpoint`] 构造 genai `Client`（DB / env 两源归一）
 //! - `GenaiProvider`：`LlmProvider` 实现
 //! - 转换函数：`ConversationHistory` ↔ genai `ChatRequest` / `ChatResponse`
-//! - 成本计算：模型价格表
 //!
 //! Demo 函数见 `demo.rs`，可复用聊天工具见 `extra.rs`。
 
@@ -25,12 +24,11 @@ use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatOptions, ChatRequest, ChatResponse, ChatStreamEvent, ContentPart, MessageContent,
     StopReason as GenaiStopReason, Tool, ToolCall as GenaiToolCall,
-    ToolResponse as GenaiToolResponse, Usage,
+    ToolResponse as GenaiToolResponse,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 use uuid::Uuid;
-use tracing::warn;
 
 // ── Client 构造 ────────────────────────────────────────────
 
@@ -247,7 +245,7 @@ impl GenaiProvider {
             for ev in build_partial_end_events(&accum) {
                 emit_event(sink, ev).await;
             }
-            // b. 返回部分 ProviderResponse（Other("cancelled")；成本 0——无 End 无 usage 捕获）
+            // b. 返回部分 ProviderResponse（Other("cancelled")；无 End 无 usage 捕获）
             return Ok(build_partial_response(&accum));
         }
 
@@ -276,13 +274,6 @@ impl GenaiProvider {
 
         // 提取推理内容（DeepSeek thinking mode）——多轮对话中必须回传给 API
         let reasoning = end.captured_reasoning_content.clone();
-
-        // 计算成本
-        let cost_usd = end
-            .captured_usage
-            .as_ref()
-            .map(|usage| calculate_cost(usage, &self.model))
-            .unwrap_or(0.0);
 
         // 提取 usage 元数据（ADR-061 计费记录；无捕获时为 None）
         let prompt_tokens = end
@@ -332,7 +323,6 @@ impl GenaiProvider {
             stop_reason,
             text,
             tool_calls,
-            cost_usd,
             reasoning,
             model: self.model.clone(),
             prompt_tokens,
@@ -561,13 +551,13 @@ where
     Ok(ConsumeResult { cancelled, end })
 }
 
-/// 组装取消路径的部分响应（ADR-025：部分文本/推理保留、工具调用丢弃、成本 0）
+/// 组装取消路径的部分响应（ADR-025：部分文本/推理保留、工具调用丢弃）
 ///
 /// - `stop_reason = Other("cancelled")`：停止判定权在 run_inner 的令牌检查，
 ///   该值仅作日志/断言标识（新增 StopReason 变体属无效改动）
 /// - `tool_calls = vec![]`：部分工具调用一律丢弃（不完整 = 不成立，
 ///   防 tool_use/tool_result 配对断裂——历史教训：配对断裂触发 LLM API 400）
-/// - `cost_usd = 0.0`：break 前无 StreamEnd → 无 usage 捕获（已知限制）
+/// - token 记 None：break 前无 StreamEnd → 无 usage 捕获（已知限制）
 pub(crate) fn build_partial_response(accum: &StreamAccum) -> ProviderResponse {
     ProviderResponse {
         stop_reason: StopReason::Other("cancelled".into()),
@@ -577,7 +567,6 @@ pub(crate) fn build_partial_response(accum: &StreamAccum) -> ProviderResponse {
             Some(accum.partial_text.clone())
         },
         tool_calls: vec![],
-        cost_usd: 0.0,
         reasoning: if accum.partial_reasoning.is_empty() {
             None
         } else {
@@ -793,7 +782,7 @@ pub(crate) fn map_genai_stop_reason(reason: Option<&GenaiStopReason>) -> StopRea
 /// genai `ChatResponse` → 我们的 `ProviderResponse`
 ///
 /// 根据 genai 的 `StopReason` 映射到我们的 [`StopReason`]，
-/// 提取文本和工具调用，计算成本。
+/// 提取文本和工具调用。
 fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
     let stop_reason = map_genai_stop_reason(res.stop_reason.as_ref());
 
@@ -811,18 +800,6 @@ fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
         })
         .collect();
 
-    let cost_usd = calculate_cost(&res.usage, model);
-
-    if cost_usd > 0.0 {
-        tracing::debug!(
-            model = model,
-            cost_usd = cost_usd,
-            input_tokens = res.usage.prompt_tokens.unwrap_or(0),
-            output_tokens = res.usage.completion_tokens.unwrap_or(0),
-            "Provider 推理成本",
-        );
-    }
-
     // 提取推理内容（DeepSeek thinking mode）——多轮对话中必须回传给 API
     let reasoning = res.reasoning_content.clone();
 
@@ -830,66 +807,9 @@ fn convert_genai_response(res: ChatResponse, model: &str) -> ProviderResponse {
         stop_reason,
         text,
         tool_calls,
-        cost_usd,
         reasoning,
         model: model.to_string(),
         prompt_tokens: res.usage.prompt_tokens.map(|t| t.max(0) as u64),
         completion_tokens: res.usage.completion_tokens.map(|t| t.max(0) as u64),
     }
-}
-
-/// 成本计算：从 genai 返回的 token 用量计算美元成本
-///
-/// 查询模型价格表（硬编码常用模型的每百万 token 价格），
-/// 按 input_tokens × input_price + output_tokens × output_price 计算。
-/// 未收录的模型返回 0.0（仅 warn 一次）。
-pub(crate) fn calculate_cost(usage: &Usage, model: &str) -> f64 {
-    let Some((input_per_m, output_per_m)) = model_pricing(model) else {
-        warn!(model = model, "模型不在价格表中，成本计算跳过");
-        return 0.0;
-    };
-
-    let input_tokens = usage.prompt_tokens.unwrap_or(0) as f64;
-    let output_tokens = usage.completion_tokens.unwrap_or(0) as f64;
-
-    (input_tokens / 1_000_000.0) * input_per_m + (output_tokens / 1_000_000.0) * output_per_m
-}
-
-/// 模型价格表（每百万 token 的美元价格）
-///
-/// 返回 `(input_price_per_million, output_price_per_million)`。
-/// 价格来源：各 provider 官方定价（2025 年），后续迁移到配置文件。
-/// 仅做前缀匹配，如 `deepseek-chat` 匹配 `deepseek-chat` 和 `deepseek-chat-v3`。
-fn model_pricing(model: &str) -> Option<(f64, f64)> {
-    // DeepSeek
-    if model.starts_with("deepseek-v4-flash") {
-        return Some((0.14, 0.28));
-    }
-    if model.starts_with("deepseek-chat") || model.starts_with("deepseek-v3") {
-        return Some((0.27, 1.10));
-    }
-    if model.starts_with("deepseek-reasoner") || model.starts_with("deepseek-r1") {
-        return Some((0.55, 2.19));
-    }
-    // OpenAI
-    if model.starts_with("gpt-4o-mini") {
-        return Some((0.15, 0.60));
-    }
-    if model.starts_with("gpt-4o") {
-        return Some((2.50, 10.00));
-    }
-    if model.starts_with("gpt-4-turbo") {
-        return Some((10.00, 30.00));
-    }
-    // Anthropic
-    if model.starts_with("claude-3-5-sonnet") || model.starts_with("claude-3.5-sonnet") {
-        return Some((3.00, 15.00));
-    }
-    if model.starts_with("claude-3-5-haiku") || model.starts_with("claude-3.5-haiku") {
-        return Some((0.80, 4.00));
-    }
-    if model.starts_with("claude-3-opus") {
-        return Some((15.00, 75.00));
-    }
-    None
 }

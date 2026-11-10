@@ -191,9 +191,9 @@ pub struct AgentConfig {
     #[serde(rename = "max-turns")]
     pub max_turns: usize,
 
-    /// 默认成本上限（美元）
-    #[serde(rename = "max-cost-usd")]
-    pub max_cost_usd: f64,
+    /// 默认成本上限（元）
+    #[serde(rename = "max-cost-cny")]
+    pub max_cost_cny: f64,
 
     /// 单次工具超时（秒）
     #[serde(rename = "tool-timeout-secs")]

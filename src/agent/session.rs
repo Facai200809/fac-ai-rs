@@ -79,8 +79,8 @@ pub struct SessionConfig {
     /// 最大轮次（0 = 无限制）
     pub max_turns: usize,
 
-    /// 成本上限（美元，0 = 无限制）
-    pub max_cost_usd: f64,
+    /// 成本上限（元，0 = 无限制）
+    pub max_cost_cny: f64,
 
     /// 单次工具执行超时（秒）
     pub tool_timeout_secs: u64,
@@ -95,7 +95,7 @@ impl Default for SessionConfig {
             system_prompt: "你是一个通用任务助手。".into(),
             workspace_root: PathBuf::from("./workspace"),
             max_turns: 0, // 0 = 无限制（ADR-005 默认无限制）
-            max_cost_usd: 5.0,
+            max_cost_cny: 5.0,
             tool_timeout_secs: 30,
             compaction_threshold: 400_000,
         }
@@ -115,42 +115,44 @@ pub struct Budget {
     pub turns: usize,
     /// 会话级累计轮次（跨 batch 单调递增，checkpoint 投影 total_turns）
     pub total_turns: usize,
-    /// 已消耗成本（美元，由 Provider 层回传）
-    pub cost_usd: f64,
+    /// 已消耗成本（元，由计费落库回传；四舍五入到 4 位小数，ADR-063 精度口径）
+    pub cost_cny: f64,
     /// 轮次上限（0 = 无限制）
     pub max_turns: usize,
-    /// 成本上限（0 = 无限制）
-    pub max_cost_usd: f64,
+    /// 成本上限（元，0 = 无限制）
+    pub max_cost_cny: f64,
 }
 
 impl Budget {
     /// 创建预算追踪器（batch = 0, turns = 0, total_turns = 0）
     ///
     /// - `max_turns`：轮次上限，0 表示无限制（按 batch 内相对轮次生效，ADR-006）
-    /// - `max_cost_usd`：成本上限，0 表示无限制
-    pub fn new(max_turns: usize, max_cost_usd: f64) -> Self {
+    /// - `max_cost_cny`：成本上限（元），0 表示无限制
+    pub fn new(max_turns: usize, max_cost_cny: f64) -> Self {
         Self {
             batch: 0,
             turns: 0,
             total_turns: 0,
-            cost_usd: 0.0,
+            cost_cny: 0.0,
             max_turns,
-            max_cost_usd,
+            max_cost_cny,
         }
     }
 
     /// 检查是否仍在预算内（turns 按 batch 内相对值参与熔断，ADR-006）
     pub fn is_within(&self) -> bool {
         let turn_ok = self.max_turns == 0 || self.turns < self.max_turns;
-        let cost_ok = self.max_cost_usd <= 0.0 || self.cost_usd < self.max_cost_usd;
+        let cost_ok = self.max_cost_cny <= 0.0 || self.cost_cny < self.max_cost_cny;
         turn_ok && cost_ok
     }
 
     /// 累加一轮 + 成本（turns +1、total_turns +1、cost +cost）
+    ///
+    /// 累计结果四舍五入到 4 位小数（ADR-063 精度口径），避免浮点累加漂移。
     pub fn consume(&mut self, cost: f64) {
         self.turns += 1;
         self.total_turns += 1;
-        self.cost_usd += cost;
+        self.cost_cny = crate::agent::store::round_cost(self.cost_cny + cost);
     }
 
     /// 开启新批次：batch +1，turns 归 0（total_turns 不动）
@@ -236,7 +238,7 @@ impl Session {
         let id = Uuid::new_v4().to_string();
         let workspace = derive_workspace(&config.workspace_root, conversation_id);
         let history = ConversationHistory::new(&config.system_prompt);
-        let budget = Budget::new(config.max_turns, config.max_cost_usd);
+        let budget = Budget::new(config.max_turns, config.max_cost_cny);
         Self {
             id,
             conversation_id: Some(conversation_id),
@@ -261,7 +263,7 @@ impl Session {
         let id = Uuid::new_v4().to_string();
         let workspace = config.workspace_root.join(format!("tmp-{id}"));
         let history = ConversationHistory::new(&config.system_prompt);
-        let budget = Budget::new(config.max_turns, config.max_cost_usd);
+        let budget = Budget::new(config.max_turns, config.max_cost_cny);
         Self {
             id,
             conversation_id: None,
@@ -329,7 +331,7 @@ impl Session {
 
     /// 从 checkpoint 恢复执行现场（演进重构步骤 3 + 5）
     ///
-    /// - `Budget` 恢复 batch / turns / total_turns / cost_usd（崩溃后不归零；
+    /// - `Budget` 恢复 batch / turns / total_turns / cost_cny（崩溃后不归零；
     ///   batch 的旧快照归一由 `load_checkpoint` 完成，此处直接赋值）
     /// - `run_status` 按快照 status 恢复：waiting → `Waiting`，终态 → `Done`，其余 → `Running`
     /// - `suspended_calls` 从快照 `state.suspended_calls` 恢复（步骤 5 挂起恢复用）
@@ -338,7 +340,7 @@ impl Session {
         self.budget.batch = restore.batch as usize;
         self.budget.turns = restore.turn as usize;
         self.budget.total_turns = restore.total_turns as usize;
-        self.budget.cost_usd = restore.cost_usd;
+        self.budget.cost_cny = restore.cost_cny;
         self.restored = Some(restore.clone());
 
         // 恢复 run 状态与挂起清单（快照状态驱动，对齐 agent-contract.md §5）

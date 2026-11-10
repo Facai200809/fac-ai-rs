@@ -110,7 +110,7 @@ async fn insert_agent(
         system_prompt: Set("工作流指令".into()),
         model_id: Set(model_id),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         enabled: Set(enabled),
         ..Default::default()
     }

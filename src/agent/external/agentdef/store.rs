@@ -108,7 +108,7 @@ fn model_to_meta(m: &agent_def::Model) -> AgentMeta {
         system_prompt: m.system_prompt.clone(),
         model_id: m.model_id.into(),
         max_turns: m.max_turns,
-        max_cost_usd: m.max_cost_usd,
+        max_cost_cny: m.max_cost_cny,
         enabled: m.enabled,
     }
 }

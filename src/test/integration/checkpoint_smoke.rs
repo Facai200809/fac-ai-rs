@@ -3,7 +3,7 @@
 //! 覆盖最高风险路径：
 //! - `checkpoint()` 四类写（消息 + 工具审计 + run 快照 + 会话状态）必须全部落在同一
 //!   事务内——外部事务回滚后应无任何残留（对应 `agent-contract.md` §7）。
-//! - `load_checkpoint()` 恢复执行现场（status / turn / cost_usd / 消息窗口）。
+//! - `load_checkpoint()` 恢复执行现场（status / turn / cost_cny / 消息窗口）。
 //!
 //! 依赖活体 PostgreSQL（已执行全部迁移），默认 `#[ignore]` 手动运行：
 //! ```bash
@@ -40,9 +40,9 @@ async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         total_turns: Set(0),
-        total_cost_usd: Set(0.0),
+        total_cost_cny: Set(0.0),
         ..Default::default()
     };
     let res = conversation::ActiveModel::insert(active, db)
@@ -85,7 +85,7 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
         batch: 1,
         turn,
         total_turns: turn,
-        cost_usd: cost,
+        cost_cny: cost,
         state: None,
         summary: None,
     }
@@ -193,7 +193,7 @@ async fn resume_写快照后恢复执行现场() {
     assert_eq!(restore.batch, 1, "应恢复批次（sample_delta batch=1）");
     assert_eq!(restore.turn, 3, "应恢复 batch 内轮次");
     assert_eq!(restore.total_turns, 3, "应恢复会话累计轮次");
-    assert_eq!(restore.cost_usd, 0.05, "应恢复成本");
+    assert_eq!(restore.cost_cny, 0.05, "应恢复成本");
     assert!(
         !restore.messages.is_empty(),
         "消息窗口应随恢复加载（历史消息可恢复）"

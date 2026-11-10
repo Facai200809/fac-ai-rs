@@ -359,10 +359,10 @@ pub struct Conversation {
     pub system_prompt: Option<String>,
     pub status: String,
     pub max_turns: i32,
-    pub max_cost_usd: f64,
+    pub max_cost_cny: f64,
     /// 会话级累计轮次（跨 batch 单调递增，语义不随 turn 归零变化，ADR-006）
     pub total_turns: i32,
-    pub total_cost_usd: f64,
+    pub total_cost_cny: f64,
     /// 会话级产物索引（jsonb 数组，元素 {path, suffix, size}；默认空数组，ADR-028 决策 5 修订）
     pub artifacts: Vec<ConversationArtifact>,
     /// 绑定 agent 定义 ID（ADR-032 决策 1：每个对话绑定一次；None = 未绑定，走现状装配）
@@ -384,9 +384,9 @@ impl From<crate::shared::models::chat::conversation::Model> for Conversation {
             system_prompt: m.system_prompt,
             status: m.status,
             max_turns: m.max_turns,
-            max_cost_usd: m.max_cost_usd,
+            max_cost_cny: m.max_cost_cny,
             total_turns: m.total_turns,
-            total_cost_usd: m.total_cost_usd,
+            total_cost_cny: m.total_cost_cny,
             artifacts: serde_json::from_value(m.artifacts).unwrap_or_default(),
             agent_id: m.agent_id.map(Into::into),
             created_at: m.created_at,

@@ -124,7 +124,7 @@ pub async fn run_loop(
                 system_prompt: MASTER_SYSTEM_PROMPT.to_string(),
                 workspace_root: PathBuf::from(&cfg.agent.workspace),
                 max_turns,
-                max_cost_usd: cfg.agent.max_cost_usd,
+                max_cost_cny: cfg.agent.max_cost_cny,
                 tool_timeout_secs: cfg.agent.tool_timeout_secs,
                 compaction_threshold: cfg.agent.compaction_threshold,
                 ..Default::default()
@@ -180,16 +180,16 @@ async fn build_persistent_engine(
         .as_ref()
         .and_then(|d| (d.meta.max_turns > 0).then_some(d.meta.max_turns as usize))
         .unwrap_or(max_turns);
-    let max_cost_usd = agent_def
+    let max_cost_cny = agent_def
         .as_ref()
-        .and_then(|d| (d.meta.max_cost_usd > 0.0).then_some(d.meta.max_cost_usd))
-        .unwrap_or(cfg.agent.max_cost_usd);
+        .and_then(|d| (d.meta.max_cost_cny > 0.0).then_some(d.meta.max_cost_cny))
+        .unwrap_or(cfg.agent.max_cost_cny);
 
     let session_config = session::SessionConfig {
         system_prompt: base_prompt.clone(),
         workspace_root: PathBuf::from(&cfg.agent.workspace),
         max_turns,
-        max_cost_usd,
+        max_cost_cny,
         tool_timeout_secs: cfg.agent.tool_timeout_secs,
         compaction_threshold: cfg.agent.compaction_threshold,
         ..Default::default()
@@ -275,8 +275,8 @@ pub(crate) struct AgentRuntimeCfg {
     pub base_prompt: String,
     /// 轮次上限（0 = 无限制
     pub max_turns: usize,
-    /// 成本上限（美元，0 = 无限制）
-    pub max_cost_usd: f64,
+    /// 成本上限（元，0 = 无限制）
+    pub max_cost_cny: f64,
     /// 模型选择（ADR-033 决策 5）：Some = 显式指定 model_id；None = is_default 兜底
     pub model_id: Option<i64>,
 }
@@ -295,13 +295,13 @@ pub(crate) struct AgentRuntimeCfg {
 pub(crate) async fn resolve_runtime_cfg(
     ctx: &store::ConversationContext,
     default_max_turns: usize,
-    default_max_cost_usd: f64,
+    default_max_cost_cny: f64,
 ) -> anyhow::Result<AgentRuntimeCfg> {
     let unbound = |model_id: Option<i64>| AgentRuntimeCfg {
         agent_def: None,
         base_prompt: MASTER_SYSTEM_PROMPT.to_string(),
         max_turns: default_max_turns,
-        max_cost_usd: default_max_cost_usd,
+        max_cost_cny: default_max_cost_cny,
         model_id,
     };
     // 未绑定且 conversation 显式绑定了 model_id → 覆盖；0 = 未绑定 → None（is_default 兜底）
@@ -367,17 +367,17 @@ pub(crate) async fn resolve_runtime_cfg(
     } else {
         default_max_turns
     };
-    let max_cost_usd = if def.meta.max_cost_usd > 0.0 {
-        def.meta.max_cost_usd
+    let max_cost_cny = if def.meta.max_cost_cny > 0.0 {
+        def.meta.max_cost_cny
     } else {
-        default_max_cost_usd
+        default_max_cost_cny
     };
 
     Ok(AgentRuntimeCfg {
         agent_def: Some(def),
         base_prompt,
         max_turns,
-        max_cost_usd,
+        max_cost_cny,
         model_id,
     })
 }
@@ -499,10 +499,10 @@ fn print_outcome(outcome: loop_engine::LoopOutcome) {
         }
         loop_engine::LoopOutcome::BudgetExhausted {
             turns,
-            cost_usd,
+            cost_cny,
             partial,
         } => {
-            tracing::warn!("预算耗尽：{turns} 轮，${cost_usd:.4}");
+            tracing::warn!("预算耗尽：{turns} 轮，¥{cost_cny:.4}");
             if let Some(partial) = partial {
                 println!("（部分结果）{partial}");
             }
@@ -510,10 +510,10 @@ fn print_outcome(outcome: loop_engine::LoopOutcome) {
         loop_engine::LoopOutcome::Failed {
             reason,
             turns,
-            cost_usd,
+            cost_cny,
             partial,
         } => {
-            tracing::error!("loop 失败：{reason}（{turns} 轮，${cost_usd:.4}）");
+            tracing::error!("loop 失败：{reason}（{turns} 轮，¥{cost_cny:.4}）");
             println!("（失败：{reason}）");
             if let Some(p) = partial {
                 println!("（部分结果）{p}");
