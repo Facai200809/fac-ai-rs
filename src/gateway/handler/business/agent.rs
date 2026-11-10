@@ -246,7 +246,7 @@ async fn create_agent(
         system_prompt: Set(body.system_prompt.clone()),
         model_id: Set(body.model_id.map(|x| x.0).unwrap_or(0)),
         max_turns: Set(body.max_turns),
-        max_cost_usd: Set(body.max_cost_usd),
+        max_cost_cny: Set(body.max_cost_cny),
         enabled: Set(true),
         ..Default::default()
     };
@@ -282,8 +282,8 @@ async fn update_agent(
     if let Some(v) = body.max_turns {
         active.max_turns = Set(v);
     }
-    if let Some(v) = body.max_cost_usd {
-        active.max_cost_usd = Set(v);
+    if let Some(v) = body.max_cost_cny {
+        active.max_cost_cny = Set(v);
     }
     if let Some(v) = body.enabled {
         active.enabled = Set(v);
@@ -795,7 +795,7 @@ fn model_to_meta(m: &agent_def::Model) -> AgentMeta {
         system_prompt: m.system_prompt.clone(),
         model_id: m.model_id.into(),
         max_turns: m.max_turns,
-        max_cost_usd: m.max_cost_usd,
+        max_cost_cny: m.max_cost_cny,
         enabled: m.enabled,
     }
 }

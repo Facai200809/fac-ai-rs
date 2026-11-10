@@ -208,8 +208,8 @@ pub struct CheckpointDelta {
     pub turn: i32,
     /// 会话级累计轮次（Budget.total_turns，checkpoint 投影 conversation.total_turns）
     pub total_turns: i32,
-    /// 已消耗成本（Budget.cost_usd）
-    pub cost_usd: f64,
+    /// 已消耗成本（Budget.cost_cny）
+    pub cost_cny: f64,
     /// 扩展状态（挂起调用清单等，演进重构步骤 4 使用）
     pub state: Option<serde_json::Value>,
     /// 本轮刚生成的压缩摘要（None = 本轮未压缩；随本事务落 chat_compaction_summaries，ADR-052）
@@ -227,8 +227,8 @@ pub struct CheckpointRestore {
     pub turn: i32,
     /// 会话级累计轮次（恢复 Budget.total_turns）
     pub total_turns: i32,
-    /// 恢复的成本
-    pub cost_usd: f64,
+    /// 恢复的成本（Budget.cost_cny）
+    pub cost_cny: f64,
     /// 扩展状态（步骤 4 的挂起调用清单等）
     pub state: Option<serde_json::Value>,
     /// 最近窗口消息（时间正序，不含首条 system）
@@ -404,8 +404,11 @@ impl ConversationContext {
     /// 每次推理（一个 turn 一次调用）一行：输入/输出 token + 成本，
     /// 身份取缓存的 tenant_id / user_id（与 conversation 同源）。
     /// 价格按 ADR-063 拍照：落库时按 model_name 查 `llm_models` 取**当时**单价（元/M），
-    /// 快照入行并计算 `cost_cny`；查不到 / 未定价 → 快照 0.0、成本 0.0。
+    /// 快照入行并计算 `cost_cny`（四舍五入到 4 位小数，ADR-063 精度口径）；
+    /// 查不到 / 未定价 → 快照 0.0、成本 0.0。
     /// 查价失败仅 warn（快照 0.0），不阻断推理闭环——计费是旁路观测。
+    ///
+    /// 返回落库的人民币成本（调用方累计进 Budget）。
     pub async fn save_usage(
         &self,
         batch: i32,
@@ -413,8 +416,7 @@ impl ConversationContext {
         model_name: &str,
         input_tokens: i64,
         output_tokens: i64,
-        cost_usd: f64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<f64> {
         // ADR-063 拍照：取计费时点单价（平台级 llm_models，软删过滤）
         let pricing = model_pricing_snapshot(&self.db, model_name).await;
         let (input_price, output_price) = pricing.unwrap_or((0.0, 0.0));
@@ -429,14 +431,13 @@ impl ConversationContext {
             model_name: Set(model_name.into()),
             input_tokens: Set(input_tokens),
             output_tokens: Set(output_tokens),
-            cost_usd: Set(cost_usd),
             input_price: Set(input_price),
             output_price: Set(output_price),
             cost_cny: Set(cost_cny),
             ..Default::default()
         };
         operator::insert(&self.db, active).await?;
-        Ok(())
+        Ok(cost_cny)
     }
 
     /// 保存一批 AI 交互日志（ADR-062，旁路观测）
@@ -470,7 +471,7 @@ impl ConversationContext {
         }
     }
 
-    /// 更新对话状态（status / total_turns / total_cost_usd）
+    /// 更新对话状态（status / total_turns / total_cost_cny）
     ///
     /// ⚠️ **网关工具 / 测试用**——运行时主路径由 [`checkpoint`](Self::checkpoint)
     /// 统一更新会话状态（`coding-rule.md` §10.1），不得在 LoopEngine 循环内直调。
@@ -485,7 +486,7 @@ impl ConversationContext {
                 sea_orm::sea_query::Expr::value(total_turns),
             )
             .col_expr(
-                conversation::Column::TotalCostUsd,
+                conversation::Column::TotalCostCny,
                 sea_orm::sea_query::Expr::value(cost),
             )
             .col_expr(
@@ -571,7 +572,7 @@ impl ConversationContext {
             active.batch = Set(delta.batch);
             active.turn = Set(delta.turn);
             active.total_turns = Set(delta.total_turns);
-            active.cost_usd = Set(delta.cost_usd);
+            active.cost_cny = Set(delta.cost_cny);
             active.state = Set(delta.state.clone());
             run_snapshot::ActiveModel::update(active, &tx).await?;
         } else {
@@ -582,7 +583,7 @@ impl ConversationContext {
                 batch: Set(delta.batch),
                 turn: Set(delta.turn),
                 total_turns: Set(delta.total_turns),
-                cost_usd: Set(delta.cost_usd),
+                cost_cny: Set(delta.cost_cny),
                 state: Set(delta.state.clone()),
                 ..Default::default()
             };
@@ -600,8 +601,8 @@ impl ConversationContext {
                 sea_orm::sea_query::Expr::value(delta.total_turns),
             )
             .col_expr(
-                conversation::Column::TotalCostUsd,
-                sea_orm::sea_query::Expr::value(delta.cost_usd),
+                conversation::Column::TotalCostCny,
+                sea_orm::sea_query::Expr::value(delta.cost_cny),
             )
             .col_expr(
                 conversation::Column::UpdatedAt,
@@ -828,7 +829,7 @@ impl ConversationContext {
             batch: snap.as_ref().map(|s| std::cmp::max(s.batch, 1)).unwrap_or(0),
             turn: snap.as_ref().map(|s| s.turn).unwrap_or(0),
             total_turns: snap.as_ref().map(|s| s.total_turns).unwrap_or(0),
-            cost_usd: snap.as_ref().map(|s| s.cost_usd).unwrap_or(0.0),
+            cost_cny: snap.as_ref().map(|s| s.cost_cny).unwrap_or(0.0),
             state: snap.and_then(|s| s.state),
             messages,
             summary: summary_row.map(|r| r.summary),
@@ -1128,12 +1129,23 @@ async fn model_pricing_snapshot(db: &DatabaseConnection, model_name: &str) -> Op
 }
 
 /// 按快照单价（元/M）计算人民币成本：`tokens/1e6 × price` 求和。
+///
+/// 结果四舍五入到 4 位小数（ADR-063 精度口径：人民币成本最多保留 4 位小数）。
 pub(crate) fn usage_cost_cny(
     input_tokens: i64,
     output_tokens: i64,
     input_price: f64,
     output_price: f64,
 ) -> f64 {
-    (input_tokens as f64 / 1_000_000.0) * input_price
-        + (output_tokens as f64 / 1_000_000.0) * output_price
+    round_cost(
+        (input_tokens as f64 / 1_000_000.0) * input_price
+            + (output_tokens as f64 / 1_000_000.0) * output_price,
+    )
+}
+
+/// 金额四舍五入到 4 位小数（ADR-063 精度口径：人民币成本唯一口径，最多保留 4 位小数）。
+///
+/// 供 `usage_cost_cny` 落库与 Budget 累计（`consume`）复用，保证成本口径精度一致。
+pub(crate) fn round_cost(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
 }

@@ -71,7 +71,7 @@ fn sample_delta(status: &'static str, turn: i32, cost: f64) -> CheckpointDelta {
         batch: 1,
         turn,
         total_turns: turn,
-        cost_usd: cost,
+        cost_cny: cost,
         state: None,
         summary: None,
     }
@@ -101,7 +101,7 @@ async fn checkpoint_写入消息审计快照与会话状态_单事务成功() {
     let snap = snap.expect("应存在 run 快照");
     assert_eq!(snap.status, "running");
     assert_eq!(snap.turn, 1);
-    assert_eq!(snap.cost_usd, 0.01);
+    assert_eq!(snap.cost_cny, 0.01);
 
     // 会话状态已同步
     let conv = conversation::Entity::find_by_id(1)
@@ -125,7 +125,7 @@ async fn load_checkpoint_无快照时返回默认执行现场但消息仍可恢�
     // 无快照（首次）→ 默认值
     assert_eq!(restore.status, "active");
     assert_eq!(restore.turn, 0);
-    assert_eq!(restore.cost_usd, 0.0);
+    assert_eq!(restore.cost_cny, 0.0);
     // 消息窗口始终加载（历史消息可恢复）
     assert!(!restore.messages.is_empty());
     // 首条非 system（system 被跳过）
@@ -149,5 +149,5 @@ async fn load_checkpoint_有快照时恢复执行现场() {
     let restore = ctx.load_checkpoint(20).await.expect("load_checkpoint 失败");
     assert_eq!(restore.status, "completed");
     assert_eq!(restore.turn, 3);
-    assert_eq!(restore.cost_usd, 0.05);
+    assert_eq!(restore.cost_cny, 0.05);
 }

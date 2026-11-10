@@ -80,7 +80,7 @@ model = "deepseek-v4-flash"
 [agent]
 workspace = "./workspace"      # agent 工作目录
 max-turns = 0                 # 单次循环最大轮次（0 = 无限制）
-max-cost-usd = 5.0             # 单次循环成本上限（美元）
+max-cost-cny = 5.0             # 单次循环成本上限（元，0 = 无限制）
 ```
 
 ### 运行

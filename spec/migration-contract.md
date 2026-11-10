@@ -89,6 +89,7 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20261104_000001 | `m20261104_000001_llm_usage_records.rs` | 增量：LLM 调用 usage 计费记录（ADR-061）——建 `llm_usage_records` 表（四固定字段 + `conversation_id` / `user_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd`）+ 2 条索引：`idx_llm_usage_records_user`（`tenant_id` + `user_id` 复合）、`idx_llm_usage_records_conversation` | 
 | m20261104_000002 | `m20261104_000002_model_pricing.rs` | 增量：模型单价可配置与计费拍照（ADR-063）——`llm_models` 增 `input_price` / `output_price`（`DOUBLE PRECISION NOT NULL DEFAULT 0.0`，元/M 每百万 token 人民币单价，0.0 = 未定价）；`llm_usage_records` 增 `input_price` / `output_price`（计费时点单价快照，元/M）与 `cost_cny`（本次成本，元）；无新索引 |
 | m20261110_000001 | `m20261110_000001_ai_interaction_logs.rs` | 增量：AI 交互可观测日志（ADR-062）——建 `ai_interaction_logs` 表（四固定字段 + `conversation_id` / `user_id` / `batch` / `turn` / `seq` / `role` / `entry_type` / `content`（JSONB 不截断）/ `model_name` 可空）+ 2 条索引：`idx_ai_interaction_logs_trace`（`conversation_id` + `batch` + `turn` 复合）、`idx_ai_interaction_logs_user`（`tenant_id` + `user_id` 复合） |
+| m20261110_000002 | `m20261110_000002_retire_cost_usd.rs` | 增量：退役美元计费口径（ADR-063 修订）——`llm_usage_records` DROP `cost_usd`（人民币 `cost_cny` 为唯一出账口径）；`chat_conversations` 列改名 `max_cost_usd` → `max_cost_cny`、`total_cost_usd` → `total_cost_cny`；`agent_run_snapshots` 列改名 `cost_usd` → `cost_cny`；`agent_defs` 列改名 `max_cost_usd` → `max_cost_cny`；无新索引。逐条独立 `execute_unprepared`（原生 SQL，RENAME 无 IF EXISTS 幂等形式） |
 
 ### 初始迁移（m000001）覆盖范围
 

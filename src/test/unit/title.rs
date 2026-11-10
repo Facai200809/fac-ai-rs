@@ -20,7 +20,6 @@ impl LlmProvider for MockTitleProvider {
             stop_reason: StopReason::EndTurn,
             text: self.text.clone(),
             tool_calls: vec![],
-            cost_usd: 0.0,
             reasoning: None,
                 model: String::new(),
         prompt_tokens: None,

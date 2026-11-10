@@ -86,7 +86,7 @@ fn eq_query_负数推断为int() {
 
 #[test]
 fn eq_query_浮点数推断为float() {
-    let item = FilterItem::eq_query("cost_usd", "3.14");
+    let item = FilterItem::eq_query("cost_cny", "3.14");
     assert!(matches!(item.value, Some(FilterValue::Float(_))));
 }
 

@@ -209,7 +209,7 @@ HTTP Request
 > **可选 `agent_id`**（ADR-032 决策 1）：请求体 `agent_id?: i64`（十进制）——`None` = 不绑定，保持现状装配；`Some(id)` = 该会话按绑定的 agent 装配 skill / mcp / model / custom_system_prompt。绑定 agent **MUST** 存在、`enabled = true` 且归属当前租户（`tenant_id == 当前租户`，agent 为租户级资产，同租户任意用户可绑定，不按 `owner_user_id` 隔离），否则创建返回校验错误；Disable 或异租户 agent 创建失败。
 >
 > **对话运行时字段**：Conversation DTO 包含运行时控制字段 `status`、
-> `max_turns`（默认 0 = 无限制）/ `max_cost_usd`（默认 5.0）（预算上限）、`total_turns` / `total_cost_usd`（累计消耗）、
+> `max_turns`（默认 0 = 无限制）/ `max_cost_cny`（默认 5.0）（预算上限）、`total_turns` / `total_cost_cny`（累计消耗）、
 > `artifacts: Array<{ path: string; suffix?: string; size?: string }>`（会话级产物索引，`jsonb` 列映射，元素对齐 artifact 事件字段 `path` / `suffix` / `size`；由 batch 末 workspace walker 全量覆盖落库——每次以合并后全量替换 `conversations.artifacts`，天然按唯一 `path` 不重复，ADR-028 决策 5 修订 + ADR-034 + ADR-037）。
 > 这些字段由 agent 运行时自动管理（详见 [agent-contract.md](./agent-contract.md)），创建时使用默认值。
 >
@@ -218,7 +218,7 @@ HTTP Request
 > **`total_turns` 语义不变**：会话级累计轮次（跨 batch 单调递增，ADR-006），不随 turn 归零变化。
 >
 > **status 状态流转**：`active`（创建）→ `running`（agent 执行中）→ `completed`（正常完成）/ `budget_exhausted`（预算耗尽）/ `waiting`（挂起待用户决策）/ `failed`（LLM 调用不可恢复错误）/ `stopped`（协作式停止，ADR-025——run 在安全点收口）。另外，**无未收口 job 但卡在 `running` 的残留会话**可由 `/chat/stop` 兜底强置 `stopped`（ADR-025 决策 4，worker 崩溃后的「永远 running」解除）。
-> `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_usd`。
+> `error` 为预留状态。API 层只读取这些状态，**MUST NOT** 通过 Update 端点手动修改 `status` / `total_turns` / `total_cost_cny`。
 
 ### 租户管理（`/tenant`）
 
@@ -702,8 +702,8 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/usage/records` | 需要 | 分页查询本人 usage 明细（`page` / `per_page`，按 `created_at` 倒序），元素：`id` / `conversation_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `cost_usd` / `input_price` / `output_price`（计费时点单价快照，元/M）/ `cost_cny`（本次成本，元，出账口径）/ `created_at` |
-| GET | `/usage/summary` | 需要 | 本人 usage 汇总聚合：`calls` / `input_tokens` / `output_tokens` / `cost_usd` / `cost_cny`（元，出账口径） |
+| GET | `/usage/records` | 需要 | 分页查询本人 usage 明细（`page` / `per_page`，按 `created_at` 倒序），元素：`id` / `conversation_id` / `batch` / `turn` / `model_name` / `input_tokens` / `output_tokens` / `input_price` / `output_price`（计费时点单价快照，元/M）/ `cost_cny`（本次成本，元，按快照单价 × token 计算，四舍五入 4 位小数，出账口径）/ `created_at` |
+| GET | `/usage/summary` | 需要 | 本人 usage 汇总聚合：`calls` / `input_tokens` / `output_tokens` / `cost_cny`（元，出账口径） |
 
 ---
 

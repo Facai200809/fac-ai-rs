@@ -22,7 +22,7 @@ fn test_config() -> SessionConfig {
         system_prompt: "你是测试助手".into(),
         workspace_root: PathBuf::from("/tmp/ws-test"),
         max_turns: 5,
-        max_cost_usd: 1.0,
+        max_cost_cny: 1.0,
         tool_timeout_secs: 10,
         compaction_threshold: 400_000,
     }
@@ -36,9 +36,9 @@ fn test_config() -> SessionConfig {
 fn Budget_new初始化为零消耗() {
     let budget = Budget::new(10, 5.0);
     assert_eq!(budget.turns, 0);
-    assert_eq!(budget.cost_usd, 0.0);
+    assert_eq!(budget.cost_cny, 0.0);
     assert_eq!(budget.max_turns, 10);
-    assert_eq!(budget.max_cost_usd, 5.0);
+    assert_eq!(budget.max_cost_cny, 5.0);
 }
 
 #[test]
@@ -52,11 +52,11 @@ fn Budget_consume累加轮次和成本() {
     let mut budget = Budget::new(10, 5.0);
     budget.consume(0.5);
     assert_eq!(budget.turns, 1);
-    assert_eq!(budget.cost_usd, 0.5);
+    assert_eq!(budget.cost_cny, 0.5);
 
     budget.consume(1.0);
     assert_eq!(budget.turns, 2);
-    assert_eq!(budget.cost_usd, 1.5);
+    assert_eq!(budget.cost_cny, 1.5);
 }
 
 #[test]
@@ -106,9 +106,9 @@ fn Budget_max_cost为零表示无限制() {
 fn Budget_default全为零() {
     let budget = Budget::default();
     assert_eq!(budget.turns, 0);
-    assert_eq!(budget.cost_usd, 0.0);
+    assert_eq!(budget.cost_cny, 0.0);
     assert_eq!(budget.max_turns, 0);
-    assert_eq!(budget.max_cost_usd, 0.0);
+    assert_eq!(budget.max_cost_cny, 0.0);
     // 全为零 = 全部无限制
     assert!(budget.is_within());
 }
@@ -123,7 +123,7 @@ fn SessionConfig_default值合理() {
     assert!(!cfg.system_prompt.is_empty());
     assert_eq!(cfg.workspace_root, PathBuf::from("./workspace"));
     assert_eq!(cfg.max_turns, 0);
-    assert_eq!(cfg.max_cost_usd, 5.0);
+    assert_eq!(cfg.max_cost_cny, 5.0);
     assert_eq!(cfg.tool_timeout_secs, 30);
     assert_eq!(cfg.compaction_threshold, 400_000);
 }
@@ -167,9 +167,9 @@ fn Session_new从config初始化budget() {
     let cfg = test_config();
     let session = Session::new(cfg.clone(), 100, 1, 1);
     assert_eq!(session.budget.max_turns, cfg.max_turns);
-    assert_eq!(session.budget.max_cost_usd, cfg.max_cost_usd);
+    assert_eq!(session.budget.max_cost_cny, cfg.max_cost_cny);
     assert_eq!(session.budget.turns, 0);
-    assert_eq!(session.budget.cost_usd, 0.0);
+    assert_eq!(session.budget.cost_cny, 0.0);
 }
 
 #[test]
@@ -197,7 +197,7 @@ async fn ensure_workspace将相对路径规范化为绝对路径() {
         system_prompt: "测试".into(),
         workspace_root: PathBuf::from("./tmp-ws-canonical-test"),
         max_turns: 5,
-        max_cost_usd: 1.0,
+        max_cost_cny: 1.0,
         tool_timeout_secs: 10,
         compaction_threshold: 400_000,
     };
@@ -236,11 +236,11 @@ fn Session_consume_turn累加预算() {
     let mut session = Session::new(test_config(), 100, 1, 1);
     session.consume_turn(0.3);
     assert_eq!(session.budget.turns, 1);
-    assert_eq!(session.budget.cost_usd, 0.3);
+    assert_eq!(session.budget.cost_cny, 0.3);
 
     session.consume_turn(0.2);
     assert_eq!(session.budget.turns, 2);
-    assert_eq!(session.budget.cost_usd, 0.5);
+    assert_eq!(session.budget.cost_cny, 0.5);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn Session_is_budget_exhausted轮次耗尽时为true() {
     let mut session = Session::new(
         SessionConfig {
             max_turns: 2,
-            max_cost_usd: 100.0,
+            max_cost_cny: 100.0,
             ..test_config()
         },
         100,
@@ -272,7 +272,7 @@ fn Session_is_budget_exhausted成本耗尽时为true() {
     let mut session = Session::new(
         SessionConfig {
             max_turns: 100,
-            max_cost_usd: 1.0,
+            max_cost_cny: 1.0,
             ..test_config()
         },
         100,
@@ -345,7 +345,7 @@ fn Session_new_in_memory从config初始化budget() {
     let cfg = test_config();
     let session = Session::new_in_memory(cfg.clone(), 1, 1);
     assert_eq!(session.budget.max_turns, cfg.max_turns);
-    assert_eq!(session.budget.max_cost_usd, cfg.max_cost_usd);
+    assert_eq!(session.budget.max_cost_cny, cfg.max_cost_cny);
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn restore_from_snapshot恢复预算与消息窗口() {
         batch: 2,
         turn: 3,
         total_turns: 5,
-        cost_usd: 0.05,
+        cost_cny: 0.05,
         state: None,
         messages: vec![Message::assistant_text("恢复的消息")],
         summary: None,
@@ -463,7 +463,7 @@ fn restore_from_snapshot恢复预算与消息窗口() {
 
     // Budget 恢复执行现场
     assert_eq!(session.budget.turns, 3);
-    assert_eq!(session.budget.cost_usd, 0.05);
+    assert_eq!(session.budget.cost_cny, 0.05);
     // 快照记录
     assert!(session.restored.is_some());
     // history = 原 system + 快照消息（旧 user 消息被替换）
@@ -483,7 +483,7 @@ fn restore_from_snapshot无system时仍保留快照消息() {
         batch: 1,
         turn: 1,
         total_turns: 2,
-        cost_usd: 0.01,
+        cost_cny: 0.01,
         state: None,
         messages: vec![Message::user("恢复的消息")],
         summary: None,
@@ -571,7 +571,7 @@ fn restore_from_snapshot_恢复batch与total_turns() {
         batch: 2,
         turn: 1,
         total_turns: 6,
-        cost_usd: 0.5,
+        cost_cny: 0.5,
         state: None,
         messages: vec![],
         summary: None,
@@ -581,7 +581,7 @@ fn restore_from_snapshot_恢复batch与total_turns() {
     assert_eq!(session.budget.batch, 2, "batch 应还原");
     assert_eq!(session.budget.turns, 1, "batch 内轮次应还原");
     assert_eq!(session.budget.total_turns, 6, "会话累计轮次应还原");
-    assert_eq!(session.budget.cost_usd, 0.5, "成本应还原");
+    assert_eq!(session.budget.cost_cny, 0.5, "成本应还原");
 }
 
 #[test]
@@ -594,7 +594,7 @@ fn restore_from_snapshot_旧快照batch0保持0首次输入置1() {
         batch: 0,
         turn: 0,
         total_turns: 0,
-        cost_usd: 0.0,
+        cost_cny: 0.0,
         state: None,
         messages: vec![],
         summary: None,
@@ -621,7 +621,7 @@ fn restore_from_snapshot_waiting时恢复run_status与挂起清单() {
         batch: 1,
         turn: 2,
         total_turns: 3,
-        cost_usd: 0.02,
+        cost_cny: 0.02,
         state: Some(serde_json::json!({
             "suspended_calls": [
                 {
@@ -655,7 +655,7 @@ fn restore_from_snapshot_waiting但state无挂起时清单为空() {
         batch: 1,
         turn: 1,
         total_turns: 2,
-        cost_usd: 0.01,
+        cost_cny: 0.01,
         state: Some(serde_json::json!({"other": 1})),
         messages: vec![],
         summary: None,
@@ -676,7 +676,7 @@ fn restore_from_snapshot终态映射为Done() {
         batch: 2,
         turn: 3,
         total_turns: 5,
-        cost_usd: 0.05,
+        cost_cny: 0.05,
         state: None,
         messages: vec![],
         summary: None,
@@ -696,7 +696,7 @@ fn restore_from_snapshot运行中状态映射为Running() {
         batch: 1,
         turn: 1,
         total_turns: 2,
-        cost_usd: 0.01,
+        cost_cny: 0.01,
         state: None,
         messages: vec![],
         summary: None,
