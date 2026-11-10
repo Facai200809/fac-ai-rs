@@ -17,3 +17,5 @@ deploy/run/
 deploy/logs/
 deploy/config.toml
 deploy/.env
+# WorkBuddy 本地记忆与运行产物
+.workbuddy/
