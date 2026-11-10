@@ -146,6 +146,7 @@
 | `chat_conversations` | 多租户 | `user_id`, `title`, `model_id`（bigint，可空；`NULL`/`0` = 未绑定 → 走 `llm_models.is_default` 兜底，ADR-033 决策 5/6；对应原字符串 `model`，存量值已丢弃不回填）, `system_prompt`, `status`, `max_turns`（默认 0 = 无限制）, `max_cost_usd`, `total_turns`, `total_cost_usd`, `artifacts`（JSONB，默认 `'[]'` 空数组，会话级产物索引——数组元素 `{path, suffix, size}`，对齐 artifact 事件字段；由 batch 末 workspace walker 以合并后全量覆盖落库，ADR-028 决策 5 修订 + ADR-034 + ADR-037）, `agent_id`（可空，绑定到 `agent_defs.id`；NULL = 未绑定 agent，保持现状行为，ADR-031） |
 | `chat_messages` | 多租户 | `conversation_id`, `role`, `content` (JSONB), `token_count`, `batch`（批次号，1 起；NULL = 旧数据 / 未关联批次）, `turn`（batch 内相对轮次） |
 | `chat_compaction_summaries` | 多租户 | `conversation_id`, `batch`（压缩点批次）, `turn`（压缩点轮次）, `summary`（摘要文本，LLM 压缩产物） —— 压缩摘要落库留档（ADR-052）；每 `(conversation_id, batch, turn)` 一条（唯一约束），多次压缩分别留档，重建取最后一条摘要并从压缩点之后的完整轮次拉取真实消息 |
+| `ai_interaction_logs` | 多租户 | `conversation_id`, `user_id`, `batch` / `turn`（该次推理所在坐标，ADR-006）, `seq`（turn 内序号，还原元素顺序）, `role`（system / user / assistant / tool）, `entry_type`（system_prompt / request_messages / reasoning / text / tool_call / tool_result / error）, `content`（JSONB，**不截断**，形状由 entry_type 决定）, `model_name`（可空） —— AI 交互可观测日志（ADR-062）：一次推理的每个可观测元素一行，旁路写入失败仅 warn 不阻断推理；`request_messages` 存坐标引用 `[{role, batch, turn}]`，消息本体在 `chat_messages` 可查 |
 
 #### `chat_conversations.status` 值域
 
@@ -215,11 +216,11 @@
 
 索引命名规则：`idx_{table}_{col1}_{col2}`（多列用下划线拼接）。
 
-### 索引清单（常规 36 条 + 部分唯一 7 条）
+### 索引清单（常规 38 条 + 部分唯一 7 条）
 
 > **计数口径**：本清单为迁移中以 `CREATE INDEX` 创建的**常规索引**（含全表唯一索引，如
-> `uq_compaction_summaries_conv_turn`），共 **36 条**；**部分唯一索引**（带 `WHERE` 条件、
-> 以原生 SQL 创建）**另计 7 条**，列于本表下方的说明段。全库索引合计 43 条。
+> `uq_compaction_summaries_conv_turn`），共 **38 条**；**部分唯一索引**（带 `WHERE` 条件、
+> 以原生 SQL 创建）**另计 7 条**，列于本表下方的说明段。全库索引合计 45 条。
 >
 > 新增条目的依据见 §4 与 §5 各表的「类型」列。
 
@@ -244,6 +245,8 @@
 | `chat_messages` | `tenant_id` |
 | `chat_compaction_summaries` | `conversation_id` |
 | `chat_compaction_summaries` | `conversation_id`, `batch`, `turn`（唯一，`uq_compaction_summaries_conv_turn`） |
+| `ai_interaction_logs` | `conversation_id`, `batch`, `turn`（复合，`idx_ai_interaction_logs_trace`，ADR-062） |
+| `ai_interaction_logs` | `tenant_id`, `user_id`（复合，`idx_ai_interaction_logs_user`，ADR-062） |
 | `mem_cold` | `entity_id`, `entity_type`（复合） |
 | `mem_cold` | `tenant_id` |
 | `mem_warm` | `entity_id`, `entity_type`（复合） |
