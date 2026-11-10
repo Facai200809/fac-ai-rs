@@ -19,3 +19,4 @@ deploy/config.toml
 deploy/.env
 # WorkBuddy 本地记忆与运行产物
 .workbuddy/
+/fac_ai
