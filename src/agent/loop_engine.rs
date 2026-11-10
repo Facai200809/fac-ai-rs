@@ -22,7 +22,8 @@ use crate::agent::hook::{HookContext, HookDecision, HookEngine, InferenceRequest
 use crate::agent::provider::{LlmProvider, StopReason, StreamEventSink};
 use crate::agent::session::{RunStatus, Session, SuspendedCall};
 use crate::agent::store::{
-    CheckpointDelta, CompactionSummaryDraft, ConversationContext, ToolExecRecord,
+    CheckpointDelta, CompactionSummaryDraft, ConversationContext, InteractionLogEntry,
+    ToolExecRecord,
 };
 use crate::agent::tool::{ToolContext, ToolRegistry};
 use crate::agent::{ResumeAction, ResumeDecision, ResumeMode};
@@ -1142,6 +1143,41 @@ impl LoopEngine {
             // 既有 hook 相位（仍可继续修改 req 视图，向后兼容）
             let _ = self.hooks.run_before_inference(&hook_ctx, &mut req).await;
 
+            // ── AI 交互日志：请求侧（ADR-062，旁路观测）──
+            // 记录本次推理的完整系统提示词与请求消息坐标列表（消息本体在
+            // chat_messages 可查，日志只存坐标引用）。失败仅 warn 不阻断推理。
+            if let Some(ref store) = self.store {
+                let system_prompt = req
+                    .history
+                    .messages
+                    .iter()
+                    .filter(|m| matches!(m.role, MessageRole::System))
+                    .flat_map(|m| m.content.iter())
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let coords: Vec<(MessageRole, Option<i32>, Option<i32>)> = req
+                    .history
+                    .messages
+                    .iter()
+                    .filter(|m| !matches!(m.role, MessageRole::System))
+                    .map(|m| (m.role.clone(), m.batch, m.turn))
+                    .collect();
+                let mut entries = Vec::new();
+                if !system_prompt.is_empty() {
+                    entries.push(InteractionLogEntry::system_prompt(&system_prompt));
+                }
+                if !coords.is_empty() {
+                    entries.push(InteractionLogEntry::request_messages(&coords));
+                }
+                if !entries.is_empty() {
+                    store.save_interaction_logs(batch as i32, turn as i32, &entries).await;
+                }
+            }
+
             let mut response = match self
                 .provider
                 .chat_stream_cancellable(
@@ -1163,6 +1199,17 @@ impl LoopEngine {
                         turn,
                         "LLM 调用失败，启动兜底闭环（Failed）"
                     );
+
+                    // 0. AI 交互日志：失败原因（ADR-062，旁路观测）
+                    if let Some(ref store) = self.store {
+                        store
+                            .save_interaction_logs(
+                                batch as i32,
+                                turn as i32,
+                                &[InteractionLogEntry::error(&reason)],
+                            )
+                            .await;
+                    }
 
                     // 1. 推送 StreamError 事件（前端可感知并展示错误）
                     self.emit_event(AgentStreamEvent::StreamError {
@@ -1221,6 +1268,29 @@ impl LoopEngine {
                             "usage 计费记录落库失败（不阻断推理）"
                         );
                     }
+                }
+            }
+
+            // ── AI 交互日志：响应侧（ADR-062，旁路观测）──
+            // 思考 / 正文 / 工具调用各一条；取消路径的部分输出照常记录。
+            if let Some(ref store) = self.store {
+                let mut entries = Vec::new();
+                if let Some(r) = response.reasoning.as_deref().filter(|s| !s.is_empty()) {
+                    entries.push(InteractionLogEntry::reasoning(r, &response.model));
+                }
+                if let Some(t) = response.text.as_deref().filter(|s| !s.is_empty()) {
+                    entries.push(InteractionLogEntry::text(t, &response.model));
+                }
+                for call in &response.tool_calls {
+                    entries.push(InteractionLogEntry::tool_call(
+                        &call.id,
+                        &call.name,
+                        &call.args,
+                        &response.model,
+                    ));
+                }
+                if !entries.is_empty() {
+                    store.save_interaction_logs(batch as i32, turn as i32, &entries).await;
                 }
             }
 
@@ -1427,6 +1497,7 @@ impl LoopEngine {
                 .await;
 
                 // 用截断后文本构造 tool_result 消息，并标记所属坐标（窗口裁剪依据）
+                let msg_text = truncated.text.clone();
                 let msg = Message::tool_result_with_content(
                     &result.tool_use_id,
                     truncated.text,
@@ -1436,6 +1507,21 @@ impl LoopEngine {
 
                 delta_messages.push((msg.clone(), Some(batch as i32), Some(turn as i32)));
                 session.append(msg);
+
+                // AI 交互日志：工具返回（ADR-062，旁路观测；截断后文本即注入上下文的实际内容）
+                if let Some(ref store) = self.store {
+                    store
+                        .save_interaction_logs(
+                            batch as i32,
+                            turn as i32,
+                            &[InteractionLogEntry::tool_result(
+                                &result.tool_use_id,
+                                &msg_text,
+                                result.is_error,
+                            )],
+                        )
+                        .await;
+                }
             }
 
             // ── 终止工具检查（ADR-027：落库 + 物化）──

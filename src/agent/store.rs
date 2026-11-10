@@ -22,6 +22,7 @@ use crate::shared::models::agent::{resume_decision, run_snapshot, tool_execution
 use crate::shared::models::base;
 use crate::shared::models::chat::{compaction_summary, conversation, message};
 use crate::shared::models::memory::{cold, hot, warm};
+use crate::shared::models::observability::ai_interaction_log;
 use crate::shared::models::usage::llm_usage;
 use crate::shared::schema::chat::{
     ContentBlock, ConversationArtifact, Message, MessageRole,
@@ -45,6 +46,114 @@ pub struct ConversationContext {
     agent_id: Option<i64>,
     /// 缓存的会话级 model_id（从 conversation 记录一次性解析；0 = 走 is_default 兜底）
     model_id: i64,
+}
+
+// ════════════════════════════════════════════════════════════════
+// AI 交互日志条目（ADR-062：单表按元素分行）
+// ════════════════════════════════════════════════════════════════
+
+/// 一条 AI 交互日志条目（一次推理的一个可观测元素）
+///
+/// `content` 的 jsonb 形状由 [`InteractionLogEntry::entry_type`] 决定，
+/// 由各便捷构造器固定，调用方不手拼 JSON。
+#[derive(Debug, Clone)]
+pub struct InteractionLogEntry {
+    /// 消息角色：system / user / assistant / tool
+    pub role: String,
+    /// 元素类型：system_prompt / request_messages / reasoning / text / tool_call / tool_result / error
+    pub entry_type: String,
+    /// 元素内容（jsonb，不截断）
+    pub content: serde_json::Value,
+    /// provider 实际请求的模型名（请求侧 / 失败条目为 None）
+    pub model_name: Option<String>,
+}
+
+impl InteractionLogEntry {
+    /// 完整系统提示词（role=system，content = 纯文本字符串）
+    pub fn system_prompt(text: &str) -> Self {
+        Self {
+            role: "system".into(),
+            entry_type: "system_prompt".into(),
+            content: serde_json::Value::String(text.to_string()),
+            model_name: None,
+        }
+    }
+
+    /// 请求上下文消息坐标列表（role=user，content = [{role, batch, turn}]）
+    ///
+    /// 消息本体在 `chat_messages` 可查，日志只存坐标引用即可还原请求视图。
+    pub fn request_messages(coords: &[(MessageRole, Option<i32>, Option<i32>)]) -> Self {
+        let list: Vec<serde_json::Value> = coords
+            .iter()
+            .map(|(role, batch, turn)| {
+                serde_json::json!({
+                    "role": role_to_string(role),
+                    "batch": batch,
+                    "turn": turn,
+                })
+            })
+            .collect();
+        Self {
+            role: "user".into(),
+            entry_type: "request_messages".into(),
+            content: serde_json::Value::Array(list),
+            model_name: None,
+        }
+    }
+
+    /// 模型思考（role=assistant，content = 纯文本字符串）
+    pub fn reasoning(text: &str, model_name: &str) -> Self {
+        Self {
+            role: "assistant".into(),
+            entry_type: "reasoning".into(),
+            content: serde_json::Value::String(text.to_string()),
+            model_name: Some(model_name.to_string()),
+        }
+    }
+
+    /// 模型正文（role=assistant，content = 纯文本字符串）
+    pub fn text(text: &str, model_name: &str) -> Self {
+        Self {
+            role: "assistant".into(),
+            entry_type: "text".into(),
+            content: serde_json::Value::String(text.to_string()),
+            model_name: Some(model_name.to_string()),
+        }
+    }
+
+    /// 工具调用（role=assistant，content = {id, name, args}）
+    pub fn tool_call(id: &str, name: &str, args: &serde_json::Value, model_name: &str) -> Self {
+        Self {
+            role: "assistant".into(),
+            entry_type: "tool_call".into(),
+            content: serde_json::json!({ "id": id, "name": name, "args": args }),
+            model_name: Some(model_name.to_string()),
+        }
+    }
+
+    /// 工具返回（role=tool，content = {tool_use_id, content, is_error}）
+    pub fn tool_result(tool_use_id: &str, content: &str, is_error: bool) -> Self {
+        Self {
+            role: "tool".into(),
+            entry_type: "tool_result".into(),
+            content: serde_json::json!({
+                "tool_use_id": tool_use_id,
+                "content": content,
+                "is_error": is_error,
+            }),
+            model_name: None,
+        }
+    }
+
+    /// LLM 调用失败原因（role=assistant，content = {error}）
+    pub fn error(reason: &str) -> Self {
+        Self {
+            role: "assistant".into(),
+            entry_type: "error".into(),
+            content: serde_json::json!({ "error": reason }),
+            model_name: None,
+        }
+    }
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -318,6 +427,37 @@ impl ConversationContext {
         };
         operator::insert(&self.db, active).await?;
         Ok(())
+    }
+
+    /// 保存一批 AI 交互日志（ADR-062，旁路观测）
+    ///
+    /// 同一 turn 的多条日志按传入顺序编号 seq（0..n），逐条独立写入：
+    /// 单条失败仅 warn 继续下一条（部分丢失可接受，不阻断推理闭环）。
+    pub async fn save_interaction_logs(&self, batch: i32, turn: i32, entries: &[InteractionLogEntry]) {
+        for (seq, entry) in entries.iter().enumerate() {
+            let active = ai_interaction_log::ActiveModel {
+                tenant_id: Set(self.tenant_id),
+                user_id: Set(self.user_id),
+                conversation_id: Set(self.conversation_id),
+                batch: Set(batch),
+                turn: Set(turn),
+                seq: Set(seq as i32),
+                role: Set(entry.role.clone()),
+                entry_type: Set(entry.entry_type.clone()),
+                content: Set(entry.content.clone()),
+                model_name: Set(entry.model_name.clone()),
+                ..Default::default()
+            };
+            if let Err(e) = operator::insert(&self.db, active).await {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    batch,
+                    turn,
+                    entry_type = %entry.entry_type,
+                    "AI 交互日志落库失败（不阻断推理）"
+                );
+            }
+        }
     }
 
     /// 更新对话状态（status / total_turns / total_cost_usd）
