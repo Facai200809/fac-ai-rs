@@ -98,9 +98,9 @@ async fn insert_test_conversation(
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         total_turns: Set(0),
-        total_cost_usd: Set(0.0),
+        total_cost_cny: Set(0.0),
         ..Default::default()
     };
     let res = conversation::ActiveModel::insert(active, db)

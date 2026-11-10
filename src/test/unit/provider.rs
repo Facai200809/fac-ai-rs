@@ -3,7 +3,6 @@
 //! 聚焦纯逻辑：
 //! - `StopReason`：枚举相等性
 //! - `ProviderResponse::to_message`：EndTurn / ToolUse / MaxTokens 各分支的消息构造
-//! - `calculate_cost`：已知模型定价、未知模型返回 0.0
 //! - `NoopSink`：空 sink emit 返回 ok
 //! - `chat_stream` 默认退化：MockProvider 只实现 chat() 验证默认调用路径
 
@@ -11,14 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt;
 
-use crate::agent::provider::core::{calculate_cost, normalize_base_url};
+use crate::agent::provider::core::normalize_base_url;
 use crate::agent::provider::{
     build_provider_from_endpoint, LlmProvider, NoopSink, ProviderResponse, ResolvedLlmEndpoint,
     StopReason, StreamEventSink,
 };
 use crate::shared::schema::chat::{ContentBlock, ConversationHistory, MessageRole, ToolCall};
 use crate::shared::schema::stream::AgentStreamEvent;
-use genai::chat::Usage;
 use serde_json::json;
 
 // ── build_provider_from_endpoint（运行时端点 → Provider，plan 24 步骤 2） ───
@@ -117,7 +115,6 @@ fn 响应消息_endturn生成纯文本助手消息() {
         stop_reason: StopReason::EndTurn,
         text: Some("这是最终回答".into()),
         tool_calls: vec![],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -138,7 +135,6 @@ fn 响应消息_endturn无文本时生成空字符串消息() {
         stop_reason: StopReason::EndTurn,
         text: None,
         tool_calls: vec![],
-        cost_usd: 0.0,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -162,7 +158,6 @@ fn 响应消息_tooluse生成工具调用消息() {
         stop_reason: StopReason::ToolUse,
         text: Some("正在查询".into()),
         tool_calls: tool_calls.clone(),
-        cost_usd: 0.005,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -194,7 +189,6 @@ fn 响应消息_tooluse无正文时仅生成工具调用消息() {
         stop_reason: StopReason::ToolUse,
         text: None,
         tool_calls: tool_calls.clone(),
-        cost_usd: 0.005,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -216,7 +210,6 @@ fn 响应消息_maxtokens保留部分文本() {
         stop_reason: StopReason::MaxTokens,
         text: Some("被截断的文本".into()),
         tool_calls: vec![],
-        cost_usd: 0.0,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -228,79 +221,6 @@ fn 响应消息_maxtokens保留部分文本() {
         &msg.content[0],
         ContentBlock::Text { text } if text == "被截断的文本"
     ));
-}
-
-// ── calculate_cost ────────────────────────────────────────
-
-/// 构造 Usage 的辅助函数
-fn usage(input: i32, output: i32) -> Usage {
-    Usage {
-        prompt_tokens: Some(input),
-        completion_tokens: Some(output),
-        ..Default::default()
-    }
-}
-
-#[test]
-fn 成本计算_deepseek_chat百万token() {
-    // deepseek-chat: $0.27/1M input, $1.10/1M output
-    let cost = calculate_cost(&usage(1_000_000, 1_000_000), "deepseek-chat");
-    assert!(
-        (cost - 1.37).abs() < 0.001,
-        "deepseek-chat 1M+1M 成本应约 1.37，实际 {cost}"
-    );
-}
-
-#[test]
-fn 成本计算_gpt4o百万token() {
-    // gpt-4o: $2.50/1M input, $10.00/1M output
-    let cost = calculate_cost(&usage(1_000_000, 1_000_000), "gpt-4o");
-    assert!(
-        (cost - 12.50).abs() < 0.001,
-        "gpt-4o 1M+1M 成本应约 12.50，实际 {cost}"
-    );
-}
-
-#[test]
-fn 成本计算_gpt4o_mini前缀匹配() {
-    // gpt-4o-mini: $0.15/1M input, $0.60/1M output
-    let cost = calculate_cost(&usage(1_000_000, 1_000_000), "gpt-4o-mini-2024-07-18");
-    assert!(
-        (cost - 0.75).abs() < 0.001,
-        "gpt-4o-mini 1M+1M 成本应约 0.75，实际 {cost}"
-    );
-}
-
-#[test]
-fn 成本计算_deepseek_reasoner更高价格() {
-    // deepseek-reasoner: $0.55/1M input, $2.19/1M output
-    let cost = calculate_cost(&usage(1_000_000, 1_000_000), "deepseek-reasoner");
-    assert!(
-        (cost - 2.74).abs() < 0.001,
-        "deepseek-reasoner 1M+1M 成本应约 2.74，实际 {cost}"
-    );
-}
-
-#[test]
-fn 成本计算_未知模型返回零() {
-    let cost = calculate_cost(&usage(1000, 500), "unknown-model-xyz");
-    assert_eq!(cost, 0.0, "未知模型成本应为 0.0");
-}
-
-#[test]
-fn 成本计算_零token返回零() {
-    let cost = calculate_cost(&usage(0, 0), "deepseek-chat");
-    assert_eq!(cost, 0.0, "零 token 成本应为 0.0");
-}
-
-#[test]
-fn 成本计算_claude_3_5_sonnet() {
-    // claude-3-5-sonnet: $3.00/1M input, $15.00/1M output
-    let cost = calculate_cost(&usage(500_000, 500_000), "claude-3-5-sonnet-20241022");
-    assert!(
-        (cost - 9.0).abs() < 0.001,
-        "claude-3-5-sonnet 0.5M+0.5M 成本应约 9.0，实际 {cost}"
-    );
 }
 
 // ── NoopSink ─────────────────────────────────────────────
@@ -357,7 +277,6 @@ impl crate::agent::provider::LlmProvider for MockProvider {
             stop_reason: StopReason::EndTurn,
             text: Some("mock 回答".into()),
             tool_calls: vec![],
-            cost_usd: 0.0,
             reasoning: None,
                 model: String::new(),
         prompt_tokens: None,
@@ -554,11 +473,10 @@ fn chunk级取消_部分文本组装() {
     accum.on_event(&text_chunk("世界"));
 
     let resp = build_partial_response(&accum);
-    // 部分文本保留；工具调用丢弃；成本 0；stop_reason = Other("cancelled")
+    // 部分文本保留；工具调用丢弃；stop_reason = Other("cancelled")
     assert_eq!(resp.stop_reason, StopReason::Other("cancelled".into()));
     assert_eq!(resp.text.as_deref(), Some("你好世界"));
     assert!(resp.tool_calls.is_empty(), "部分工具调用必须丢弃");
-    assert_eq!(resp.cost_usd, 0.0, "无 End → 无 usage → 成本 0（已知限制）");
     assert!(resp.reasoning.is_none());
 
     // 补发 TextEnd（whole = 累积部分文本）

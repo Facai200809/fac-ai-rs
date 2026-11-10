@@ -60,7 +60,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
         system_prompt: "两阶段工作流".into(),
         model_id: 1001.into(),
         max_turns: 50,
-        max_cost_usd: 2.5,
+        max_cost_cny: 2.5,
         enabled: true,
     };
     let json = serde_json::to_value(&meta).expect("序列化失败");
@@ -70,7 +70,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
     assert!(json["owner_user_id"].is_string(), "owner_user_id 应为 string");
     // 时间戳 / 小整数字段保持数字
     assert_eq!(json["max_turns"], 50);
-    assert_eq!(json["max_cost_usd"], 2.5);
+    assert_eq!(json["max_cost_cny"], 2.5);
 
     // 反序列化方向不配 deserialize_with，仍按 i64 数字解析（请求/装配侧不受影响）
     let back: AgentMeta = serde_json::from_value(serde_json::json!({
@@ -82,7 +82,7 @@ fn agent_meta_雪花id序列化为string_反序列化仍收数字() {
         "system_prompt": "两阶段工作流",
         "model_id": 1001,
         "max_turns": 50,
-        "max_cost_usd": 2.5,
+        "max_cost_cny": 2.5,
         "enabled": true,
     }))
     .expect("反序列化失败");
@@ -107,7 +107,7 @@ fn sample_meta() -> AgentMeta {
         system_prompt: "两阶段工作流".into(),
         model_id: 1001.into(),
         max_turns: 50,
-        max_cost_usd: 2.5,
+        max_cost_cny: 2.5,
         enabled: true,
     }
 }
@@ -351,7 +351,7 @@ async fn insert_enabled_agent(db: &sea_orm::DatabaseConnection) -> i64 {
         system_prompt: Set("阶段一数据分析".into()),
         model_id: Set(1001),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         enabled: Set(true),
         ..Default::default()
     };
@@ -494,7 +494,7 @@ async fn resolve_def_禁用agent返回空() {
         system_prompt: Set("x".into()),
         model_id: Set(1001),
         max_turns: Set(0),
-        max_cost_usd: Set(0.0),
+        max_cost_cny: Set(0.0),
         enabled: Set(false),
         ..Default::default()
     };

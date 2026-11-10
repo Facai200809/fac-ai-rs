@@ -106,9 +106,9 @@ fn conversation_雪花id字段序列化为string() {
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
-        max_cost_usd: 5.0,
+        max_cost_cny: 5.0,
         total_turns: 3,
-        total_cost_usd: 0.1,
+        total_cost_cny: 0.1,
         artifacts: vec![],
         agent_id: None,
         created_at: 1_700_000_000_000,
@@ -133,9 +133,9 @@ fn conversation_时间戳与小整数保持数字() {
         system_prompt: None,
         status: "active".into(),
         max_turns: 0,
-        max_cost_usd: 5.0,
+        max_cost_cny: 5.0,
         total_turns: 3,
-        total_cost_usd: 0.1,
+        total_cost_cny: 0.1,
         artifacts: vec![],
         agent_id: None,
         created_at: 1_700_000_000_000,
@@ -426,7 +426,7 @@ fn agent_meta_id雪花id序列化为string() {
         system_prompt: "工作流".into(),
         model_id: 1001.into(),
         max_turns: 50,
-        max_cost_usd: 2.5,
+        max_cost_cny: 2.5,
         enabled: true,
     };
     let json = serde_json::to_value(&meta).unwrap();
@@ -435,5 +435,5 @@ fn agent_meta_id雪花id序列化为string() {
     assert!(json["owner_user_id"].is_string(), "owner_user_id 应为 string");
     // 小整数 / 浮点保持数字
     assert!(json["max_turns"].is_number());
-    assert!(json["max_cost_usd"].is_number());
+    assert!(json["max_cost_cny"].is_number());
 }

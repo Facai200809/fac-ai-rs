@@ -69,8 +69,8 @@ pub struct AgentMeta {
     pub model_id: crate::shared::schema::SnowflakeId,
     /// 预算：轮次上限（0 = 无限制）
     pub max_turns: i32,
-    /// 预算：成本上限（美元，0 = 无限制）
-    pub max_cost_usd: f64,
+    /// 预算：成本上限（元，0 = 无限制）
+    pub max_cost_cny: f64,
     pub enabled: bool,
 }
 
@@ -87,9 +87,9 @@ pub struct CreateAgentRequest {
     /// 预算：轮次上限（默认 0 = 无限制）
     #[serde(default)]
     pub max_turns: i32,
-    /// 预算：成本上限美元（默认 0 = 无限制）
+    /// 预算：成本上限元（默认 0 = 无限制）
     #[serde(default)]
-    pub max_cost_usd: f64,
+    pub max_cost_cny: f64,
 }
 
 /// 更新 agent 定义请求体（全字段可选，更新传入的非空字段）。
@@ -101,7 +101,7 @@ pub struct UpdateAgentRequest {
     /// model_id——雪花 ID 类型，接受 string/number
     pub model_id: Option<crate::shared::schema::SnowflakeId>,
     pub max_turns: Option<i32>,
-    pub max_cost_usd: Option<f64>,
+    pub max_cost_cny: Option<f64>,
     pub enabled: Option<bool>,
 }
 

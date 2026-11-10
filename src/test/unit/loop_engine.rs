@@ -59,7 +59,6 @@ impl LlmProvider for MockProvider {
             stop_reason: StopReason::EndTurn,
             text: Some("mock fallback".into()),
             tool_calls: vec![],
-            cost_usd: 0.0,
             reasoning: None,
                 model: String::new(),
         prompt_tokens: None,
@@ -216,7 +215,7 @@ impl Hook for ModifyHook {
 fn make_session(max_turns: usize) -> Session {
     let config = SessionConfig {
         max_turns,
-        max_cost_usd: 0.0, // 无限制
+        max_cost_cny: 0.0, // 无限制
         ..Default::default()
     };
     Session::new_in_memory(config, 1, 1)
@@ -236,7 +235,6 @@ fn end_turn(text: &str) -> ProviderResponse {
         stop_reason: StopReason::EndTurn,
         text: Some(text.into()),
         tool_calls: vec![],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -250,7 +248,6 @@ fn tool_use(calls: Vec<ToolCall>) -> ProviderResponse {
         stop_reason: StopReason::ToolUse,
         text: None,
         tool_calls: calls,
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -264,7 +261,6 @@ fn max_tokens(text: &str) -> ProviderResponse {
         stop_reason: StopReason::MaxTokens,
         text: Some(text.into()),
         tool_calls: vec![],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -299,7 +295,6 @@ fn finish_use_with_text(body: &str, summary: &str) -> ProviderResponse {
             name: "finish".into(),
             args: json!({ "summary": summary }),
         }],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -467,13 +462,11 @@ async fn 默认无限制时轮次不终止直到_end_turn() {
 
 #[tokio::test]
 async fn 成本上限耗尽返回_budget_exhausted() {
-    // 每次 ToolUse（永不 EndTurn）；成本上限 0.03，每轮 0.01 → 第 3 轮后耗尽
-    let provider = MockProvider::new(vec![
-        tool_use(vec![tc("call_1", "echo")]),
-        tool_use(vec![tc("call_2", "echo")]),
-        tool_use(vec![tc("call_3", "echo")]),
-        tool_use(vec![tc("call_4", "echo")]),
-    ]);
+    // 成本口径（ADR-063 修订）：每轮成本来自 save_usage 落库返回值（人民币），
+    // 单测无 DB store（turn_cost 恒 0），故以快照恢复预置「已耗成本达上限」，
+    // 验证 is_within 成本分支的熔断判定与 BudgetExhausted 返回路径；
+    // 多轮成本累计语义由带真实 DB 的集成测试覆盖（checkpoint_smoke / worker_smoke）
+    let provider = MockProvider::new(vec![tool_use(vec![tc("call_1", "echo")])]);
     let engine = LoopEngine::new(
         Box::new(provider),
         make_registry(),
@@ -485,19 +478,31 @@ async fn 成本上限耗尽返回_budget_exhausted() {
     let mut session = Session::new_in_memory(
         SessionConfig {
             max_turns: 100,     // 轮次不限制，仅成本维度熔断
-            max_cost_usd: 0.03, // 成本上限
+            max_cost_cny: 0.03, // 成本上限
             ..Default::default()
         },
         1,
         1,
     );
+    // 快照恢复：已耗成本已达上限（0.03 ≥ 0.03），本 batch 首轮结束即熔断
+    session.restore_from_snapshot(crate::agent::store::CheckpointRestore {
+        status: "running".into(),
+        batch: 1,
+        turn: 3,
+        total_turns: 3,
+        cost_cny: 0.03,
+        state: None,
+        messages: Vec::new(),
+        summary: None,
+    });
 
     let outcome = engine.run(&mut session, "cost loop").await.unwrap();
 
     match outcome {
-        LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
-            assert_eq!(turns, 3);
-            assert!(cost_usd >= 0.03, "成本应达到上限，实际 {cost_usd}");
+        LoopOutcome::BudgetExhausted { turns, cost_cny, .. } => {
+            // start_batch 后 turns 归零，首轮响应处理后 consume_turn → turns = 1
+            assert_eq!(turns, 1);
+            assert!(cost_cny >= 0.03, "成本应达到上限，实际 {cost_cny}");
         }
         other => panic!("期望 BudgetExhausted，实际 {other:?}"),
     }
@@ -691,7 +696,6 @@ async fn 空工具调用列表_提前终止不产生脏消息() {
             stop_reason: StopReason::ToolUse,
             text: None,
             tool_calls: vec![],
-            cost_usd: 0.01,
             reasoning: None,
                 model: String::new(),
         prompt_tokens: None,
@@ -724,7 +728,6 @@ async fn 空文本响应_提前终止不产生空消息() {
         stop_reason: StopReason::EndTurn,
         text: Some(String::new()),
         tool_calls: vec![],
-        cost_usd: 0.01,
         reasoning: None,
             model: String::new(),
         prompt_tokens: None,
@@ -1607,9 +1610,9 @@ async fn insert_test_conversation(db: &sea_orm::DatabaseConnection) -> i64 {
         system_prompt: Set(None),
         status: Set("active".into()),
         max_turns: Set(10),
-        max_cost_usd: Set(1.0),
+        max_cost_cny: Set(1.0),
         total_turns: Set(0),
-        total_cost_usd: Set(0.0),
+        total_cost_cny: Set(0.0),
         ..Default::default()
     };
     let res = conversation::ActiveModel::insert(active, db)
@@ -1679,7 +1682,7 @@ async fn resume_用户回复开启新batch_replay从0起() {
     let mut session1 = make_persistent_session(
         SessionConfig {
             max_turns: 10,
-            max_cost_usd: 1.0,
+            max_cost_cny: 1.0,
             ..Default::default()
         },
         conv_id,
@@ -1704,7 +1707,7 @@ async fn resume_用户回复开启新batch_replay从0起() {
     let mut session2 = make_persistent_session(
         SessionConfig {
             max_turns: 10,
-            max_cost_usd: 1.0,
+            max_cost_cny: 1.0,
             ..Default::default()
         },
         conv_id,
@@ -1774,7 +1777,7 @@ async fn resume_部分挂起replay坐标正确() {
     let mut session1 = make_persistent_session(
         SessionConfig {
             max_turns: 10,
-            max_cost_usd: 1.0,
+            max_cost_cny: 1.0,
             ..Default::default()
         },
         conv_id,
@@ -1798,7 +1801,7 @@ async fn resume_部分挂起replay坐标正确() {
     let mut session2 = make_persistent_session(
         SessionConfig {
             max_turns: 10,
-            max_cost_usd: 1.0,
+            max_cost_cny: 1.0,
             ..Default::default()
         },
         conv_id,
@@ -2318,7 +2321,6 @@ impl LlmProvider for PartialCancelProvider {
             stop_reason: StopReason::Other("cancelled".into()),
             text: Some(self.partial.clone()),
             tool_calls: vec![],
-            cost_usd: 0.0,
             reasoning: None,
                 model: String::new(),
         prompt_tokens: None,

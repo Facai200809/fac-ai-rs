@@ -92,7 +92,6 @@ async fn get_summary(
                 COUNT(*) AS calls, \
                 COALESCE(SUM(input_tokens), 0) AS input_tokens, \
                 COALESCE(SUM(output_tokens), 0) AS output_tokens, \
-                COALESCE(SUM(cost_usd), 0.0) AS cost_usd, \
                 COALESCE(SUM(cost_cny), 0.0) AS cost_cny \
              FROM llm_usage_records \
              WHERE tenant_id = $1 AND user_id = $2 AND deleted_at IS NULL",
@@ -105,7 +104,6 @@ async fn get_summary(
         calls: row.try_get::<i64>("", "calls")?,
         input_tokens: row.try_get::<i64>("", "input_tokens")?,
         output_tokens: row.try_get::<i64>("", "output_tokens")?,
-        cost_usd: row.try_get::<f64>("", "cost_usd")?,
         cost_cny: row.try_get::<f64>("", "cost_cny")?,
     })
 }

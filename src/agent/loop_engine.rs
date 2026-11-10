@@ -48,8 +48,8 @@ pub enum LoopOutcome {
     BudgetExhausted {
         /// 已执行轮次
         turns: usize,
-        /// 已消耗成本（美元）
-        cost_usd: f64,
+        /// 已消耗成本（元）
+        cost_cny: f64,
         /// 预算耗尽时的部分文本（如有）
         partial: Option<String>,
     },
@@ -63,8 +63,8 @@ pub enum LoopOutcome {
         reason: String,
         /// 失败前已执行轮次
         turns: usize,
-        /// 失败前已消耗成本（美元）
-        cost_usd: f64,
+        /// 失败前已消耗成本（元）
+        cost_cny: f64,
         /// 失败前的部分文本（如有）
         partial: Option<String>,
     },
@@ -429,7 +429,7 @@ impl LoopEngine {
                             batch: session.budget.batch as i32,
                             turn: session.budget.turns as i32,
                             total_turns: session.budget.total_turns as i32,
-                            cost_usd: session.budget.cost_usd,
+                            cost_cny: session.budget.cost_cny,
                             state: None,
                             summary: None,
                         })
@@ -438,7 +438,7 @@ impl LoopEngine {
                 LoopOutcome::Failed {
                     reason,
                     turns: session.budget.turns,
-                    cost_usd: session.budget.cost_usd,
+                    cost_cny: session.budget.cost_cny,
                     partial: None,
                 }
             }
@@ -610,21 +610,21 @@ impl LoopEngine {
                         session.budget.batch as i32,
                         session.budget.turns as i32,
                         session.budget.total_turns as i32,
-                        session.budget.cost_usd,
+                        session.budget.cost_cny,
                     ),
-                    LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => (
+                    LoopOutcome::BudgetExhausted { turns, cost_cny, .. } => (
                         "budget_exhausted",
                         session.budget.batch as i32,
                         *turns as i32,
                         session.budget.total_turns as i32,
-                        *cost_usd,
+                        *cost_cny,
                     ),
-                    LoopOutcome::Failed { turns, cost_usd, .. } => (
+                    LoopOutcome::Failed { turns, cost_cny, .. } => (
                         "failed",
                         session.budget.batch as i32,
                         *turns as i32,
                         session.budget.total_turns as i32,
-                        *cost_usd,
+                        *cost_cny,
                     ),
                     LoopOutcome::Suspended { .. } | LoopOutcome::Stopped { .. } => {
                         unreachable!("已在上方跳过")
@@ -641,7 +641,7 @@ impl LoopEngine {
                         batch,
                         turn: turns,
                         total_turns,
-                        cost_usd: cost,
+                        cost_cny: cost,
                         state: None,
                         summary: None,
                     })
@@ -768,7 +768,7 @@ impl LoopEngine {
                 batch: session.budget.batch as i32,
                 turn: session.budget.turns as i32,
                 total_turns: session.budget.total_turns as i32,
-                cost_usd: session.budget.cost_usd,
+                cost_cny: session.budget.cost_cny,
                 state,
                 summary,
             };
@@ -1233,7 +1233,7 @@ impl LoopEngine {
                     return Ok(LoopOutcome::Failed {
                         reason,
                         turns: session.budget.turns,
-                        cost_usd: session.budget.cost_usd,
+                        cost_cny: session.budget.cost_cny,
                         partial: None,
                     });
                 }
@@ -1244,29 +1244,31 @@ impl LoopEngine {
                 .await
                 .map_err(anyhow::Error::msg)?;
 
-            // ── usage 计费记录（ADR-061，旁路观测）──
+            // ── usage 计费记录（ADR-061 / ADR-063，旁路观测）──
             // 每次推理一行 usage 明细（token + 成本，关联 tenant/user/conversation/turn）。
+            // 成本按 ADR-063 快照单价（元/M）落库计算（四舍五入 4 位小数），返回值供预算累计。
             // 取消路径无 usage 捕获（token = None），不产生行；落库失败仅 warn，
             // 不阻断推理闭环——计费是旁路，不能让账本故障打断用户对话。
+            let mut turn_cost = 0.0_f64;
             if let Some(ref store) = self.store {
                 if response.prompt_tokens.is_some() || response.completion_tokens.is_some() {
-                    let saved = store
+                    match store
                         .save_usage(
                             batch as i32,
                             turn as i32,
                             &response.model,
                             response.prompt_tokens.unwrap_or(0) as i64,
                             response.completion_tokens.unwrap_or(0) as i64,
-                            response.cost_usd,
                         )
-                        .await;
-                    if let Err(e) = saved {
-                        tracing::warn!(
+                        .await
+                    {
+                        Ok(c) => turn_cost = c,
+                        Err(e) => tracing::warn!(
                             error = %format!("{e:#}"),
                             batch,
                             turn,
                             "usage 计费记录落库失败（不阻断推理）"
-                        );
+                        ),
                     }
                 }
             }
@@ -1352,7 +1354,7 @@ impl LoopEngine {
                     stop_reason = ?response.stop_reason,
                     "模型返回空响应（无文本无工具调用），提前终止本轮"
                 );
-                session.consume_turn(response.cost_usd);
+                session.consume_turn(turn_cost);
                 return Ok(LoopOutcome::Completed { text: String::new() });
             }
 
@@ -1366,7 +1368,7 @@ impl LoopEngine {
             delta_messages.push((assistant_msg.clone(), Some(batch as i32), Some(turn as i32)));
 
             session.append(assistant_msg);
-            session.consume_turn(response.cost_usd);
+            session.consume_turn(turn_cost);
 
             // ── 终止判断 ──
 
@@ -1401,7 +1403,7 @@ impl LoopEngine {
                 .await?;
                 return Ok(LoopOutcome::BudgetExhausted {
                     turns: session.budget.turns,
-                    cost_usd: session.budget.cost_usd,
+                    cost_cny: session.budget.cost_cny,
                     partial: response.text,
                 });
             }

@@ -177,8 +177,8 @@ async fn execute_job_inner(
 fn handle_outcome(outcome: LoopOutcome) {
     match outcome {
         LoopOutcome::Completed { .. } => tracing::info!("loop 完成"),
-        LoopOutcome::BudgetExhausted { turns, cost_usd, .. } => {
-            tracing::warn!(turns, cost_usd, "loop 预算耗尽");
+        LoopOutcome::BudgetExhausted { turns, cost_cny, .. } => {
+            tracing::warn!(turns, cost_cny, "loop 预算耗尽");
         }
         LoopOutcome::Failed { reason, turns, .. } => {
             tracing::error!(reason = %reason, turns, "loop 失败");

@@ -10,9 +10,9 @@ pub mod conversation {
         system_prompt: Option<String>,
         status: String,
         max_turns: i32,
-        max_cost_usd: f64,
+        max_cost_cny: f64,
         total_turns: i32,
-        total_cost_usd: f64,
+        total_cost_cny: f64,
         /// 会话级产物索引（jsonb，数组元素 = {path, suffix, size}，对齐 artifact 事件
         /// 字段；默认空数组；write_file 完整成功追加，ADR-028 决策 5 修订）
         artifacts: Json,
