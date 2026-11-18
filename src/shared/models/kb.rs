@@ -1,0 +1,106 @@
+//! 知识库 Entity（ADR-064，一期）。
+//!
+//! 四张表：`kb`（知识库）、`kb_documents`（文档 + ingestion 状态机）、
+//! `kb_chunks`（切片 + pgvector 向量列）、`agent_kb_bindings`（agent↔KB 关联，
+//! 三层门禁的白名单事实源）。
+//!
+//! 向量列说明：`kb_chunks.embedding` 为 pgvector `vector`（不带维度约束，
+//! 维度由文档级 `embedding_model`/`embedding_dim` 记录，换模型走全量重建）。
+//! HNSW 索引在 migration 中以 raw SQL 创建；向量检索统一走 raw SQL
+//!（检索 SQL 恒带 kb_id 白名单 + tenant_id 过滤，见 shared::kb::retrieval）。
+
+pub mod kb {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("kb", {
+        /// 知识库名称（租户内展示名）
+        name: String,
+        /// 描述（可选）
+        description: Option<String>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod kb_document {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    /// 文档 ingestion 状态机（ADR-064 决策 5）：
+    /// uploaded → parsing → chunking → embedding → ready / failed（可重试）。
+    pub mod status {
+        pub const UPLOADED: &str = "uploaded";
+        pub const PARSING: &str = "parsing";
+        pub const CHUNKING: &str = "chunking";
+        pub const EMBEDDING: &str = "embedding";
+        pub const READY: &str = "ready";
+        pub const FAILED: &str = "failed";
+    }
+
+    entity_base_with_tenant!("kb_documents", {
+        /// FK → kb.id
+        kb_id: i64,
+        /// 文档标题（前端展示 + 引用溯源）
+        title: String,
+        /// 原始 markdown 内容（一期上传即入库；二期其他格式解析后仍以 markdown 中间格式入此列）
+        content: String,
+        /// ingestion 状态（见 status 常量）
+        status: String,
+        /// 失败原因（failed 时）
+        error: Option<String>,
+        /// 实际使用的 embedding 模型名（ready 时回填）
+        embedding_model: Option<String>,
+        /// 实际向量维度（ready 时回填）
+        embedding_dim: Option<i32>,
+        /// chunk 数量
+        chunk_count: i32,
+        /// embedding 模型变更 → 待重建标记（worker 复用 chunk 补跑 embedding 段）
+        stale: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod kb_chunk {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("kb_chunks", {
+        /// FK → kb.id（存储层隔离过滤列，恒出现在检索 WHERE 中）
+        kb_id: i64,
+        /// FK → kb_documents.id
+        document_id: i64,
+        /// 文档内序号（从 0 递增）
+        seq: i32,
+        /// chunk 原文
+        content: String,
+        /// 标题层级路径（text[]，切片器产出，引用溯源展示用）
+        heading_path: Vec<String>,
+        /// 在规范化文本中的字符区间起点（引用溯源）
+        char_start: i32,
+        /// 在规范化文本中的字符区间终点
+        char_end: i32,
+        /// 向量（pgvector，cosine 距离检索；None = 尚未向量化）
+        #[sea_orm(column_type = "Vector(None)")]
+        embedding: Option<pgvector::Vector>,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod agent_kb_binding {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    entity_base_with_tenant!("agent_kb_bindings", {
+        /// FK → agent 定义表 id（agent_def）
+        agent_id: i64,
+        /// FK → kb.id
+        kb_id: i64,
+        /// 启用开关（false = 关联保留但不进白名单，门禁第 1/2 层均排除）
+        enabled: bool,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}

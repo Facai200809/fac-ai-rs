@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod kb;
 pub mod mcp;
 pub mod models;
 pub mod policy;

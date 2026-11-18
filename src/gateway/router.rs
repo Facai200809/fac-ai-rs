@@ -33,7 +33,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::gateway::handler::Namespace;
 use crate::gateway::handler::business::{
-    agent, app_key, auth, chat, conversation, group, llm, log, mcp, media, memory, message, skill,
+    agent, app_key, auth, chat, conversation, group, kb, llm, log, mcp, media, memory, message, skill,
     tenant, upload, usage, user,
 };
 use crate::gateway::middleware::auth::role_auth;
@@ -331,6 +331,8 @@ pub fn namespaces() -> Vec<Namespace<AppState>> {
         // 租户 key 管理（ADR-057 决策 13）。必须登记在此，否则 `/app-key` 只是
         // 「Type 系统里存在、Router 上不存在」——路由不会自动挂载。
         app_key::group(),
+        // 知识库管理（ADR-064）
+        kb::group(),
     ]
 }
 

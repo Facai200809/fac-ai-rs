@@ -754,6 +754,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `finish`           | control |      ✗      |       ✓       | 终止循环；summary 物化为独立 assistant text 消息并走 TEXT\_MESSAGE 三段式事件                                                                                                                                                                               |
 | `ask_user`         | control |      ✗      |       ✗       | 挂起循环，等待用户决策（见"工具挂起信号"）                                                                                                                                                                                                                   |
 | `activate_skill`   | skill   |      ✓      |     <br />    | catalog 非空时注册；`name` 参数 schema 用 enum 枚举全部技能名（防幻觉）；激活幂等只读                                                                                                                                                                                |
+| `kb_search`        | kb_search |      ✓      |     <br />    | 知识库检索（ADR-064）；**条件注册**：仅 `[kb] enable = true` 且该 agent 存在已关联并启用的知识库时装配（门禁第 1 层：未关联则工具不可见）；参数不暴露 `kb_id`——检索范围恒为装配时白名单；每次调用经 `KbService` 以 `agent_kb_bindings` 白名单校验（门禁第 2 层），检索 SQL 恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤（门禁第 3 层）；返回 hits 含 document_title / heading_path / content / score 供引用溯源 |
 | `run_skill_script` | skill   |      ✗      |     <br />    | catalog 非空时注册；执行技能 `scripts/` 下捆绑脚本（`.py`/`.sh`/`.swift`，白名单技能名+文件名+命令）；结构化 argv 绝不拼 shell；`skills/` 目录只读，CWD 与产物落 workspace（ADR-035 三 MUST）；输出截断与落盘见"工具输出截断与落盘"                                                                                             |
 
 ### 工具输出截断与落盘
@@ -1187,3 +1188,24 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 
 - 现有 skill 信任分级（§9.3）与既有 Deno/权限控制 **MUST** 照常生效，不受本节"预留"影响。
 
+### `[kb]` 知识库配置段（ADR-064）
+
+| 配置项 | 类型 | 说明 |
+| --- | --- | --- |
+| `[kb] enable` | bool | 知识库能力总闸（默认 false：agent 不装配 `kb_search`、worker 不跑 ingestion） |
+| `[kb] embedding-provider` | String | 一期仅 `openai-compat` |
+| `[kb] embedding-base-url` | String | OpenAI 兼容端点根地址（含 `/v1`） |
+| `[kb] embedding-api-key` | String | api-key（本地端点可空） |
+| `[kb] embedding-model` / `embedding-dim` | String / u32 | 模型名与向量维度（dim 必须与模型输出一致） |
+| `[kb] embedding-batch-size` | usize | 单次 embedding 请求批量（默认 32） |
+| `[kb] search-top-k` | usize | `kb_search` 默认返回条数（默认 5） |
+| `[kb] chunk-max-chars` / `chunk-overlap-chars` | usize | 切片目标长度 / 重叠（默认 1600 / 200） |
+
+**门禁语义（行为契约级，ADR-064 决策 6，缺一不可）**：
+
+1. **工具注册门禁**：`kb_search` 仅在会话初始化装配点按 `agent_kb_bindings`（enabled 且未软删）非空才注册；未关联 agent 的工具列表中不存在该工具。
+2. **检索执行门禁**：`KbService::search_for_agent` 每次调用从 DB 读取白名单，调用方不可指定或扩大检索范围；越权传入未关联 `kb_id` 拒绝并记 warn 告警日志。
+3. **存储层隔离**：向量检索 SQL 恒带 `kb_id = ANY(白名单)` + `tenant_id = 调用方租户` 过滤，且仅检索 `ready` 且未 `stale` 文档。
+4. 租户校验先于门禁白名单（`tenant_id` 恒出现在 binding 与 chunk 查询中）。
+
+**ingestion 流水线**（worker 侧，ADR-064 决策 5）：`kb_documents` 状态机 `uploaded → parsing → chunking → embedding → ready / failed`；claim 走 `FOR UPDATE SKIP LOCKED`（多 worker 安全）；失败短路落 `error`；`stale = true` 的 ready 文档复用 chunks 仅补跑 embedding 段；启动时中间态超 30 分钟重置回 `uploaded`（崩溃恢复）。

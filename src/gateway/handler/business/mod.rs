@@ -14,6 +14,7 @@ pub mod auth;
 pub mod chat;
 pub mod conversation;
 pub mod group;
+pub mod kb;
 pub mod log;
 pub mod mcp;
 pub mod media;

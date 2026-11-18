@@ -707,6 +707,35 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 ---
 
+### 知识库管理（`/kb`，ADR-064）
+
+> **权限**：登录用户（JWT），全部资源按 `tenant_id` 隔离，跨租户访问表现为 404（ADR-059 对齐）。
+> 检索不在本组——agent 侧检索走 `kb_search` 工具（见 agent-contract §9 与门禁语义），
+> 检索范围恒以 `agent_kb_bindings` 白名单为准。
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| POST | `/kb/create` | 需要 | 创建知识库（`name` 必填非空 ≤255 字符，`description` 可选），tenant 取自 auth |
+| GET | `/kb/list` | 需要 | 分页列表（`page` / `per_page`，按 `created_at` 倒序） |
+| GET | `/kb/{id}` | 需要 | 详情 |
+| DELETE | `/kb/{id}` | 需要 | 软删（级联软删 `kb_documents` / `kb_chunks` / `agent_kb_bindings`，检索侧即刻不可见） |
+| POST | `/kb/{id}/documents` | 需要 | 上传 markdown 文档（`title` / `content`）；标题含扩展名时仅接受 `.md` / `.markdown`（一期解析注册表同口径）；入 ingestion 队列（`status = uploaded`） |
+| GET | `/kb/{id}/documents` | 需要 | 文档列表（含 `status` / `chunk_count` / `error`，进度轮询用） |
+| GET | `/kb/{id}/documents/{doc_id}` | 需要 | 文档详情 |
+| DELETE | `/kb/{id}/documents/{doc_id}` | 需要 | 软删文档与其 chunks |
+| POST | `/kb/{id}/documents/{doc_id}/retry` | 需要 | 重试失败文档（仅 `failed` → `uploaded`，worker 重新入队） |
+| POST | `/kb/{id}/documents/{doc_id}/re-embed` | 需要 | 标记待重建向量（仅 `ready` → `stale = true`，worker 复用 chunk 仅补跑 embedding 段） |
+| GET | `/kb/{id}/agents` | 需要 | 查询关联该知识库的 agent 绑定列表 |
+| POST | `/kb/{id}/agents` | 需要 | 绑定 agent（幂等；`agent_id` + `enabled` 开关） |
+| DELETE | `/kb/{id}/agents/{agent_id}` | 需要 | 解绑 agent（白名单即刻收窄） |
+
+**文档状态机（ADR-064 决策 5）**：`uploaded → parsing → chunking → embedding → ready / failed`。
+每步落库、失败短路（`error` 记原因）、失败可经 retry 复跑；embedding 模型变更走 re-embed 重建（复用 chunk，不重新解析）。
+
+**配置依赖**：`[kb]` 段（ADR-064）——`enable` 关闭时 worker 不跑 ingestion、agent 不装配 `kb_search`。
+
+---
+
 ## 6. 响应格式
 
 ### 成功响应
