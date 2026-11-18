@@ -19,7 +19,9 @@ use crate::agent::context::ContextConfig;
 use crate::agent::loop_engine::{LoopEngine, LoopOutcome};
 use crate::agent::provider::{LlmProvider, NoopSink, RedisStreamSink};
 use crate::agent::session::{Budget, RunStatus, Session, SessionConfig, SuspendedCall};
-use crate::agent::{build_hooks, build_registry, ResumeDecision, MASTER_SYSTEM_PROMPT};
+use crate::agent::{
+    assemble_kb_search, build_hooks, build_registry, ResumeDecision, MASTER_SYSTEM_PROMPT,
+};
 use crate::shared::config::loader::AppConfig;
 use crate::shared::schema::chat::ConversationHistory;
 
@@ -131,6 +133,21 @@ impl AgentSession {
         let provider = crate::agent::provider::build_provider_from_endpoint(&endpoint)?;
         // ④ 持久化模式：记忆工具注入 DB 连接（读写 mem_hot 表）
         let mut registry = build_registry(cfg, Some(db.clone()));
+
+        // 知识库 kb_search 装配（ADR-064 决策 6，门禁第 1 层）：
+        // 仅当 [kb] 启用且该 agent 存在已关联并启用的知识库时注册工具；
+        // 未关联 → 工具根本不存在于本会话工具列表。装配失败不阻断会话启动。
+        if cfg.kb.as_ref().is_some_and(|k| k.enable) {
+            if let Some(agent_id) = ctx.agent_id() {
+                match assemble_kb_search(cfg, &db, ctx.tenant_id(), agent_id, &mut registry).await {
+                    Ok(true) => {}
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(agent_id, error = %e, "kb_search 装配失败（不阻断会话启动）")
+                    }
+                }
+            }
+        }
 
         // ⑥ session 用 rt.base_prompt / rt 预算（而非固定 MASTER + cfg 默认）
         let mut session = Session::new(

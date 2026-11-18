@@ -69,6 +69,7 @@ pub mod spec_auth;
 pub mod tool_registry;
 pub mod hook_engine;
 pub mod json_extractor;
+pub mod kb_test;
 pub mod session;
 pub mod context;
 pub mod agent_store;
