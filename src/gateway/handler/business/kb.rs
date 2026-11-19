@@ -20,15 +20,18 @@ use crate::gateway::handler::endpoint::{Endpoint, NoBody, NoQuery, Req};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::db::{operator, reader};
+use crate::shared::models::llm::llm_model::{self, Entity as LlmModelEntity};
+use crate::shared::models::llm::llm_provider::{self, Entity as LlmProviderEntity};
 use crate::shared::models::kb::agent_kb_binding;
 use crate::shared::models::kb::kb_chunk;
 use crate::shared::models::kb::kb_document;
 use crate::shared::models::kb::kb;
 use crate::shared::models::base;
 use crate::shared::schema::common::{PaginatedResult, Pagination};
+use crate::shared::kb::embedding::KB_EMBEDDING_DIM;
 use crate::shared::schema::kb::{
     KbApiDTO, KbBindingCreateRequest, KbBindingDTO, KbCreateRequest, KbDocumentCreateRequest,
-    KbDocumentDTO,
+    KbDocumentDTO, KbEmbeddingModelOption, KbUpdateRequest,
 };
 
 /// 一期上传扩展名白名单（markdown）
@@ -64,6 +67,18 @@ pub fn group() -> Namespace<AppState> {
             "DELETE",
             "删除知识库（软删，级联软删文档与 chunk）",
             |s, r| Box::pin(delete_kb(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}",
+            "PUT",
+            "更新知识库（name / description / embedding_model_id 缺省不更新；换模型后建议对存量文档执行 re-embed 重建）",
+            |s, r| Box::pin(update_kb(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/embedding-models",
+            "GET",
+            "模型库候选 embedding 模型列表（llm_models 中标注了 embedding_dim 的模型）",
+            |s, r| Box::pin(embedding_models(s, r)),
         ))
         .endpoint(Endpoint::new(
             "/{id}/documents",
@@ -156,6 +171,7 @@ fn kb_to_dto(m: &kb::Model) -> KbApiDTO {
         tenant_id: m.tenant_id.into(),
         name: m.name.clone(),
         description: m.description.clone(),
+        embedding_model_id: m.embedding_model_id.map(Into::into),
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
@@ -235,10 +251,12 @@ async fn create_kb(
     if name.chars().count() > 255 {
         return Err(ApiError::Validation("name 超过 255 字符".into()));
     }
+    let embedding_model_id = validate_embedding_model(&state, body.embedding_model_id).await?;
     let active = kb::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         name: Set(name),
         description: Set(body.description.clone()),
+        embedding_model_id: Set(embedding_model_id),
         ..Default::default()
     };
     let model = operator::insert(&state.db, active)
@@ -321,6 +339,97 @@ async fn delete_kb(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     Ok(dto)
+}
+
+/// 更新知识库（PUT /kb/{id}：name / description / embedding_model_id 可选）
+async fn update_kb(
+    state: AppState,
+    req: Req<KbUpdateRequest, NoQuery>,
+) -> Result<KbApiDTO, ApiError> {
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let model = load_kb(&state, auth.tenant_id, path.id).await?;
+    let body = req.body();
+    let embedding_model_id = validate_embedding_model(&state, body.embedding_model_id).await?;
+    let mut active: kb::ActiveModel = model.into();
+    if let Some(v) = &body.name {
+        let v = v.trim().to_string();
+        if v.is_empty() {
+            return Err(ApiError::Validation("name 不能为空".into()));
+        }
+        active.name = Set(v);
+    }
+    if let Some(v) = &body.description {
+        active.description = Set(Some(v.clone()));
+    }
+    if body.embedding_model_id.is_some() {
+        active.embedding_model_id = Set(embedding_model_id);
+    }
+    let updated = active
+        .update(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    Ok(kb_to_dto(&updated))
+}
+
+/// 模型库候选 embedding 模型列表（GET /kb/embedding-models：llm_models ⋈ llm_providers，
+/// 仅列出标注了 embedding_dim 的模型，供知识库绑定选择）
+async fn embedding_models(
+    state: AppState,
+    req: Req<NoBody, NoQuery>,
+) -> Result<Vec<KbEmbeddingModelOption>, ApiError> {
+    let _ = req.auth()?;
+    let models = LlmModelEntity::find()
+        .filter(llm_model::Column::DeletedAt.is_null())
+        .filter(llm_model::Column::EmbeddingDim.is_not_null())
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    let mut out = Vec::with_capacity(models.len());
+    for m in models {
+        let provider = LlmProviderEntity::find_by_id(m.provider_id)
+            .filter(llm_provider::Column::DeletedAt.is_null())
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.into()))?;
+        out.push(KbEmbeddingModelOption {
+            id: m.id.into(),
+            model_name: m.model_name,
+            provider_name: provider.map(|p| p.name).unwrap_or_default(),
+            embedding_dim: m.embedding_dim,
+        });
+    }
+    Ok(out)
+}
+
+/// 校验并解析 embedding 模型绑定（None = 清除绑定/不绑定，回退 [kb] 配置）。
+///
+/// 硬约束：模型须存在且标注 embedding_dim = KB_EMBEDDING_DIM（与向量列/HNSW 一致）。
+async fn validate_embedding_model(
+    state: &AppState,
+    model_id: Option<crate::shared::schema::SnowflakeId>,
+) -> Result<Option<i64>, ApiError> {
+    let Some(id) = model_id else {
+        return Ok(None);
+    };
+    let id64: i64 = id.into();
+    let model = LlmModelEntity::find_by_id(id64)
+        .filter(llm_model::Column::DeletedAt.is_null())
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?
+        .ok_or_else(|| ApiError::Validation(format!("embedding 模型 {id64} 不存在")))?;
+    match model.embedding_dim {
+        Some(d) if d as u32 == KB_EMBEDDING_DIM => Ok(Some(id64)),
+        Some(d) => Err(ApiError::Validation(format!(
+            "模型 {} 的 embedding_dim={d} 与一期向量维度 {KB_EMBEDDING_DIM} 不一致，暂不支持",
+            model.model_name
+        ))),
+        None => Err(ApiError::Validation(format!(
+            "模型 {} 未标注 embedding_dim（请在模型管理页为该模型填写维度 {}）",
+            model.model_name, KB_EMBEDDING_DIM
+        ))),
+    }
 }
 
 // ── 文档管理 ──

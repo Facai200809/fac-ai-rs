@@ -111,6 +111,71 @@ impl EmbeddingProvider for OpenAiCompatEmbedding {
     }
 }
 
+/// 一期 embedding 维度约束（HNSW 索引按固定维度建列，见 ADR-064）。
+pub const KB_EMBEDDING_DIM: u32 = 1024;
+
+/// 解析某个知识库可用的 embedding provider（ADR-064 修订：模型统一纳管）。
+///
+/// 优先级：
+/// 1. `kb_model_id = Some`：联表 `llm_models` ⋈ `llm_providers`，RSA 私钥解密
+///    api-key（与 chat 端点同机制，密钥不落配置/日志），维度取模型库标注
+///    `embedding_dim`（必须 = [`KB_EMBEDDING_DIM`]，与向量列/HNSW 索引一致）；
+/// 2. `None`：回退 `[kb]` 配置段内联 provider（本地 Ollama/TEI 等免纳管场景）。
+pub async fn resolve_provider(
+    db: &sea_orm::DatabaseConnection,
+    kb_model_id: Option<i64>,
+    cfg: &KbConfig,
+    private_key_pem: Option<&str>,
+) -> anyhow::Result<std::sync::Arc<dyn EmbeddingProvider>> {
+    let Some(model_id) = kb_model_id else {
+        return from_config(cfg);
+    };
+    let private_key = private_key_pem
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("知识库绑定了模型库 embedding 模型，但缺少 [llm] private-key-pem，无法解密 api-key"))?;
+
+    use crate::shared::auth::rsa_decrypt_private;
+    use crate::shared::models::llm::llm_model::{self, Entity as LlmModelEntity};
+    use crate::shared::models::llm::llm_provider::{self, Entity as LlmProviderEntity};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let model = LlmModelEntity::find_by_id(model_id)
+        .filter(llm_model::Column::DeletedAt.is_null())
+        .one(db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("embedding 模型 model_id={model_id} 不存在或已删除"))?;
+    let provider = LlmProviderEntity::find_by_id(model.provider_id)
+        .filter(llm_provider::Column::DeletedAt.is_null())
+        .one(db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("embedding 模型的 provider {} 不存在或已删除", model.provider_id))?;
+    let dim = model
+        .embedding_dim
+        .ok_or_else(|| anyhow::anyhow!(
+            "模型 {} 未标注 embedding_dim（请在模型管理页为 embedding 模型填写维度）",
+            model.model_name
+        ))?;
+    let dim = u32::try_from(dim).map_err(|_| anyhow::anyhow!("embedding_dim 非法：{dim}"))?;
+    if dim != KB_EMBEDDING_DIM {
+        anyhow::bail!(
+            "模型 {} 的 embedding_dim={dim} 与一期向量列维度 {KB_EMBEDDING_DIM} 不一致，暂不支持（请选择 {} 维的 embedding 模型）",
+            model.model_name,
+            dim
+        );
+    }
+    let api_key = rsa_decrypt_private(&provider.api_key_ciphertext, private_key)
+        .map_err(|e| anyhow::anyhow!("解密 provider({}) api-key 失败：{e}", provider.name))?;
+
+    Ok(std::sync::Arc::new(OpenAiCompatEmbedding {
+        base_url: provider.base_url,
+        api_key,
+        model: model.model_name,
+        dim,
+        batch_size: cfg.embedding_batch_size,
+        client: reqwest::Client::new(),
+    }))
+}
+
 /// 从配置构建 provider（一期仅 openai-compat 一种）。
 pub fn from_config(cfg: &KbConfig) -> anyhow::Result<std::sync::Arc<dyn EmbeddingProvider>> {
     match cfg.embedding_provider.as_str() {
