@@ -53,6 +53,9 @@ pub struct ModelMeta {
     pub input_price: f64,
     /// 输出单价（元/M：每百万输出 token 的人民币单价；0.0 = 未定价）
     pub output_price: f64,
+    /// embedding 向量维度标注（仅 embedding 用途模型；一期 = 1024）
+    #[serde(default)]
+    pub embedding_dim: Option<i32>,
 }
 
 /// 创建模型请求体。
@@ -67,6 +70,9 @@ pub struct CreateModelRequest {
     /// 输出单价（元/M；不传 = 0.0 未定价）
     #[serde(default)]
     pub output_price: f64,
+    /// embedding 向量维度（仅 embedding 用途模型需要；一期要求 = 1024；chat 模型不传）
+    #[serde(default)]
+    pub embedding_dim: Option<i32>,
 }
 
 /// 更新模型请求体（全字段可选）。
@@ -82,6 +88,9 @@ pub struct UpdateModelRequest {
     /// 输出单价（元/M；None = 不更新）
     #[serde(default)]
     pub output_price: Option<f64>,
+    /// embedding 向量维度（None = 不更新）
+    #[serde(default)]
+    pub embedding_dim: Option<i32>,
 }
 
 /// 登录用户可见的精简模型项（ADR-033 决策 4：仅三字段，供前端模型选择控件）。
@@ -101,5 +110,5 @@ model_dto!(
 model_dto!(
     ModelMeta,
     crate::shared::models::llm::llm_model::Model,
-    { id, model_name, provider_id, is_default, input_price, output_price }
+    { id, model_name, provider_id, is_default, input_price, output_price, embedding_dim }
 );

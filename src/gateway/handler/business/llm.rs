@@ -248,6 +248,7 @@ async fn create_model(
         is_default: Set(false),
         input_price: Set(body.input_price.max(0.0)),
         output_price: Set(body.output_price.max(0.0)),
+        embedding_dim: Set(body.embedding_dim),
         ..Default::default()
     };
     let model = operator::insert(&state.db, active).await?;
@@ -317,6 +318,9 @@ async fn update_model(
     }
     if let Some(v) = body.output_price {
         active.output_price = Set(v.max(0.0));
+    }
+    if let Some(v) = body.embedding_dim {
+        active.embedding_dim = Set(Some(v));
     }
     let model = operator::update(&state.db, active).await?;
     Ok(ModelMeta::from(model))

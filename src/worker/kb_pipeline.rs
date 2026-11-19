@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::shared::config::loader::AppConfig;
 use crate::shared::db::operator;
 use crate::shared::kb::chunker::{chunk_markdown, Chunk, ChunkerConfig};
-use crate::shared::kb::embedding::{from_config, EmbeddingProvider};
+use crate::shared::kb::embedding::{resolve_provider, EmbeddingProvider};
 use crate::shared::kb::parser::{ParserRegistry, RawDocument};
 use crate::shared::models::base;
 use crate::shared::models::kb::kb_chunk;
@@ -143,7 +143,19 @@ async fn process_document_inner(
         .kb
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("[kb] 配置段缺失，worker 无法处理知识库文档"))?;
-    let provider = from_config(kb_cfg)?;
+    // embedding 模型解析（ADR-064 修订）：知识库绑定模型库模型优先，回退 [kb] 内联配置
+    let kb_row = crate::shared::models::kb::kb::Entity::find_by_id(doc.kb_id)
+        .filter(crate::shared::models::kb::kb::Column::DeletedAt.is_null())
+        .one(db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("知识库 {} 不存在或已删除", doc.kb_id))?;
+    let provider = resolve_provider(
+        db,
+        kb_row.embedding_model_id,
+        kb_cfg,
+        cfg.llm.as_ref().and_then(|k| k.private_key_pem.as_deref()),
+    )
+    .await?;
 
     // ── stale 重建：chunks 已存在，直接补跑 embedding 段 ──
     let reuse = doc.stale && doc.status == kb_document::status::PARSING && doc.chunk_count > 0;

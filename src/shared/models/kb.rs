@@ -17,6 +17,9 @@ pub mod kb {
         name: String,
         /// 描述（可选）
         description: Option<String>,
+        /// FK 语义 → llm_models.id（embedding 模型统一纳管，ADR-064 修订）；
+        /// NULL = 回退 `[kb]` 配置段内联 provider（本地端点场景）
+        embedding_model_id: Option<i64>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

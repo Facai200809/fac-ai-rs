@@ -12,6 +12,9 @@ pub struct KbApiDTO {
     pub tenant_id: SnowflakeId,
     pub name: String,
     pub description: Option<String>,
+    /// 绑定的 embedding 模型（模型库 llm_models.id；None = 用 [kb] 配置内联 provider）
+    #[serde(default)]
+    pub embedding_model_id: Option<SnowflakeId>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -22,6 +25,30 @@ pub struct KbCreateRequest {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// embedding 模型（模型库 llm_models.id，可空 = 用 [kb] 配置内联 provider）
+    #[serde(default)]
+    pub embedding_model_id: Option<SnowflakeId>,
+}
+
+/// 更新知识库请求体（全字段可选）
+#[derive(Deserialize, ToSchema, Debug, Default)]
+pub struct KbUpdateRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub embedding_model_id: Option<SnowflakeId>,
+}
+
+/// 模型库候选 embedding 模型项（GET /kb/embedding-models）
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone)]
+pub struct KbEmbeddingModelOption {
+    pub id: SnowflakeId,
+    pub model_name: String,
+    pub provider_name: String,
+    /// 向量维度（一期要求 = 1024）
+    pub embedding_dim: Option<i32>,
 }
 
 /// 上传文档请求（一期 markdown；JSON 直传内容，前端读文件后 POST）
