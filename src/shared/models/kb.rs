@@ -4,8 +4,8 @@
 //! `kb_chunks`（切片 + pgvector 向量列）、`agent_kb_bindings`（agent↔KB 关联，
 //! 三层门禁的白名单事实源）。
 //!
-//! 向量列说明：`kb_chunks.embedding` 为 pgvector `vector`（不带维度约束，
-//! 维度由文档级 `embedding_model`/`embedding_dim` 记录，换模型走全量重建）。
+//! 向量列说明：`kb_chunks.embedding` 为 pgvector `vector(1024)`（HNSW 索引要求
+//! 固定维度；换维度需同步改迁移列定义并重建索引，见 ADR-064 负面后果）。
 //! HNSW 索引在 migration 中以 raw SQL 创建；向量检索统一走 raw SQL
 //!（检索 SQL 恒带 kb_id 白名单 + tenant_id 过滤，见 shared::kb::retrieval）。
 
@@ -80,7 +80,7 @@ pub mod kb_chunk {
         char_start: i32,
         /// 在规范化文本中的字符区间终点
         char_end: i32,
-        /// 向量（pgvector，cosine 距离检索；None = 尚未向量化）
+        /// 向量（pgvector vector(1024)，cosine 距离检索；None = 尚未向量化）
         #[sea_orm(column_type = "Vector(None)")]
         embedding: Option<pgvector::Vector>,
     });

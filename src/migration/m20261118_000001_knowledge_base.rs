@@ -5,7 +5,7 @@
 //! - 建 4 表：kb / kb_documents / kb_chunks / agent_kb_bindings
 //!   （字段对齐 `entity_base_with_tenant!`：id BIGINT PK、tenant_id BIGINT、
 //!   created_at/updated_at BIGINT、deleted_at BIGINT NULL）
-//! - kb_chunks.embedding 为 pgvector `vector`（不带维度约束），建 HNSW cosine 索引
+//! - kb_chunks.embedding 为 pgvector `vector(1024)`（HNSW 索引要求固定维度），建 HNSW cosine 索引
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_query::{Alias, Index, Table};
@@ -140,7 +140,9 @@ fn create_kb_chunks() -> TableCreateStatement {
         )
         .col(ColumnDef::new(Alias::new("char_start")).integer().not_null().default(0))
         .col(ColumnDef::new(Alias::new("char_end")).integer().not_null().default(0))
-        .col(ColumnDef::new(Alias::new("embedding")).vector(None).null())
+        // 维度约束：HNSW 索引要求列带固定维度；一期部署口径 1024（bge-m3），
+        // 换模型改维度需同步修改本列并重建索引（ADR-064 负面后果已登记）。
+        .col(ColumnDef::new(Alias::new("embedding")).vector(Some(1024)).null())
         .to_owned();
     base_cols(&mut t);
     t
