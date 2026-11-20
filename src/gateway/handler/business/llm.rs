@@ -241,6 +241,16 @@ async fn create_model(
     let auth = req.auth()?;
     let body = req.body();
     ensure_provider(&state, body.provider_id.into()).await?;
+    if let Some(d) = body.embedding_dim {
+        if !crate::shared::kb::embedding::is_supported_dim(d as u32) {
+            return Err(ApiError::Validation(format!(
+                "embedding 维度 {d} 暂不支持（知识库一期支持 {} 维）",
+                crate::shared::kb::embedding::KB_EMBEDDING_DIMS
+                    .map(|x| x.to_string())
+                    .join(" / ")
+            )));
+        }
+    }
     let active = llm_model::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         model_name: Set(body.model_name.clone()),
@@ -320,6 +330,14 @@ async fn update_model(
         active.output_price = Set(v.max(0.0));
     }
     if let Some(v) = body.embedding_dim {
+        if !crate::shared::kb::embedding::is_supported_dim(v as u32) {
+            return Err(ApiError::Validation(format!(
+                "embedding 维度 {v} 暂不支持（知识库一期支持 {} 维）",
+                crate::shared::kb::embedding::KB_EMBEDDING_DIMS
+                    .map(|x| x.to_string())
+                    .join(" / ")
+            )));
+        }
         active.embedding_dim = Set(Some(v));
     }
     let model = operator::update(&state.db, active).await?;

@@ -1196,7 +1196,7 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `[kb] embedding-provider` | String | 一期仅 `openai-compat` |
 | `[kb] embedding-base-url` | String | OpenAI 兼容端点根地址（含 `/v1`） |
 | `[kb] embedding-api-key` | String | api-key（本地端点可空） |
-| `[kb] embedding-model` / `embedding-dim` | String / u32 | 模型名与向量维度（dim 必须与模型输出一致） |
+| `[kb] embedding-model` / `embedding-dim` | String / u32 | 模型名与向量维度（dim 必须与模型输出一致；一期支持 1024 / 2048，客户端请求显式带 `dimensions` 参数——智谱 Embedding-3 缺省输出 2048 维，需显式对齐） |
 | `[kb] embedding-batch-size` | usize | 单次 embedding 请求批量（默认 32） |
 | `[kb] search-top-k` | usize | `kb_search` 默认返回条数（默认 5） |
 | `[kb] chunk-max-chars` / `chunk-overlap-chars` | usize | 切片目标长度 / 重叠（默认 1600 / 200） |

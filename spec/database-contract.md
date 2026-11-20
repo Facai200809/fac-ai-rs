@@ -190,9 +190,9 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `kb` | 多租户 | `name`（≤255）, `description` —— 知识库 |
+| `kb` | 多租户 | `name`（≤255）, `description`, `embedding_model_id`（FK 语义 → `llm_models.id`；NULL = 回退 `[kb]` 内联 provider）, `embedding_dim`（向量维度，一期支持 1024 / 2048；绑定模型取模型标注维度，未绑定取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列） —— 知识库 |
 | `kb_documents` | 多租户 | `kb_id`（FK 语义 → `kb.id`，无显式外键）, `title`（≤512）, `content`（markdown 原文；一期上传即入库，二期其他格式解析后仍以 markdown 中间格式落此列）, `status`（uploaded / parsing / chunking / embedding / ready / failed，见下值域）, `error`（失败原因，可截断）, `embedding_model`（实际使用模型名，ready 回填）, `embedding_dim`（实际维度）, `chunk_count`, `stale`（embedding 模型变更待重建） —— ingestion 状态机主体 |
-| `kb_chunks` | 多租户 | `kb_id`（FK 语义 → `kb.id`；存储层隔离过滤列，恒出现在检索 WHERE）, `document_id`（FK 语义 → `kb_documents.id`）, `seq`（文档内序号，0 起）, `content`（chunk 原文）, `heading_path`（text[]，标题层级路径）, `char_start` / `char_end`（规范化文本中的字符区间，引用溯源）, `embedding`（pgvector `vector`，**不带维度约束**；维度由文档级 `embedding_model`/`embedding_dim` 约束，换模型走全量重建而非改列） —— 切片产物 + 向量；也是三期 KG 抽取补跑的数据入口 |
+| `kb_chunks` | 多租户 | `kb_id`（FK 语义 → `kb.id`；存储层隔离过滤列，恒出现在检索 WHERE）, `document_id`（FK 语义 → `kb_documents.id`）, `seq`（文档内序号，0 起）, `content`（chunk 原文）, `heading_path`（text[]，标题层级路径）, `char_start` / `char_end`（规范化文本中的字符区间，引用溯源）, `embedding`（pgvector `vector(1024)`，1024 维向量列）, `embedding_2048`（pgvector `vector(2048)`，2048 维向量列，ADR-064 修订 2026-11-20，智谱 Embedding-3 等）；写入/检索按 `kb.embedding_dim` 经 `dim_column` 选列（pgvector HNSW 要求固定维度，每维度一列），换模型走全量重建而非改列 —— 切片产物 + 向量；也是三期 KG 抽取补跑的数据入口 |
 | `agent_kb_bindings` | 多租户 | `agent_id`（FK 语义 → `agent_defs.id`）, `kb_id`（FK 语义 → `kb.id`）, `enabled`（false = 关联保留但不进检索白名单） —— agent ↔ 知识库关联；三层门禁的白名单事实源（ADR-064 决策 6） |
 
 **`kb_documents.status` 值域**：

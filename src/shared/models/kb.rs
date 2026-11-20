@@ -4,8 +4,10 @@
 //! `kb_chunks`（切片 + pgvector 向量列）、`agent_kb_bindings`（agent↔KB 关联，
 //! 三层门禁的白名单事实源）。
 //!
-//! 向量列说明：`kb_chunks.embedding` 为 pgvector `vector(1024)`（HNSW 索引要求
-//! 固定维度；换维度需同步改迁移列定义并重建索引，见 ADR-064 负面后果）。
+//! 向量列说明：`kb_chunks.embedding` 为 pgvector `vector(1024)`，另有
+//! `embedding_2048 vector(2048)`（ADR-064 修订 2026-11-20 支持智谱 Embedding-3 等
+//! 2048 维模型）；pgvector HNSW 要求固定维度，写入/检索按 `kb.embedding_dim` 选列
+//!（`shared::kb::embedding::dim_column`），换维度需新增迁移列定义并重建索引。
 //! HNSW 索引在 migration 中以 raw SQL 创建；向量检索统一走 raw SQL
 //!（检索 SQL 恒带 kb_id 白名单 + tenant_id 过滤，见 shared::kb::retrieval）。
 
@@ -20,6 +22,9 @@ pub mod kb {
         /// FK 语义 → llm_models.id（embedding 模型统一纳管，ADR-064 修订）；
         /// NULL = 回退 `[kb]` 配置段内联 provider（本地端点场景）
         embedding_model_id: Option<i64>,
+        /// 向量维度（一期支持 1024 / 2048；绑定模型库模型时取模型标注维度，
+        /// 未绑定时取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列）
+        embedding_dim: i32,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

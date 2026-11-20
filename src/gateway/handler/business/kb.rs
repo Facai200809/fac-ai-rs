@@ -28,7 +28,7 @@ use crate::shared::models::kb::kb_document;
 use crate::shared::models::kb::kb;
 use crate::shared::models::base;
 use crate::shared::schema::common::{PaginatedResult, Pagination};
-use crate::shared::kb::embedding::KB_EMBEDDING_DIM;
+use crate::shared::kb::embedding::KB_EMBEDDING_DIMS;
 use crate::shared::schema::kb::{
     KbApiDTO, KbBindingCreateRequest, KbBindingDTO, KbCreateRequest, KbDocumentCreateRequest,
     KbDocumentDTO, KbEmbeddingModelOption, KbUpdateRequest,
@@ -172,6 +172,7 @@ fn kb_to_dto(m: &kb::Model) -> KbApiDTO {
         name: m.name.clone(),
         description: m.description.clone(),
         embedding_model_id: m.embedding_model_id.map(Into::into),
+        embedding_dim: m.embedding_dim,
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
@@ -251,12 +252,18 @@ async fn create_kb(
     if name.chars().count() > 255 {
         return Err(ApiError::Validation("name 超过 255 字符".into()));
     }
-    let embedding_model_id = validate_embedding_model(&state, body.embedding_model_id).await?;
+    let binding = validate_embedding_model(&state, body.embedding_model_id).await?;
+    let (embedding_model_id, embedding_dim) = match binding {
+        Some((id, dim)) => (Some(id), dim),
+        // 未绑定：维度取 [kb].embedding-dim（内联 provider 场景）
+        None => (None, state.kb_default_dim as i32),
+    };
     let active = kb::ActiveModel {
         tenant_id: Set(auth.tenant_id),
         name: Set(name),
         description: Set(body.description.clone()),
         embedding_model_id: Set(embedding_model_id),
+        embedding_dim: Set(embedding_dim),
         ..Default::default()
     };
     let model = operator::insert(&state.db, active)
@@ -350,8 +357,9 @@ async fn update_kb(
     let path: IdPath = req.path()?;
     let model = load_kb(&state, auth.tenant_id, path.id).await?;
     let body = req.body();
-    let embedding_model_id = validate_embedding_model(&state, body.embedding_model_id).await?;
+    let binding = validate_embedding_model(&state, body.embedding_model_id).await?;
     let mut active: kb::ActiveModel = model.into();
+    let old_dim = active.embedding_dim.clone().unwrap();
     if let Some(v) = &body.name {
         let v = v.trim().to_string();
         if v.is_empty() {
@@ -363,12 +371,30 @@ async fn update_kb(
         active.description = Set(Some(v.clone()));
     }
     if body.embedding_model_id.is_some() {
+        let (embedding_model_id, embedding_dim) = match binding {
+            Some((id, dim)) => (Some(id), dim),
+            None => (None, state.kb_default_dim as i32),
+        };
         active.embedding_model_id = Set(embedding_model_id);
+        active.embedding_dim = Set(embedding_dim);
     }
     let updated = active
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
+    // 维度变化 → 旧维度向量对新模型无效：标记存量文档 stale，走「重建向量」补跑
+    if updated.embedding_dim != old_dim {
+        let now = base::now_millis();
+        kb_document::Entity::update_many()
+            .col_expr(kb_document::Column::Stale, sea_orm::sea_query::Expr::value(true))
+            .col_expr(kb_document::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now))
+            .filter(kb_document::Column::KbId.eq(updated.id))
+            .filter(kb_document::Column::DeletedAt.is_null())
+            .filter(kb_document::Column::Status.eq(kb_document::status::READY))
+            .exec(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.into()))?;
+    }
     Ok(kb_to_dto(&updated))
 }
 
@@ -402,13 +428,14 @@ async fn embedding_models(
     Ok(out)
 }
 
-/// 校验并解析 embedding 模型绑定（None = 清除绑定/不绑定，回退 [kb] 配置）。
+/// 校验并解析 embedding 模型绑定，返回 (model_id, 向量维度)。
 ///
-/// 硬约束：模型须存在且标注 embedding_dim = KB_EMBEDDING_DIM（与向量列/HNSW 一致）。
+/// None = 清除绑定/不绑定（维度回退 `[kb]` 内联 provider）。
+/// 硬约束：模型须存在且标注 embedding_dim ∈ KB_EMBEDDING_DIMS（与向量列/HNSW 一致）。
 async fn validate_embedding_model(
     state: &AppState,
     model_id: Option<crate::shared::schema::SnowflakeId>,
-) -> Result<Option<i64>, ApiError> {
+) -> Result<Option<(i64, i32)>, ApiError> {
     let Some(id) = model_id else {
         return Ok(None);
     };
@@ -419,15 +446,18 @@ async fn validate_embedding_model(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?
         .ok_or_else(|| ApiError::Validation(format!("embedding 模型 {id64} 不存在")))?;
-    match model.embedding_dim {
-        Some(d) if d as u32 == KB_EMBEDDING_DIM => Ok(Some(id64)),
+    let supported = KB_EMBEDDING_DIMS
+        .map(|d| d.to_string())
+        .join(" / ");
+    match model.embedding_dim.map(|d| d as u32) {
+        Some(d) if crate::shared::kb::embedding::is_supported_dim(d) => Ok(Some((id64, d as i32))),
         Some(d) => Err(ApiError::Validation(format!(
-            "模型 {} 的 embedding_dim={d} 与一期向量维度 {KB_EMBEDDING_DIM} 不一致，暂不支持",
-            model.model_name
+            "模型 {model_name} 的 embedding_dim={d} 暂不支持（一期支持 {supported} 维 embedding 模型）",
+            model_name = model.model_name
         ))),
         None => Err(ApiError::Validation(format!(
-            "模型 {} 未标注 embedding_dim（请在模型管理页为该模型填写维度 {}）",
-            model.model_name, KB_EMBEDDING_DIM
+            "模型 {name} 未标注 embedding_dim（请在模型管理页为该模型填写维度 {supported} 之一）",
+            name = model.model_name
         ))),
     }
 }
