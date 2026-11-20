@@ -21,6 +21,7 @@ use crate::shared::models::agent::run_job;
 use crate::worker::job::parse_resume_payload;
 
 pub mod job;
+pub mod kb_pipeline;
 pub mod skill_import;
 
 /// Worker 启动入口（同步签名，内部创建 tokio runtime）
@@ -38,6 +39,11 @@ async fn async_main(cfg: &AppConfig) -> anyhow::Result<()> {
     let (jobs_reset, convs_reset) = job::reset_stale_state(&db).await?;
     if jobs_reset > 0 || convs_reset > 0 {
         tracing::info!(jobs_reset, convs_reset, "stale 状态已重置");
+    }
+    // kb 文档流水线：中间态崩溃恢复（ADR-064）
+    let kb_reset = kb_pipeline::reset_stale_kb(&db).await?;
+    if kb_reset > 0 {
+        tracing::info!(documents = kb_reset, "kb 文档中间态已重置");
     }
     // skill 导入队列单独重置（独立表，不并入 agent_run_jobs 的 reset_stale_state）
     let skill_import_reset = skill_import::reset_stale_skill_import(&db).await?;
@@ -87,6 +93,15 @@ async fn async_main(cfg: &AppConfig) -> anyhow::Result<()> {
                     tasks.spawn(async move {
                         let _permit = permit;
                         skill_import::execute_skill_import(&cfg_c, &db_c, si_job).await;
+                    });
+                    continue;
+                }
+                if let Some(doc) = kb_pipeline::claim_pending_document(&db).await? {
+                    let cfg_c = cfg.clone();
+                    let db_c = db.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        kb_pipeline::process_document(&cfg_c, &db_c, doc).await;
                     });
                     continue;
                 }

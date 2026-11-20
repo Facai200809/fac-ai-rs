@@ -32,6 +32,7 @@ fn test_config() -> AppConfig {
         .to_string_lossy()
         .into_owned();
     AppConfig {
+        kb: None,
         system: SystemConfig {
             log_level: "info".into(),
             snowflake_machine_id: 1,

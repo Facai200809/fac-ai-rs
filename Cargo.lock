@@ -1536,6 +1536,7 @@ dependencies = [
  "jsonwebtoken",
  "password-hash",
  "percent-encoding",
+ "pgvector",
  "redis",
  "regex",
  "reqwest",
@@ -3045,6 +3046,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3673cba5b9a124916096a423b806a9f29620972c6c97b08db5f2053e9428b481"
 dependencies = [
  "serde",
+ "sqlx",
 ]
 
 [[package]]
@@ -4101,6 +4103,7 @@ checksum = "8d190cfb3bcceb8a8d7d04dee5a0c77f60c7627979cdcb47fdcb8934f009badf"
 dependencies = [
  "chrono",
  "ordered-float",
+ "pgvector",
  "rust_decimal",
  "sea-query-derive",
  "serde_json",
@@ -4128,6 +4131,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4eaa419cdb9157da1361186b1959983eb2ea0dcb9a3c69dc45c449ecb2af8fef"
 dependencies = [
+ "pgvector",
  "sea-query",
  "sqlx",
 ]

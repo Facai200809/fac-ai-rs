@@ -427,6 +427,44 @@ fn build_registry(cfg: &AppConfig, db: Option<DatabaseConnection>) -> tool::Tool
     registry
 }
 
+/// 知识库检索工具装配（ADR-064）。
+///
+/// 返回 true 表示已注册 kb_search（白名单非空）；false 表示该 agent 无关联
+/// 知识库，不注册（门禁第 1 层：未关联的工具不可见）。
+pub(crate) async fn assemble_kb_search(
+    cfg: &AppConfig,
+    db: &DatabaseConnection,
+    tenant_id: i64,
+    agent_id: i64,
+    registry: &mut tool::ToolRegistry,
+) -> anyhow::Result<bool> {
+    let kb_cfg = cfg
+        .kb
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("[kb] 配置段缺失"))?
+        .clone();
+    let provider = crate::shared::kb::embedding::from_config(&kb_cfg)?;
+    let service = std::sync::Arc::new(crate::shared::kb::service::build_service(
+        db.clone(),
+        provider,
+        kb_cfg.clone(),
+        cfg.llm.as_ref().and_then(|k| k.private_key_pem.clone()),
+    )?);
+    let allowed = service.allowed_kb_ids(tenant_id, agent_id).await?;
+    if allowed.is_empty() {
+        return Ok(false);
+    }
+    registry.register(std::sync::Arc::new(
+        crate::agent::tool::builtin::kb_search::KbSearchTool::new(
+            service,
+            agent_id,
+            kb_cfg.search_top_k,
+        ),
+    ));
+    tracing::info!(agent_id, kb_count = allowed.len(), "kb_search 工具已装配");
+    Ok(true)
+}
+
 /// 装配技能组件（plan 08 步骤 6）
 ///
 /// - `skill_enable == false` → 返回 None（行为与现状一致，不注入 catalog、不注册工具）

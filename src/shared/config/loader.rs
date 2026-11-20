@@ -48,6 +48,67 @@ pub struct AppConfig {
     /// 带上本段是无害的，便于维护一份模板）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<OpenConfig>,
+    /// `[kb]` 知识库配置段（ADR-064；缺省 None = 知识库能力关闭，
+    /// agent 不装配 kb_search、worker 不跑 ingestion）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kb: Option<KbConfig>,
+}
+
+/// `[kb]` 知识库配置段（ADR-064）。
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct KbConfig {
+    /// 知识库能力总开关（默认 false：关闭时不装配工具、不跑流水线）
+    #[serde(default)]
+    pub enable: bool,
+    /// embedding provider，一期仅 "openai-compat"
+    #[serde(rename = "embedding-provider", default = "default_embedding_provider")]
+    pub embedding_provider: String,
+    /// OpenAI 兼容端点根地址（如 https://api.openai.com/v1、http://ollama:11434/v1）
+    #[serde(rename = "embedding-base-url", default)]
+    pub embedding_base_url: String,
+    /// embedding api-key（兼容端点需要时填；Ollama 等本地端点可空）
+    #[serde(rename = "embedding-api-key", default)]
+    pub embedding_api_key: String,
+    /// embedding 模型名
+    #[serde(rename = "embedding-model", default = "default_embedding_model")]
+    pub embedding_model: String,
+    /// 向量维度（必须与模型输出一致；HNSW 检索按 cosine）
+    #[serde(rename = "embedding-dim", default = "default_embedding_dim")]
+    pub embedding_dim: u32,
+    /// 单次 embedding 请求批量大小
+    #[serde(rename = "embedding-batch-size", default = "default_embedding_batch_size")]
+    pub embedding_batch_size: usize,
+    /// kb_search 默认返回条数
+    #[serde(rename = "search-top-k", default = "default_search_top_k")]
+    pub search_top_k: usize,
+    /// 切片目标最大字符数
+    #[serde(rename = "chunk-max-chars", default = "default_chunk_max_chars")]
+    pub chunk_max_chars: usize,
+    /// 切片重叠字符数
+    #[serde(rename = "chunk-overlap-chars", default = "default_chunk_overlap_chars")]
+    pub chunk_overlap_chars: usize,
+}
+
+fn default_embedding_provider() -> String {
+    "openai-compat".to_string()
+}
+fn default_embedding_model() -> String {
+    "text-embedding-3-small".to_string()
+}
+fn default_embedding_dim() -> u32 {
+    1536
+}
+fn default_embedding_batch_size() -> usize {
+    32
+}
+fn default_search_top_k() -> usize {
+    5
+}
+fn default_chunk_max_chars() -> usize {
+    1600
+}
+fn default_chunk_overlap_chars() -> usize {
+    200
 }
 
 /// `[open]` 段——开放网关（`fac open-gateway`）专属配置（ADR-057 决策 8）。
@@ -499,6 +560,7 @@ impl AppConfig {
         "agent.skill-max-catalog",  // 0 = 不限制 catalog 上限
         "agent.mcp-max-servers",    // 0 = 不限制 MCP server 装配上限
         "agent.mcp-secret-key",     // 可为空（无加密密钥的 server 用 none 认证）
+        "kb.embedding-api-key",     // 可为空（本地 Ollama/TEI 等端点免鉴权，ADR-064）
         "llm.public-key-pem",       // [llm] 密钥按角色加载：gateway 持公钥，可空
         "llm.private-key-pem",      // [llm] 密钥按角色加载：agent/worker 持私钥，可空
     ];

@@ -186,6 +186,26 @@
 | `agent_run_jobs` | 多租户 | `conversation_id`, `user_id`, `job_type`（run / resume）, `input_text`（run 模式用户输入）, `resume_payload`（JSONB，resume 模式恢复决策）, `run_id_hint`（客户端传入 runId 提示）, `extra`（JSONB，forwardedProps / tools / context 等透传字段）, `status`（pending / claimed / completed / failed）, `error_message`, `claimed_at`, `completed_at` —— Gateway chat 端点 PG 队列，独立 Worker 消费执行 LoopEngine。status 流转：pending → claimed（worker 领取）→ completed / failed。stale 恢复：claimed 超过 30 分钟（worker 崩溃）→ failed |
 | `skill_import_jobs` | 多租户 | `user_id`（发起用户）, `status`（pending / claimed / completed / failed）, `filename`（原始 zip 文件名）, `staging_zip_path`（落盘 zip 绝对路径，worker 消费）, `description`（可选，前端 description 覆盖，worker 落库 agent_skills 时优先采用）, `skill_name`（成功结果）, `file_count`（成功结果：解压写入文件数）, `error_message`, `claimed_at`, `completed_at` —— skill 导入异步队列（ADR 决策）：Gateway `POST /skill/upload` 校验 zip 后缀 → 落盘 staging → 插入 pending 行 → 立即返回 `{job_id, accepted}`，独立 Worker 消费解压 / 校验 / 写入 `{skills_dir}/{tenant_id}/{name}/` 并落库 `agent_skills`，标记 completed（带结果）或 failed（带 error_message）；前端轮询 GET /skill/import/{id}。status 流转同 agent_run_jobs（claimed 过期 stale → failed，独立于 agent_run_jobs 的 reset_stale_state） |
 
+### kb 模块（ADR-064）
+
+| 表名 | 类型 | 业务字段 |
+|------|------|----------|
+| `kb` | 多租户 | `name`（≤255）, `description`, `embedding_model_id`（FK 语义 → `llm_models.id`；NULL = 回退 `[kb]` 内联 provider）, `embedding_dim`（向量维度，一期支持 1024 / 2048；绑定模型取模型标注维度，未绑定取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列） —— 知识库 |
+| `kb_documents` | 多租户 | `kb_id`（FK 语义 → `kb.id`，无显式外键）, `title`（≤512）, `content`（markdown 原文；一期上传即入库，二期其他格式解析后仍以 markdown 中间格式落此列）, `status`（uploaded / parsing / chunking / embedding / ready / failed，见下值域）, `error`（失败原因，可截断）, `embedding_model`（实际使用模型名，ready 回填）, `embedding_dim`（实际维度）, `chunk_count`, `stale`（embedding 模型变更待重建） —— ingestion 状态机主体 |
+| `kb_chunks` | 多租户 | `kb_id`（FK 语义 → `kb.id`；存储层隔离过滤列，恒出现在检索 WHERE）, `document_id`（FK 语义 → `kb_documents.id`）, `seq`（文档内序号，0 起）, `content`（chunk 原文）, `heading_path`（text[]，标题层级路径）, `char_start` / `char_end`（规范化文本中的字符区间，引用溯源）, `embedding`（pgvector `vector(1024)`，1024 维向量列）, `embedding_2048`（pgvector `vector(2048)`，2048 维向量列，ADR-064 修订 2026-11-20，智谱 Embedding-3 等）；写入/检索按 `kb.embedding_dim` 经 `dim_column` 选列（pgvector HNSW 要求固定维度，每维度一列），换模型走全量重建而非改列 —— 切片产物 + 向量；也是三期 KG 抽取补跑的数据入口 |
+| `agent_kb_bindings` | 多租户 | `agent_id`（FK 语义 → `agent_defs.id`）, `kb_id`（FK 语义 → `kb.id`）, `enabled`（false = 关联保留但不进检索白名单） —— agent ↔ 知识库关联；三层门禁的白名单事实源（ADR-064 决策 6） |
+
+**`kb_documents.status` 值域**：
+
+| 值 | 含义 |
+|----|------|
+| `uploaded` | 已入队待处理（retry 后回到此态） |
+| `parsing` / `chunking` / `embedding` | 流水线中间态（worker 崩溃遗留超 30 分钟由启动恢复重置回 `uploaded`） |
+| `ready` | 就绪（可检索；`stale = true` 时待重建） |
+| `failed` | 失败（`error` 记原因，可 retry） |
+
+**索引**：`idx_kb_documents_kb(kb_id)`、`idx_kb_chunks_kb(kb_id)`、`idx_kb_chunks_doc(document_id)`、`idx_agent_kb_bindings_agent(agent_id, kb_id)`、`idx_kb_chunks_hnsw`（HNSW，`embedding vector_cosine_ops`，原生 SQL 创建）。向量检索统一走原生 SQL：恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤、`deleted_at IS NULL`、仅 `status='ready' AND stale=false` 文档（存储层隔离，ADR-064 决策 6.3）。
+
 ### llm 模块
 
 > LLM 资源数据库化（ADR-033）：**平台级全局配置**（非租户可配置——由超级管理员决定本平台支持哪些 LLM 源 / 模型；本平台不提供 BYOK），LLM 源经两表承载，api-key 非对称加密 + 读写分置（gateway 持 RSA 公钥加密落库，agent/worker 持私钥解密装配）。创建 / 更新 provider 由超级管理员在 gateway `/llm` 端点完成，密钥明文写入配置文件 `[llm] public-key-pem` / `private-key-pem`，不再走配置文件声明 LLM 资源。

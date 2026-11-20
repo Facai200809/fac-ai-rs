@@ -91,6 +91,10 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20261110_000001 | `m20261110_000001_ai_interaction_logs.rs` | 增量：AI 交互可观测日志（ADR-062）——建 `ai_interaction_logs` 表（四固定字段 + `conversation_id` / `user_id` / `batch` / `turn` / `seq` / `role` / `entry_type` / `content`（JSONB 不截断）/ `model_name` 可空）+ 2 条索引：`idx_ai_interaction_logs_trace`（`conversation_id` + `batch` + `turn` 复合）、`idx_ai_interaction_logs_user`（`tenant_id` + `user_id` 复合） |
 | m20261110_000002 | `m20261110_000002_retire_cost_usd.rs` | 增量：退役美元计费口径（ADR-063 修订）——`llm_usage_records` DROP `cost_usd`（人民币 `cost_cny` 为唯一出账口径）；`chat_conversations` 列改名 `max_cost_usd` → `max_cost_cny`、`total_cost_usd` → `total_cost_cny`；`agent_run_snapshots` 列改名 `cost_usd` → `cost_cny`；`agent_defs` 列改名 `max_cost_usd` → `max_cost_cny`；无新索引。逐条独立 `execute_unprepared`（原生 SQL，RENAME 无 IF EXISTS 幂等形式） |
 
+| m20261118_000001 | `m20261118_000001_knowledge_base.rs` | 增量：知识库一期（ADR-064）——`CREATE EXTENSION IF NOT EXISTS vector` + 建 `kb` / `kb_documents` / `kb_chunks`（含 pgvector `embedding` 列）/ `agent_kb_bindings` 4 表 + 4 条 B-tree 索引 + `idx_kb_chunks_hnsw`（HNSW cosine，原生 SQL）；字段与值域见 `database-contract.md` §5 kb 模块、明细见下方「增量迁移（m20261118_000001）」 |
+| m20261119_000001 | `m20261119_000001_kb_embedding_model.rs` | 增量：embedding 模型纳入平台模型库统一纳管（ADR-064 修订）——`kb` 增 `embedding_model_id BIGINT NULL`、`llm_models` 增 `embedding_dim INT NULL`；无新索引 |
+| m20261120_000001 | `m20261120_000001_kb_dim2048.rs` | 增量：embedding 维度扩展到 2048（ADR-064 修订 2026-11-20，智谱 Embedding-3 等）——`kb` 增 `embedding_dim INT NOT NULL DEFAULT 1024`；`kb_chunks` 增 `embedding_2048 vector(2048) NULL` + `idx_kb_chunks_hnsw_2048`（HNSW cosine，原生 SQL）；写入/检索按 `kb.embedding_dim` 选列 |
+
 ### 初始迁移（m000001）覆盖范围
 
 - 全部 11 张表的 `CREATE TABLE`
@@ -218,6 +222,17 @@ batch 轮次计数（ADR-006）——三表加 batch 相关列 + 索引调整，
 
 > 与 `database-contract.md` §5（两张新表与 `sys_users.kind`）、§6（索引清单与部分唯一索引说明段）
 > 保持一致；两迁移均在 `/app-key` 签发第一把 key 之前执行即可（见步骤 09 的发布顺序）。
+
+---
+
+### 增量迁移（m20261118_000001）
+
+知识库一期（ADR-064）：
+
+- **`CREATE EXTENSION IF NOT EXISTS vector`**：目标 PG 必须允许安装 pgvector 扩展（自建 Docker 镜像已内置；托管 PG 需确认），不可安装时迁移在此报错并明确提示部署约束。
+- 建 4 表（`entity_base_with_tenant!` 范式）：`kb` / `kb_documents` / `kb_chunks` / `agent_kb_bindings`（字段见 `database-contract.md` §5 kb 模块）。
+- 索引（5 条）：4 条普通 B-tree + `idx_kb_chunks_hnsw`（`USING hnsw (embedding vector_cosine_ops)`，原生 SQL——sea-query 无 HNSW DSL）。
+- `down` **MUST** 反序 drop 4 表（索引随表删除）；**不 `DROP EXTENSION vector`**（可能被其他对象使用）。
 
 ---
 
