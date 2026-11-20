@@ -41,6 +41,8 @@ pub struct SearchHit {
 /// 检索阶段抽象（二期/三期扩展点）。
 #[async_trait::async_trait]
 pub trait RetrievalStage: Send + Sync {
+    /// 本阶段 embedding provider 的向量维度（检索按 kb.embedding_dim 选列）。
+    fn dim(&self) -> u32;
     async fn search(&self, db: &DatabaseConnection, req: &SearchRequest) -> anyhow::Result<Vec<SearchHit>>;
 }
 
@@ -51,6 +53,10 @@ pub struct VectorRetrievalStage {
 
 #[async_trait::async_trait]
 impl RetrievalStage for VectorRetrievalStage {
+    fn dim(&self) -> u32 {
+        self.provider.dim()
+    }
+
     async fn search(
         &self,
         db: &DatabaseConnection,
@@ -66,28 +72,53 @@ impl RetrievalStage for VectorRetrievalStage {
             .ok_or_else(|| anyhow::anyhow!("embedding 返回为空"))?;
         let qvec = Vector::from(qvec);
 
-        // 门禁第 3 层（存储层隔离）：白名单 + 租户过滤硬编码在 SQL，
-        // 并只检索 ready 且未 stale 的文档、已向量化且未软删的 chunk。
-        let sql = r#"
+        // 维度选列（ADR-064 修订 2026-11-20）：按 provider 维度选对应向量列
+        // （1024 → embedding，2048 → embedding_2048，均为固定维度 HNSW 列）；
+        // 一个查询向量只能与同维度向量比较，维度不一致的知识库在本查询中跳过
+        //（白名单允许混维时，异维库静默排除，不报错不泄露存在性）。
+        let dim = self.provider.dim();
+        let col = super::embedding::dim_column(dim);
+        // pgvector HNSW 原生 vector 索引上限 2000 维：2048 维列建的是 halfvec
+        // 表达式索引（见迁移 m20261120_000001），查询侧同步 cast 才能命中索引。
+        let (dist_expr, _qcast) = if dim == 2048 {
+            (
+                format!("(c.{col}::halfvec({dim})) <=> ($1)::halfvec({dim})"),
+                "::halfvec(2048)",
+            )
+        } else {
+            (format!("c.{col} <=> $1"), "")
+        };
+        // 列名/距离表达式来自常量映射，非用户输入，无注入面。
+        let sql = format!(
+            r#"
             SELECT c.id AS chunk_id, c.kb_id, c.document_id, c.seq, c.content,
                    c.heading_path, d.title AS document_title,
-                   1 - (c.embedding <=> $1) AS score
+                   1 - ({dist_expr}) AS score
             FROM kb_chunks c
             JOIN kb_documents d ON d.id = c.document_id
+            JOIN kb k ON k.id = c.kb_id AND k.deleted_at IS NULL
             WHERE c.deleted_at IS NULL
               AND d.deleted_at IS NULL
               AND c.tenant_id = $2
               AND c.kb_id = ANY($3)
-              AND c.embedding IS NOT NULL
+              AND k.embedding_dim = $4
+              AND c.{col} IS NOT NULL
               AND d.status = 'ready'
               AND d.stale = false
-            ORDER BY c.embedding <=> $1
-            LIMIT $4
-        "#;
+            ORDER BY {dist_expr}
+            LIMIT $5
+        "#
+        );
         let stmt = Statement::from_sql_and_values(
             db.get_database_backend(),
             sql,
-            [qvec.into(), req.tenant_id.into(), req.kb_ids.clone().into(), (req.top_k as i64).into()],
+            [
+                qvec.into(),
+                req.tenant_id.into(),
+                req.kb_ids.clone().into(),
+                (dim as i32).into(),
+                (req.top_k as i64).into(),
+            ],
         );
         let rows = db.query_all_raw(stmt).await?;
         let mut hits = Vec::with_capacity(rows.len());

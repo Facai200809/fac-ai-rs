@@ -15,6 +15,9 @@ pub struct KbApiDTO {
     /// 绑定的 embedding 模型（模型库 llm_models.id；None = 用 [kb] 配置内联 provider）
     #[serde(default)]
     pub embedding_model_id: Option<SnowflakeId>,
+    /// 向量维度（一期支持 1024 / 2048；决定 kb_chunks 向量写入/检索列）
+    #[serde(default)]
+    pub embedding_dim: i32,
     pub created_at: i64,
     pub updated_at: i64,
 }

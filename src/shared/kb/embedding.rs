@@ -35,6 +35,10 @@ pub struct OpenAiCompatEmbedding {
 struct EmbeddingsRequest<'a> {
     model: &'a str,
     input: &'a [String],
+    /// 显式声明输出维度（OpenAI / 智谱等兼容端点支持；不支持的兼容服务端
+    /// 一般忽略未知字段）。智谱 Embedding-3 缺省输出 2048 维，必须带上此参数
+    /// 才能得到与模型库标注一致的维度。
+    dimensions: u32,
 }
 
 #[derive(Deserialize, Debug)]
@@ -72,6 +76,7 @@ impl EmbeddingProvider for OpenAiCompatEmbedding {
                 .json(&EmbeddingsRequest {
                     model: &self.model,
                     input: batch,
+                    dimensions: self.dim,
                 })
                 .timeout(std::time::Duration::from_secs(120))
                 .send()
@@ -111,15 +116,30 @@ impl EmbeddingProvider for OpenAiCompatEmbedding {
     }
 }
 
-/// 一期 embedding 维度约束（HNSW 索引按固定维度建列，见 ADR-064）。
-pub const KB_EMBEDDING_DIM: u32 = 1024;
+/// 一期支持的 embedding 维度集合（pgvector HNSW 要求固定维度列，每个支持的
+/// 维度在 kb_chunks 有对应向量列：1024 → `embedding`，2048 → `embedding_2048`，
+/// 见 ADR-064 修订 2026-11-20）。
+pub const KB_EMBEDDING_DIMS: [u32; 2] = [1024, 2048];
+
+/// 维度是否受支持。
+pub fn is_supported_dim(dim: u32) -> bool {
+    KB_EMBEDDING_DIMS.contains(&dim)
+}
+
+/// 维度对应的 kb_chunks 向量列名（raw SQL 写入/检索按此选列）。
+pub fn dim_column(dim: u32) -> &'static str {
+    match dim {
+        2048 => "embedding_2048",
+        _ => "embedding",
+    }
+}
 
 /// 解析某个知识库可用的 embedding provider（ADR-064 修订：模型统一纳管）。
 ///
 /// 优先级：
 /// 1. `kb_model_id = Some`：联表 `llm_models` ⋈ `llm_providers`，RSA 私钥解密
 ///    api-key（与 chat 端点同机制，密钥不落配置/日志），维度取模型库标注
-///    `embedding_dim`（必须 = [`KB_EMBEDDING_DIM`]，与向量列/HNSW 索引一致）；
+///    `embedding_dim`（必须 ∈ [`KB_EMBEDDING_DIMS`]，与向量列/HNSW 索引一致）；
 /// 2. `None`：回退 `[kb]` 配置段内联 provider（本地 Ollama/TEI 等免纳管场景）。
 pub async fn resolve_provider(
     db: &sea_orm::DatabaseConnection,
@@ -156,11 +176,11 @@ pub async fn resolve_provider(
             model.model_name
         ))?;
     let dim = u32::try_from(dim).map_err(|_| anyhow::anyhow!("embedding_dim 非法：{dim}"))?;
-    if dim != KB_EMBEDDING_DIM {
+    if !is_supported_dim(dim) {
         anyhow::bail!(
-            "模型 {} 的 embedding_dim={dim} 与一期向量列维度 {KB_EMBEDDING_DIM} 不一致，暂不支持（请选择 {} 维的 embedding 模型）",
+            "模型 {} 的 embedding_dim={dim} 暂不支持（一期支持 {} 维 embedding 模型）",
             model.model_name,
-            dim
+            KB_EMBEDDING_DIMS.map(|d| d.to_string()).join(" / ")
         );
     }
     let api_key = rsa_decrypt_private(&provider.api_key_ciphertext, private_key)
@@ -178,6 +198,13 @@ pub async fn resolve_provider(
 
 /// 从配置构建 provider（一期仅 openai-compat 一种）。
 pub fn from_config(cfg: &KbConfig) -> anyhow::Result<std::sync::Arc<dyn EmbeddingProvider>> {
+    if !is_supported_dim(cfg.embedding_dim) {
+        anyhow::bail!(
+            "[kb].embedding-dim={} 暂不支持（一期支持 {} 维）",
+            cfg.embedding_dim,
+            KB_EMBEDDING_DIMS.map(|d| d.to_string()).join(" / ")
+        );
+    }
     match cfg.embedding_provider.as_str() {
         "openai-compat" => Ok(std::sync::Arc::new(OpenAiCompatEmbedding {
             base_url: cfg.embedding_base_url.clone(),

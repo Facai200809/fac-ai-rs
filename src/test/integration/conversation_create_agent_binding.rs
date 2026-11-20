@@ -59,6 +59,7 @@ async fn make_state(cfg: &AppConfig) -> AppState {
         workspace_root: cfg.agent.workspace.clone(),
         llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
         external_auto_provision: false,
+        kb_default_dim: 1024,
     }
 }
 

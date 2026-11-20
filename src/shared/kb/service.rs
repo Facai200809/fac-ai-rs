@@ -15,6 +15,12 @@ pub struct KbService {
 }
 
 impl KbService {
+    /// 当前服务 embedding provider 的向量维度（知识库未绑定模型库模型时，
+    /// 回退 `[kb]` 内联 provider 的维度作为 kb.embedding_dim 缺省值）。
+    pub fn provider_dim(&self) -> u32 {
+        self.stage.dim()
+    }
+
     /// agent 可检索的知识库白名单（仅 enabled 且未软删的 binding）。
     pub async fn allowed_kb_ids(
         &self,

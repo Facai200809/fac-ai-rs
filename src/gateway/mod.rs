@@ -74,6 +74,9 @@ pub struct AppState {
     /// 只有 open 进程为配置值；其余进程恒 `false`——它们不承载开放通道，
     /// 该字段永不被读（`tenant_key_auth` 也不挂）。
     pub external_auto_provision: bool,
+    /// 知识库缺省向量维度（来自 `[kb].embedding-dim`；未配置 `[kb]` 段时 1024）。
+    /// 知识库未绑定模型库 embedding 模型时，kb.embedding_dim 取此值。
+    pub kb_default_dim: u32,
 }
 
 /// Gateway 服务启动入口（`fac gateway`，内网全量面）。
@@ -103,6 +106,7 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
             // 内网面不承载开放通道：该字段无消费点，恒 false
             external_auto_provision: false,
+            kb_default_dim: cfg.kb.as_ref().map(|k| k.embedding_dim).unwrap_or(1024),
         };
         let app = crate::gateway::router::build_router(state);
 
@@ -155,6 +159,8 @@ pub fn run_open(cfg: &AppConfig) -> anyhow::Result<()> {
             workspace_root: cfg.agent.workspace.clone(),
             llm_pubkey_pem: None,
             external_auto_provision,
+            // open 面不挂知识库管理路由，该字段不被读，给安全缺省值
+            kb_default_dim: 1024,
         };
         let app = crate::gateway::router::build_open_router(state);
 

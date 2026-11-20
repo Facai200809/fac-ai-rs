@@ -208,7 +208,7 @@ async fn process_document_inner(
 
     // ── 向量化 ──
     set_status(db, doc.id, kb_document::status::EMBEDDING).await?;
-    embed_chunks(db, provider.clone(), doc.id, &chunks).await?;
+    embed_chunks(db, provider.clone(), kb_row.embedding_dim, doc.id, &chunks).await?;
 
     // ── 完成 ──
     let now = base::now_millis();
@@ -247,12 +247,17 @@ async fn process_document_inner(
 pub async fn embed_chunks(
     db: &DatabaseConnection,
     provider: Arc<dyn EmbeddingProvider>,
+    kb_dim: i32,
     document_id: i64,
     chunks: &[Chunk],
 ) -> anyhow::Result<()> {
     if chunks.is_empty() {
         return Ok(());
     }
+    // 维度选列（ADR-064 修订 2026-11-20）：1024 → embedding，2048 → embedding_2048
+    //（列名来自常量映射，非用户输入）；换维度后旧列留旧值，检索按 kb.embedding_dim 选列。
+    let col = crate::shared::kb::embedding::dim_column(provider.dim());
+    debug_assert_eq!(col, crate::shared::kb::embedding::dim_column(kb_dim as u32));
     // 按 chunk.content 顺序批量 embed，再逐条回写（seq ↔ chunk 行按 seq 对齐）
     let texts: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
     let vectors = provider.embed(&texts).await?;
@@ -264,8 +269,10 @@ pub async fn embed_chunks(
         );
     }
     for (chunk, vec) in chunks.iter().zip(vectors) {
-        let sql = "UPDATE kb_chunks SET embedding = $1, updated_at = $2
-                   WHERE document_id = $3 AND seq = $4 AND deleted_at IS NULL";
+        let sql = format!(
+            "UPDATE kb_chunks SET {col} = $1, updated_at = $2
+             WHERE document_id = $3 AND seq = $4 AND deleted_at IS NULL"
+        );
         let stmt = Statement::from_sql_and_values(
             db.get_database_backend(),
             sql,

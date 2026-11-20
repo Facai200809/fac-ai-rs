@@ -718,6 +718,8 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 | POST | `/kb/create` | 需要 | 创建知识库（`name` 必填非空 ≤255 字符，`description` 可选），tenant 取自 auth |
 | GET | `/kb/list` | 需要 | 分页列表（`page` / `per_page`，按 `created_at` 倒序） |
 | GET | `/kb/{id}` | 需要 | 详情 |
+| PUT | `/kb/{id}` | 需要 | 更新知识库（`name` / `description` / `embedding_model_id` 缺省不更新；绑定模型标注维度须 ∈ {1024, 2048}，维度变化时存量文档自动标记 `stale` 待重建） |
+| GET | `/kb/embedding-models` | 需要 | 模型库候选 embedding 模型列表（`llm_models` 中标注 `embedding_dim` ∈ {1024, 2048} 的模型，供知识库绑定） |
 | DELETE | `/kb/{id}` | 需要 | 软删（级联软删 `kb_documents` / `kb_chunks` / `agent_kb_bindings`，检索侧即刻不可见） |
 | POST | `/kb/{id}/documents` | 需要 | 上传 markdown 文档（`title` / `content`）；标题含扩展名时仅接受 `.md` / `.markdown`（一期解析注册表同口径）；入 ingestion 队列（`status = uploaded`） |
 | GET | `/kb/{id}/documents` | 需要 | 文档列表（含 `status` / `chunk_count` / `error`，进度轮询用） |
