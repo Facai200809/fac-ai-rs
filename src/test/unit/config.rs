@@ -17,6 +17,7 @@ use crate::shared::config::loader::{
 /// 这里取“空 / 零”值仍视为合法配置。
 fn valid_config() -> AppConfig {
     AppConfig {
+        kb: None,
         system: SystemConfig {
             log_level: "info".into(),
             snowflake_machine_id: 1,

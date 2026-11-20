@@ -37,6 +37,7 @@ pub mod memory;
 
 /// 控制工具（finish / ask_user）
 pub mod control;
+pub mod kb_search;
 
 /// 注册全部内置工具到 Registry
 ///

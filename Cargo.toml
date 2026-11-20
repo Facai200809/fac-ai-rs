@@ -46,7 +46,10 @@ sea-orm = { version = "2.0.0", features = [
     "macros",
     "with-json",
     "postgres-array", # 启用 Vec<String> → text[] 映射（ADR-028 决策 2，conversations.artifact_paths）
+    "postgres-vector", # 启用 pgvector::Vector 映射（ADR-064，kb_chunks.embedding）
 ] }
+# pgvector Rust 类型（版本与 sea-orm 2.0 锁定的 0.4.x 对齐，勿单独升级）
+pgvector = "0.4"
 redis = { version = "1.4.1", features = ["tokio-comp"] }
 deadpool-redis = "0.23.0"
 

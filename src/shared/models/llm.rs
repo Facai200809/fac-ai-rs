@@ -43,6 +43,9 @@ pub mod llm_model {
         input_price: f64,
         /// 输出单价（元/M：每百万输出 token 的人民币单价；0.0 = 未定价，ADR-063）
         output_price: f64,
+        /// embedding 向量维度标注（仅 embedding 用途模型需要；一期要求 = 1024，
+        /// 与 kb_chunks.embedding 列维度一致，ADR-064 修订）；chat 模型为 NULL
+        embedding_dim: Option<i32>,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

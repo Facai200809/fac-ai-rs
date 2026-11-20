@@ -74,3 +74,17 @@ host = "<与内网进程相同的 Redis 主机>"
 port = 6379
 password = "<Redis 密码，可为空>"
 db = 0
+
+# ── 知识库（ADR-064，可选段）──
+# 不写本段 = 知识库能力关闭（agent 不装配 kb_search、worker 不跑 ingestion）。
+# open 进程不消费本段（仅 gateway / worker 需要）。
+[kb]
+enable = false                       # 总开关
+embedding-provider = "openai-compat" # 一期仅 OpenAI 兼容端点
+embedding-base-url = "https://api.openai.com/v1"
+embedding-api-key = ""
+embedding-model = "text-embedding-3-small"
+embedding-dim = 1536                 # 必须与模型输出一致
+search-top-k = 5
+chunk-max-chars = 1600
+chunk-overlap-chars = 200

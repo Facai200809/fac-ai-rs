@@ -45,6 +45,9 @@ pub mod m20261104_000001_llm_usage_records;
 pub mod m20261104_000002_model_pricing;
 pub mod m20261110_000001_ai_interaction_logs;
 pub mod m20261110_000002_retire_cost_usd;
+pub mod m20261118_000001_knowledge_base;
+pub mod m20261119_000001_kb_embedding_model;
+pub mod m20261120_000001_kb_dim2048;
 
 use sea_orm_migration::prelude::*;
 
@@ -84,6 +87,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261104_000002_model_pricing::Migration),
             Box::new(m20261110_000001_ai_interaction_logs::Migration),
             Box::new(m20261110_000002_retire_cost_usd::Migration),
+            Box::new(m20261118_000001_knowledge_base::Migration),
+            Box::new(m20261119_000001_kb_embedding_model::Migration),
+            Box::new(m20261120_000001_kb_dim2048::Migration),
         ]
     }
 }
