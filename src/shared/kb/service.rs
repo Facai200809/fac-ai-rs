@@ -9,9 +9,16 @@ use crate::shared::models::kb::agent_kb_binding;
 use crate::shared::kb::retrieval::{RetrievalStage, SearchHit};
 
 /// 知识库服务：门禁 + 检索入口。
+///
+/// 检索侧 provider 解析与 worker 同源（ADR-064 修订）：知识库绑定模型库模型时，
+/// 按绑定模型（RSA 解密 provider api-key）构造检索 embedding；未绑定时回退
+/// `[kb]` 内联 provider（`stage`）。
 pub struct KbService {
     pub db: DatabaseConnection,
+    /// 回退 stage：`[kb]` 配置段内联 provider（知识库未绑定模型库模型时使用）
     pub stage: std::sync::Arc<dyn RetrievalStage>,
+    kb_cfg: crate::shared::config::loader::KbConfig,
+    private_key_pem: Option<String>,
 }
 
 impl KbService {
@@ -68,6 +75,10 @@ impl KbService {
 
     /// agent 视角检索（门禁第 2 层总入口）：
     /// 白名单恒从 DB 读取，调用方无法指定或扩大检索范围。
+    ///
+    /// 按知识库逐个解析 embedding provider（与 worker ingestion 同源）：
+    /// 绑定模型库模型 → 用该模型检索；未绑定 → `[kb]` 内联 provider。
+    /// 单个知识库解析失败只跳过该库（warn），不拖垮整个检索。
     pub async fn search_for_agent(
         &self,
         tenant_id: i64,
@@ -79,13 +90,54 @@ impl KbService {
         if kb_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let req = crate::shared::kb::retrieval::SearchRequest {
-            tenant_id,
-            kb_ids,
-            query: query.to_string(),
-            top_k,
-        };
-        self.stage.search(&self.db, &req).await
+        let kbs = crate::shared::models::kb::kb::Entity::find()
+            .filter(crate::shared::models::kb::kb::Column::Id.is_in(kb_ids.clone()))
+            .filter(crate::shared::models::kb::kb::Column::DeletedAt.is_null())
+            .all(&self.db)
+            .await?;
+        let mut hits: Vec<SearchHit> = Vec::new();
+        for kb_row in kbs {
+            let stage = if kb_row.embedding_model_id.is_some() {
+                match crate::shared::kb::embedding::resolve_provider(
+                    &self.db,
+                    kb_row.embedding_model_id,
+                    &self.kb_cfg,
+                    self.private_key_pem.as_deref(),
+                )
+                .await
+                {
+                    Ok(p) => std::sync::Arc::new(
+                        crate::shared::kb::retrieval::VectorRetrievalStage { provider: p },
+                    )
+                        as std::sync::Arc<dyn RetrievalStage>,
+                    Err(e) => {
+                        tracing::warn!(
+                            kb_id = kb_row.id,
+                            error = %e,
+                            "kb_search 跳过：知识库绑定模型解析失败"
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                self.stage.clone()
+            };
+            let req = crate::shared::kb::retrieval::SearchRequest {
+                tenant_id,
+                kb_ids: vec![kb_row.id],
+                query: query.to_string(),
+                top_k,
+            };
+            match stage.search(&self.db, &req).await {
+                Ok(mut h) => hits.append(&mut h),
+                Err(e) => {
+                    tracing::warn!(kb_id = kb_row.id, error = %e, "kb_search 跳过：检索失败");
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        hits.truncate(top_k);
+        Ok(hits)
     }
 }
 
@@ -93,9 +145,13 @@ impl KbService {
 pub fn build_service(
     db: DatabaseConnection,
     provider: std::sync::Arc<dyn crate::shared::kb::embedding::EmbeddingProvider>,
+    kb_cfg: crate::shared::config::loader::KbConfig,
+    private_key_pem: Option<String>,
 ) -> anyhow::Result<KbService> {
     Ok(KbService {
         db,
         stage: std::sync::Arc::new(crate::shared::kb::retrieval::VectorRetrievalStage { provider }),
+        kb_cfg,
+        private_key_pem,
     })
 }

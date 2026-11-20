@@ -441,11 +441,14 @@ pub(crate) async fn assemble_kb_search(
     let kb_cfg = cfg
         .kb
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("[kb] 配置段缺失"))?;
-    let provider = crate::shared::kb::embedding::from_config(kb_cfg)?;
+        .ok_or_else(|| anyhow::anyhow!("[kb] 配置段缺失"))?
+        .clone();
+    let provider = crate::shared::kb::embedding::from_config(&kb_cfg)?;
     let service = std::sync::Arc::new(crate::shared::kb::service::build_service(
         db.clone(),
         provider,
+        kb_cfg.clone(),
+        cfg.llm.as_ref().and_then(|k| k.private_key_pem.clone()),
     )?);
     let allowed = service.allowed_kb_ids(tenant_id, agent_id).await?;
     if allowed.is_empty() {
