@@ -112,3 +112,123 @@ fn test_chunk_char_range_maps_back_to_source() {
         assert!(sliced.contains(&c.content) || c.content.contains(sliced.trim()));
     }
 }
+
+// ── ADR-065：RRF 融合 ──
+
+use crate::shared::kb::retrieval::{rrf_fuse, SearchHit};
+
+fn hit(id: i64, score: f64, channel: &str) -> SearchHit {
+    let (vector_score, keyword_score) = if channel == "v" { (Some(score), None) } else { (None, Some(score)) };
+    SearchHit {
+        kb_id: 1,
+        document_id: id,
+        chunk_id: id,
+        seq: 0,
+        content: format!("c{id}"),
+        heading_path: vec![],
+        document_title: format!("t{id}"),
+        score,
+        vector_score,
+        keyword_score,
+        fused_score: None,
+        rerank_score: None,
+    }
+}
+
+#[test]
+fn test_rrf_fuse_ranking_and_dedup() {
+    // 向量通道序：1,2,3；关键词通道序：3,4 —— chunk 3 双通道命中应排第一
+    let vec_ch = vec![hit(1, 0.9, "v"), hit(2, 0.8, "v"), hit(3, 0.7, "v")];
+    let kw_ch = vec![hit(3, 1.0, "k"), hit(4, 0.5, "k")];
+    let fused = rrf_fuse(&[vec_ch, kw_ch], 60);
+    assert_eq!(fused[0].chunk_id, 3, "双通道命中应居首：{fused:?}");
+    // 融合分 = 1/(60+3) + 1/(60+1)
+    let expect = 1.0 / 63.0 + 1.0 / 61.0;
+    assert!((fused[0].score - expect).abs() < 1e-12);
+    assert_eq!(fused[0].fused_score, Some(expect));
+    // 通道明细保留
+    assert!(fused[0].vector_score.is_some() && fused[0].keyword_score.is_some());
+    // 单通道命中按名次排在后面：1（向量第1）与 4（关键词第2）分值相同档位比较
+    assert_eq!(fused.len(), 4);
+}
+
+#[test]
+fn test_rrf_fuse_single_channel_fallback() {
+    let fused = rrf_fuse(&[vec![hit(7, 0.5, "v")]], 60);
+    assert_eq!(fused.len(), 1);
+    assert!((fused[0].score - 1.0 / 61.0).abs() < 1e-12);
+}
+
+// ── ADR-065：FTS 分词器（tokenizer）──
+
+use crate::shared::kb::tokenizer::{tokenize_for_fts, tokens_to_tsquery};
+
+#[test]
+fn test_tokenizer_cjk_bigram() {
+    assert_eq!(tokenize_for_fts("保障房建设"), "保障 障房 房建 建设");
+    assert_eq!(tokenize_for_fts("网"), "网");
+}
+
+#[test]
+fn test_tokenizer_mixed_text() {
+    assert_eq!(tokenize_for_fts("HNSW 索引与 ADR-064 决策"), "hnsw 索引 引与 adr 064 决策");
+}
+
+#[test]
+fn test_tokenizer_punctuation_and_blank() {
+    assert_eq!(tokenize_for_fts("你好，世界！Hello."), "你好 世界 hello");
+    assert_eq!(tokenize_for_fts("   \n\t"), "");
+}
+
+#[test]
+fn test_tsquery_join() {
+    assert_eq!(tokens_to_tsquery("保障 障房 房建 建设"), "保障 or 障房 or 房建 or 建设");
+    assert_eq!(tokens_to_tsquery(""), "");
+}
+
+// ── ADR-065：评测指标（kbval::metrics）──
+
+use crate::kbval::metrics::{mrr_at_k, ndcg_at_k, recall_at_k};
+
+#[test]
+fn test_recall_at_k() {
+    assert_eq!(recall_at_k(&[false, true, false, true], 2), 0.5);
+    assert_eq!(recall_at_k(&[false, false], 2), 0.0);
+    assert_eq!(recall_at_k(&[], 5), 0.0);
+    assert_eq!(recall_at_k(&[true], 5), 1.0);
+}
+
+#[test]
+fn test_mrr_at_k() {
+    assert_eq!(mrr_at_k(&[false, true], 2), 0.5);
+    assert_eq!(mrr_at_k(&[false, false], 10), 0.0);
+}
+
+#[test]
+fn test_ndcg_at_k() {
+    assert!((ndcg_at_k(&[1.0, 1.0, 0.0], 3) - 1.0).abs() < 1e-9);
+    assert!(ndcg_at_k(&[0.0, 1.0], 2) < 1.0);
+    assert_eq!(ndcg_at_k(&[0.0, 0.0], 2), 0.0);
+}
+
+// ── ADR-065：迁移回填分词与应用侧 tokenizer 同口径 ──
+
+#[test]
+fn test_migration_backfill_tokenizer_matches_shared() {
+    let cases = [
+        "保障房建设管理办法（试行）",
+        "HNSW 索引与 ADR-064 决策 v2",
+        "你好，世界！Hello. 123",
+        "Mixed 中英 text；num=42",
+        "   \n\t",
+        "",
+        "网",
+    ];
+    for c in cases {
+        assert_eq!(
+            crate::migration::m20261124_000001_kb_hybrid::tokenize_for_fts_backfill_for_test(c),
+            crate::shared::kb::tokenizer::tokenize_for_fts(c),
+            "口径不一致：{c}"
+        );
+    }
+}

@@ -11,8 +11,11 @@ pub mod chunker;
 pub mod embedding;
 pub mod kg;
 pub mod parser;
+pub mod pipeline;
+pub mod rerank;
 pub mod retrieval;
 pub mod service;
+pub mod tokenizer;
 
 /// 解析产物的统一 Markdown 中间格式（ADR-064 决策 2）。
 ///
