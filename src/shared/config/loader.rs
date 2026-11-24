@@ -579,6 +579,9 @@ impl AppConfig {
         "agent.mcp-max-servers",    // 0 = 不限制 MCP server 装配上限
         "agent.mcp-secret-key",     // 可为空（无加密密钥的 server 用 none 认证）
         "kb.embedding-api-key",     // 可为空（本地 Ollama/TEI 等端点免鉴权，ADR-064）
+        "kb.rerank-api-key",        // 可为空（rerank 缺省关闭，ADR-065）
+        "kb.rerank-base-url",       // 同上
+        "kb.rerank-model",          // 同上
         "llm.public-key-pem",       // [llm] 密钥按角色加载：gateway 持公钥，可空
         "llm.private-key-pem",      // [llm] 密钥按角色加载：agent/worker 持私钥，可空
     ];

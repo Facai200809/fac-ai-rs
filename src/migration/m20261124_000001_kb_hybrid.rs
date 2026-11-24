@@ -11,7 +11,6 @@
 
 use sea_orm::Statement;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_query::{Alias, Index};
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -37,11 +36,13 @@ impl MigrationTrait for Migration {
                  GENERATED ALWAYS AS (to_tsvector('simple', content_tokens)) STORED",
             )
             .await?;
-        let mut idx = Index::create().to_owned();
-        idx.name("idx_kb_chunks_tsv")
-            .table(Alias::new("kb_chunks"))
-            .col(Alias::new("content_tsv"));
-        manager.create_index(idx).await?;
+        // GIN 索引（原生 SQL：sea-query Index DSL 缺省 btree，tsvector 必须 GIN）
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "CREATE INDEX IF NOT EXISTS idx_kb_chunks_tsv ON kb_chunks USING GIN (content_tsv)",
+            )
+            .await?;
 
         // 存量回填（批处理按 id 分页，未回填行为空 tokens）
         let conn = manager.get_connection();
