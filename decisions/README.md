@@ -81,6 +81,7 @@
 | 062 | [AI 交互可观测日志底座](./062-interaction-observability-log.md) | Accepted | 2026-11-10 | 单表按元素记录每轮推理全要素，坐标可追溯不截断 |
 | 063 | [模型单价可配置（元/M）与计费拍照](./063-configurable-model-pricing.md) | Accepted | 2026-11-04 | llm_models 配置单价（元/M），cost_cny 唯一计费口径（退役 cost_usd） |
 | 064 | [知识库一期（pgvector+解析插件+流水线+门禁）](./064-knowledge-base-phase1.md) | Accepted | 2026-11-18 | pgvector 存储、markdown 解析插件、worker 自动流水线与三层门禁 |
+| 065 | [知识库检索质量二期（混合检索+RRF+rerank+验证模块）](./065-kb-retrieval-quality-phase2.md) | Accepted | 2026-11-24 | 向量+关键词双通道 RRF 融合、应用侧中文分词 FTS、可选 rerank provider、命中测试 API、kbval 独立验证模块与数据集评测 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

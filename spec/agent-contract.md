@@ -754,7 +754,7 @@ Phase 2 能力范围与事件变体不做决策的唯一索引为 `docs/design/a
 | `finish`           | control |      ✗      |       ✓       | 终止循环；summary 物化为独立 assistant text 消息并走 TEXT\_MESSAGE 三段式事件                                                                                                                                                                               |
 | `ask_user`         | control |      ✗      |       ✗       | 挂起循环，等待用户决策（见"工具挂起信号"）                                                                                                                                                                                                                   |
 | `activate_skill`   | skill   |      ✓      |     <br />    | catalog 非空时注册；`name` 参数 schema 用 enum 枚举全部技能名（防幻觉）；激活幂等只读                                                                                                                                                                                |
-| `kb_search`        | kb_search |      ✓      |     <br />    | 知识库检索（ADR-064）；**条件注册**：仅 `[kb] enable = true` 且该 agent 存在已关联并启用的知识库时装配（门禁第 1 层：未关联则工具不可见）；参数不暴露 `kb_id`——检索范围恒为装配时白名单；每次调用经 `KbService` 以 `agent_kb_bindings` 白名单校验（门禁第 2 层），检索 SQL 恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤（门禁第 3 层）；返回 hits 含 document_title / heading_path / content / score 供引用溯源 |
+| `kb_search`        | kb_search |      ✓      |     <br />    | 知识库检索（ADR-064）；**条件注册**：仅 `[kb] enable = true` 且该 agent 存在已关联并启用的知识库时装配（门禁第 1 层：未关联则工具不可见）；参数不暴露 `kb_id`——检索范围恒为装配时白名单；每次调用经 `KbService` 以 `agent_kb_bindings` 白名单校验（门禁第 2 层），检索 SQL 恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤（门禁第 3 层）；检索为混合形态（ADR-065）：向量 + 关键词双通道各 recall-n 召回 → RRF(k=60) 融合 → 可选 rerank 精排（`[kb] rerank-enable`，失败降级融合序）；返回 hits 含 document_title / heading_path / content / score（最终排序分：rerank 分或 RRF 融合分，越大越相关）及 vector_score / keyword_score / fused_score 通道明细，供引用溯源 |
 | `run_skill_script` | skill   |      ✗      |     <br />    | catalog 非空时注册；执行技能 `scripts/` 下捆绑脚本（`.py`/`.sh`/`.swift`，白名单技能名+文件名+命令）；结构化 argv 绝不拼 shell；`skills/` 目录只读，CWD 与产物落 workspace（ADR-035 三 MUST）；输出截断与落盘见"工具输出截断与落盘"                                                                                             |
 
 ### 工具输出截断与落盘
@@ -1200,6 +1200,9 @@ Agent 运行时依赖以下配置项（`config.toml` `[agent]` 段）：
 | `[kb] embedding-batch-size` | usize | 单次 embedding 请求批量（默认 32） |
 | `[kb] search-top-k` | usize | `kb_search` 默认返回条数（默认 5） |
 | `[kb] chunk-max-chars` / `chunk-overlap-chars` | usize | 切片目标长度 / 重叠（默认 1600 / 200） |
+| `[kb] recall-n` | usize | 混合检索每通道召回数（向量/关键词各取 N 后 RRF 融合，默认 50，ADR-065） |
+| `[kb] rerank-enable` | bool | rerank 精排开关（默认 false：仅 RRF 融合序，ADR-065） |
+| `[kb] rerank-base-url` / `rerank-api-key` / `rerank-model` | String | rerank 兼容端点（Jina/Cohere/BGE 兼容 `POST {base}/rerank`）；失败降级 RRF 序不阻断检索 |
 
 **门禁语义（行为契约级，ADR-064 决策 6，缺一不可）**：
 

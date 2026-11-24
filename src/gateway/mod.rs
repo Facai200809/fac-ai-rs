@@ -77,6 +77,9 @@ pub struct AppState {
     /// 知识库缺省向量维度（来自 `[kb].embedding-dim`；未配置 `[kb]` 段时 1024）。
     /// 知识库未绑定模型库 embedding 模型时，kb.embedding_dim 取此值。
     pub kb_default_dim: u32,
+    /// 知识库配置段（ADR-065：hit-test 命中测试 API 构造 KbService 用；
+    /// None = 未配置 `[kb]` 段，hit-test 返回配置缺失错误）。
+    pub kb_cfg: Option<crate::shared::config::loader::KbConfig>,
 }
 
 /// Gateway 服务启动入口（`fac gateway`，内网全量面）。
@@ -107,6 +110,7 @@ pub fn run(cfg: &AppConfig) -> anyhow::Result<()> {
             // 内网面不承载开放通道：该字段无消费点，恒 false
             external_auto_provision: false,
             kb_default_dim: cfg.kb.as_ref().map(|k| k.embedding_dim).unwrap_or(1024),
+            kb_cfg: cfg.kb.clone(),
         };
         let app = crate::gateway::router::build_router(state);
 
@@ -161,6 +165,8 @@ pub fn run_open(cfg: &AppConfig) -> anyhow::Result<()> {
             external_auto_provision,
             // open 面不挂知识库管理路由，该字段不被读，给安全缺省值
             kb_default_dim: 1024,
+            // open 面不挂 /kb 路由，hit-test 不暴露
+            kb_cfg: None,
         };
         let app = crate::gateway::router::build_open_router(state);
 

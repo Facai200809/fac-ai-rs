@@ -91,6 +91,9 @@ pub mod kb_chunk {
         /// 向量（pgvector vector(1024)，cosine 距离检索；None = 尚未向量化）
         #[sea_orm(column_type = "Vector(None)")]
         embedding: Option<pgvector::Vector>,
+        /// FTS tokens（空格分隔，ADR-065：应用侧分词，与 tokenizer::tokenize_for_fts 同口径；
+        /// content_tsv 生成列由 PG 维护，不入 Entity）
+        content_tokens: String,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

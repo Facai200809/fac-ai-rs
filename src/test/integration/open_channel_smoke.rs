@@ -91,6 +91,7 @@ async fn make_state(cfg: &AppConfig, auto_provision: bool) -> AppState {
         llm_pubkey_pem: cfg.llm.as_ref().and_then(|k| k.public_key_pem.clone()),
         external_auto_provision: auto_provision,
         kb_default_dim: 1024,
+        kb_cfg: None,
     }
 }
 

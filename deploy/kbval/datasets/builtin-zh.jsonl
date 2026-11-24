@@ -1,0 +1,51 @@
+// kind: corpus — 内置中文评测语料（ADR-065 决策 5）。18 篇独立短文档，title 即知识单元。
+// 覆盖主题：FacAI 项目工程事实（端口/配置/架构/工具/知识库），供精确关键词、
+// 编号、专名、同义改写四类 query 评测使用。
+{"kind":"corpus","title":"网关端口约定","content":"# 网关端口约定\n\nFacAI 内网 gateway 服务监听 8300 端口；公网开放网关 open-gateway 监听 8400 端口。开放网关只挂 /open/v1 开放子集，不承载管理面接口，也不持有内部签名密钥。生产环境 gateway 的 host 不得绑定 0.0.0.0，开放网关则必须绑定公网网卡地址。"}
+{"kind":"corpus","title":"知识库上传流程","content":"# 知识库上传流程\n\n用户在前端选择知识库并上传 markdown 文档，系统进入自动流水线：解析、切片、向量化依次执行，全部在后台 worker 中异步完成。文档状态依次经过 uploaded、parsing、chunking、embedding，最终到达 ready；任一步失败则置为 failed，可在前端重试。"}
+{"kind":"corpus","title":"知识库关联门禁","content":"# 知识库关联门禁\n\n知识库必须与智能体关联（agent_kb_binding）后才能被检索。门禁分三层落实：工具注册层，未关联的智能体工具列表中不存在 kb_search；服务层，检索范围恒以数据库中的绑定白名单为准，不信任调用方传入参数；存储层，检索 SQL 恒带 kb_id 与租户过滤。未关联的知识库绝不进入智能体上下文。"}
+{"kind":"corpus","title":"混合检索说明","content":"# 混合检索说明\n\nFacAI 知识库检索采用向量与关键词双通道召回，再以 RRF（Reciprocal Rank Fusion，k=60）融合排序。向量通道使用 pgvector 的 HNSW 索引按 cosine 相似度召回；关键词通道使用 PostgreSQL 全文检索，分词采用应用侧中文双字 bigram 方案，不依赖 zhparser 等数据库扩展。可选启用 rerank 交叉编码器对融合候选精排。"}
+{"kind":"corpus","title":"embedding 模型接入","content":"# embedding 模型接入\n\n知识库通过模型库（llm_models）绑定 embedding 模型，支持的向量维度为 1024 与 2048。embedding 请求使用 OpenAI 兼容的 /v1/embeddings 端点，显式携带 dimensions 参数；智谱 Embedding-3 缺省输出 2048 维，必须显式对齐。更换 embedding 模型后存量文档标记 stale，由 worker 复用 chunk 仅补跑向量化。"}
+{"kind":"corpus","title":"雪花 ID 生成","content":"# 雪花 ID 生成\n\n全库主键使用 rs-snowflake 生成。位布局为 last_time_millis 左移 22 位、machine 占 5 位、node 占 5 位、序号占 12 位。worker 进程的 node 偏移 +8，开放网关偏移 +16，保证共用数据库的进程之间 ID 永不碰撞；归一化采用模 32 运算防止配置值贴近上界时溢出。"}
+{"kind":"corpus","title":"MCP 扩展层","content":"# MCP 扩展层\n\nFacAI 通过 MCP（Model Context Protocol）扩展外部工具。传输支持 Streamable HTTP 与 SSE，rmcp 客户端负责工具发现与调用。工具在智能体会话初始化时按 agent 配置装配，未启用的 MCP server 不会出现在工具列表中。"}
+{"kind":"corpus","title":"会话停止机制","content":"# 会话停止机制\n\n智能体会话支持协作式停止：用户发起停止后，系统向 Redis 写入取消标志，运行中的推理循环在步骤边界检查标志并安全退出，已产生的部分产物被快照保留。停止不回滚已完成的工具调用，只截断后续步骤。"}
+{"kind":"corpus","title":"计费与用量","content":"# 计费与用量\n\n每轮推理落一行 usage 明细，记录 token 用量与模型，成本按模型单价（元/百万 token）计算，口径字段为 cost_cny，单位人民币。单价在 llm_models 上配置，计费时拍照留存，后续改价不影响历史明细。"}
+{"kind":"corpus","title":"解析插件设计","content":"# 解析插件设计\n\n文档解析器实现 DocumentParser trait，输出统一的 Markdown 中间格式。一期仅实现 MarkdownParser 透传加规范化；后续 PDF、DOCX、HTML 解析器按扩展名注册即可接入，切片、向量化、检索等下游环节零改动。复杂格式可由外部解析服务承担，Rust 侧只做 HTTP 适配。"}
+{"kind":"corpus","title":"切片策略","content":"# 切片策略\n\n知识库切片按 markdown 标题层级切 section，段内按段落边界细切，单块目标上限 1600 字符，相邻块重叠 200 字符。每块记录标题层级路径 heading_path 与在规范化文本中的字符区间，供引用溯源展示。末块过小时并入前一块避免碎片。"}
+{"kind":"corpus","title":"RRF 融合算法","content":"# RRF 融合算法\n\nRRF（Reciprocal Rank Fusion）对各召回通道按名次累加得分：score = Σ 1/(k+rank)，k 取 60，名次从 1 开始。它只依赖排名不依赖原始分数，避免了 cosine 相似度与 ts_rank_cd 量纲不可比的问题。k 在 1 到 100 之间对最终质量影响不大，工程上保持 60 即可。"}
+{"kind":"corpus","title":"评测指标口径","content":"# 评测指标口径\n\n知识库检索评测采用三个指标：Recall@K 衡量命中相关项占相关项总数的比例，是首要指标；MRR@K 取第一条命中排名的倒数；nDCG@K 按位置折损累加增益并与理想排序对比。三者均按 query 逐条计算后宏平均，评测必须复用生产检索路径，结果才可作为回归基线。"}
+{"kind":"corpus","title":"BEIR 评测集","content":"# BEIR 评测集\n\nBEIR 是检索评测基准集合，其中 SciFact 子集含 5183 篇文档与 300 条查询，NFCorpus 含 3633 篇文档与 323 条查询，均带分级相关性标注 qrels，规模适中适合做英文检索基线。中文场景可选用 CMRC 2018，其标注含答案及所在段落，可反推 chunk 级正例。"}
+{"kind":"corpus","title":"部署约束","content":"# 部署约束\n\nFacAI 部署要求 PostgreSQL 12 以上并安装 pgvector 扩展，向量列建 HNSW 索引；数据库迁移通过 fac migration 子命令执行，迁移历史记录在 _seaql_migrations 表。配置文件路径优先取环境变量 FACAI_CONFIG，缺省回退源码树内 config.toml。日志按 system.log_level 配置，dev 模式额外开启控制台输出。"}
+{"kind":"corpus","title":"工具超时与取消","content":"# 工具超时与取消\n\n智能体工具调用默认超时时间由 agent.tool-timeout-secs 配置控制。超时后工具被中断并返回错误信息给模型，会话继续运行；模型可决定重试或改用其他工具。工具调用次数受单轮 turn 预算约束，防止无限循环。"}
+{"kind":"corpus","title":"rerank 精排服务","content":"# rerank 精排服务\n\nrerank 使用交叉编码器对查询与候选文本逐一打分。Jina、Cohere 与 SiliconFlow 托管的 BGE 模型共用同一 API 形态：POST /rerank，请求体含 model、query、documents 与 top_n，返回 results 数组按 relevance_score 降序。rerank 失败时检索降级为融合排序，不阻断链路；缺省配置不启用。"}
+{"kind":"corpus","title":"多租户隔离","content":"# 多租户隔离\n\n全部业务表带 tenant_id 字段并在查询层强制过滤，资源详情按 id 加租户条件校验，跨租户访问统一表现为 404 不暴露存在性。知识库、文档、切片与智能体绑定关系均以租户为归属，租户校验在门禁之前执行。"}
+{"kind":"query","query":"内网网关监听哪个端口","relevant_titles":["网关端口约定"]}
+{"kind":"query","query":"open-gateway 用什么端口","relevant_titles":["网关端口约定"]}
+{"kind":"query","query":"开放网关会持有内部签名密钥吗","relevant_titles":["网关端口约定"]}
+{"kind":"query","query":"上传文档之后系统会做什么","relevant_titles":["知识库上传流程"]}
+{"kind":"query","query":"文档处理失败怎么办","relevant_titles":["知识库上传流程"]}
+{"kind":"query","query":"知识库是怎么跟智能体绑定的","relevant_titles":["知识库关联门禁"]}
+{"kind":"query","query":"agent 能检索没关联的知识库吗","relevant_titles":["知识库关联门禁"]}
+{"kind":"query","query":"门禁有哪几层","relevant_titles":["知识库关联门禁"]}
+{"kind":"query","query":"向量检索和关键词检索的结果怎么合并","relevant_titles":["混合检索说明","RRF 融合算法"]}
+{"kind":"query","query":"RRF 的 k 取多少","relevant_titles":["RRF 融合算法"]}
+{"kind":"query","query":"中文分词需要装 zhparser 吗","relevant_titles":["混合检索说明"]}
+{"kind":"query","query":"embedding 支持哪些维度","relevant_titles":["embedding 模型接入"]}
+{"kind":"query","query":"Embedding-3 输出多少维","relevant_titles":["embedding 模型接入"]}
+{"kind":"query","query":"换了 embedding 模型要重新处理文档吗","relevant_titles":["embedding 模型接入"]}
+{"kind":"query","query":"雪花 ID 怎么防止冲突","relevant_titles":["雪花 ID 生成"]}
+{"kind":"query","query":"worker 进程的 node 偏移量是多少","relevant_titles":["雪花 ID 生成"]}
+{"kind":"query","query":"外部工具通过什么协议接入","relevant_titles":["MCP 扩展层"]}
+{"kind":"query","query":"怎么停止一个正在运行的会话","relevant_titles":["会话停止机制"]}
+{"kind":"query","query":"token 费用怎么算","relevant_titles":["计费与用量"]}
+{"kind":"query","query":"cost_cny 是什么口径","relevant_titles":["计费与用量"]}
+{"kind":"query","query":"PDF 解析什么时候支持","relevant_titles":["解析插件设计"]}
+{"kind":"query","query":"chunk 最大多少字符","relevant_titles":["切片策略"]}
+{"kind":"query","query":"引用溯源靠什么实现","relevant_titles":["切片策略"]}
+{"kind":"query","query":"Recall@K 是什么意思","relevant_titles":["评测指标口径"]}
+{"kind":"query","query":"SciFact 数据集多大","relevant_titles":["BEIR 评测集"]}
+{"kind":"query","query":"中文评测可以用什么数据集","relevant_titles":["BEIR 评测集"]}
+{"kind":"query","query":"数据库要装什么扩展","relevant_titles":["部署约束"]}
+{"kind":"query","query":"工具调用超时怎么配置","relevant_titles":["工具超时与取消"]}
+{"kind":"query","query":"rerank 接口返回什么格式","relevant_titles":["rerank 精排服务"]}
+{"kind":"query","query":"跨租户访问资源会看到什么","relevant_titles":["多租户隔离"]}
