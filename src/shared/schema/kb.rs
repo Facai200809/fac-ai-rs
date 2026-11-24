@@ -1,7 +1,7 @@
 //! 知识库 API DTO（ADR-064）。
 
 use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 
 use crate::shared::schema::SnowflakeId;
 
@@ -100,4 +100,47 @@ pub struct KbBindingCreateRequest {
 
 fn default_true() -> bool {
     true
+}
+
+// ── 命中测试（ADR-065 决策 4：管理面，POST /kb/{id}/hit-test）──
+
+/// 命中测试请求（管理面调参/演示，不经 agent 绑定门禁）
+#[derive(Deserialize, ToSchema, Debug)]
+pub struct KbHitTestRequest {
+    pub query: String,
+    /// 返回条数（缺省 5，最大 50）
+    #[serde(default)]
+    pub top_k: Option<usize>,
+}
+
+/// 命中测试单条结果（附各通道分数明细）
+#[derive(Serialize, Deserialize, ToSchema, Debug, Clone)]
+pub struct KbHitTestHit {
+    pub document_id: SnowflakeId,
+    pub chunk_id: SnowflakeId,
+    pub seq: i32,
+    pub document_title: String,
+    pub heading_path: Vec<String>,
+    pub content: String,
+    /// 向量通道 cosine 相似度（未命中该通道为 null）
+    #[serde(default)]
+    pub vector_score: Option<f64>,
+    /// 关键词通道 ts_rank_cd（未命中该通道为 null）
+    #[serde(default)]
+    pub keyword_score: Option<f64>,
+    /// RRF 融合分
+    #[serde(default)]
+    pub fused_score: Option<f64>,
+    /// rerank 相关性分（未启用/未命中为 null）
+    #[serde(default)]
+    pub rerank_score: Option<f64>,
+    /// 最终排序分（融合=rerank 后），越大越相关
+    pub score: f64,
+}
+
+/// 命中测试响应
+#[derive(Serialize, Deserialize, ToSchema, Debug)]
+pub struct KbHitTestResponse {
+    pub kb_id: SnowflakeId,
+    pub hits: Vec<KbHitTestHit>,
 }

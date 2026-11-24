@@ -81,6 +81,21 @@ pub struct KbConfig {
     /// kb_search 默认返回条数
     #[serde(rename = "search-top-k", default = "default_search_top_k")]
     pub search_top_k: usize,
+    /// 混合检索每通道召回数（向量/关键词各取 N 后 RRF 融合，ADR-065）
+    #[serde(rename = "recall-n", default = "default_recall_n")]
+    pub recall_n: usize,
+    /// rerank 精排开关（缺省 false：仅 RRF 融合序，ADR-065 决策 3）
+    #[serde(rename = "rerank-enable", default)]
+    pub rerank_enable: bool,
+    /// rerank 兼容端点根地址（Jina/Cohere/BGE 兼容 /rerank）
+    #[serde(rename = "rerank-base-url", default)]
+    pub rerank_base_url: String,
+    /// rerank api-key
+    #[serde(rename = "rerank-api-key", default)]
+    pub rerank_api_key: String,
+    /// rerank 模型名
+    #[serde(rename = "rerank-model", default)]
+    pub rerank_model: String,
     /// 切片目标最大字符数
     #[serde(rename = "chunk-max-chars", default = "default_chunk_max_chars")]
     pub chunk_max_chars: usize,
@@ -103,6 +118,9 @@ fn default_embedding_batch_size() -> usize {
 }
 fn default_search_top_k() -> usize {
     5
+}
+fn default_recall_n() -> usize {
+    50
 }
 fn default_chunk_max_chars() -> usize {
     1600

@@ -42,6 +42,11 @@ pub enum Commands {
     Worker,
     /// 执行数据库迁移（版本化建表/改表）
     Migration,
+    /// 知识库检索验证（ADR-065）：smoke 冒烟 / eval 数据集评测
+    Kbval {
+        #[command(subcommand)]
+        command: crate::kbval::KbvalCommand,
+    },
     /// 后台用户管理（创建超级管理员等）
     Admin {
         #[command(subcommand)]
@@ -106,6 +111,7 @@ pub fn run(cfg: AppConfig, cli: Cli) -> anyhow::Result<()> {
         Commands::OpenGateway => open_gateway::run(&cfg),
         Commands::Worker => worker::run(&cfg),
         Commands::Migration => migration::run(&cfg),
+        Commands::Kbval { command } => crate::kbval::run(&cfg, command),
         Commands::Admin { command } => admin::run(command, &cfg),
         Commands::Test { command } => test::run(command),
         Commands::Skill { command } => skill::run(&cfg, skill::SkillArgs { command }),

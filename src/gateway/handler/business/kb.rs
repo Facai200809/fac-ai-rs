@@ -31,7 +31,8 @@ use crate::shared::schema::common::{PaginatedResult, Pagination};
 use crate::shared::kb::embedding::KB_EMBEDDING_DIMS;
 use crate::shared::schema::kb::{
     KbApiDTO, KbBindingCreateRequest, KbBindingDTO, KbCreateRequest, KbDocumentCreateRequest,
-    KbDocumentDTO, KbEmbeddingModelOption, KbUpdateRequest,
+    KbDocumentDTO, KbEmbeddingModelOption, KbHitTestHit, KbHitTestRequest, KbHitTestResponse,
+    KbUpdateRequest,
 };
 
 /// 一期上传扩展名白名单（markdown）
@@ -115,6 +116,12 @@ pub fn group() -> Namespace<AppState> {
             "POST",
             "标记文档待重建向量（stale=true，worker 复用 chunk 仅补跑 embedding 段）",
             |s, r| Box::pin(request_reembed(s, r)),
+        ))
+        .endpoint(Endpoint::new(
+            "/{id}/hit-test",
+            "POST",
+            "命中测试（管理面：对指定知识库执行混合检索，返回各通道分数明细，ADR-065；不要求 agent 关联）",
+            |s, r| Box::pin(hit_test(s, r)),
         ))
         .endpoint(Endpoint::new(
             "/{id}/agents",
@@ -622,6 +629,75 @@ async fn request_reembed(
 }
 
 // ── agent 关联 ──
+
+/// 命中测试（ADR-065 决策 4）：管理面混合检索，返回各通道分数明细。
+///
+/// 属知识库管理能力（调参/演示/评测对账），不做 agent 绑定校验；
+/// tenant 归属校验与其他 /kb 端点同口径（跨租户 404）。
+/// `[kb]` 段缺失或 embedding 均不可用时向量通道降级，仅关键词通道。
+async fn hit_test(
+    state: AppState,
+    req: Req<KbHitTestRequest, NoQuery>,
+) -> Result<KbHitTestResponse, ApiError> {
+    use crate::shared::kb::embedding::from_config;
+    use crate::shared::kb::service::build_service;
+
+    let auth = req.auth()?;
+    let path: IdPath = req.path()?;
+    let body = req.body();
+    let kb = load_kb(&state, auth.tenant_id, path.id).await?;
+
+    let query = body.query.trim().to_string();
+    if query.is_empty() {
+        return Err(ApiError::Validation("query 不能为空".into()));
+    }
+    let top_k = body.top_k.unwrap_or(5).clamp(1, 50);
+    let kb_cfg = state.kb_cfg.clone().ok_or_else(|| {
+        ApiError::Validation("未配置 [kb] 配置段，命中测试不可用".into())
+    })?;
+    // 内联 provider 仅作向量通道回退（未绑定模型库模型的知识库）；构造失败 → 仅关键词通道
+    let provider = from_config(&kb_cfg).ok();
+    if provider.is_none() {
+        tracing::warn!("hit-test 内联 embedding provider 构造失败，仅关键词通道");
+    }
+    // 管理面不持 RSA 私钥（ADR-033「能写不能读」）：绑定模型库模型的知识库在 hit-test
+    // 中无法解密 api-key，向量通道降级仅关键词通道（warn）；agent 侧 kb_search 不受影响。
+    let private_key_pem: Option<String> = None;
+    let recall_n = kb_cfg.recall_n.max(top_k).max(10);
+    let service = match provider {
+        Some(p) => build_service(state.db.clone(), p, kb_cfg, private_key_pem),
+        None => crate::shared::kb::service::build_service_with_stage(
+            state.db.clone(),
+            std::sync::Arc::new(crate::shared::kb::retrieval::NullRetrievalStage),
+            kb_cfg,
+            private_key_pem,
+        ),
+    }
+    .map_err(|e| ApiError::Internal(e.into()))?;
+    let hits = service
+        .hybrid_search_kb(&kb, auth.tenant_id, &query, recall_n, top_k)
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    Ok(KbHitTestResponse {
+        kb_id: kb.id.into(),
+        hits: hits
+            .into_iter()
+            .map(|h| KbHitTestHit {
+                document_id: h.document_id.into(),
+                chunk_id: h.chunk_id.into(),
+                seq: h.seq,
+                document_title: h.document_title,
+                heading_path: h.heading_path,
+                content: h.content,
+                vector_score: h.vector_score,
+                keyword_score: h.keyword_score,
+                fused_score: h.fused_score,
+                rerank_score: h.rerank_score,
+                score: h.score,
+            })
+            .collect(),
+    })
+}
 
 async fn list_bindings(
     state: AppState,

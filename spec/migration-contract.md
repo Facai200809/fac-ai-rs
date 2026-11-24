@@ -95,6 +95,8 @@ m{YYYYMMDD}_{6位序号}_{描述}.rs
 | m20261119_000001 | `m20261119_000001_kb_embedding_model.rs` | 增量：embedding 模型纳入平台模型库统一纳管（ADR-064 修订）——`kb` 增 `embedding_model_id BIGINT NULL`、`llm_models` 增 `embedding_dim INT NULL`；无新索引 |
 | m20261120_000001 | `m20261120_000001_kb_dim2048.rs` | 增量：embedding 维度扩展到 2048（ADR-064 修订 2026-11-20，智谱 Embedding-3 等）——`kb` 增 `embedding_dim INT NOT NULL DEFAULT 1024`；`kb_chunks` 增 `embedding_2048 vector(2048) NULL` + `idx_kb_chunks_hnsw_2048`（HNSW cosine，原生 SQL）；写入/检索按 `kb.embedding_dim` 选列 |
 
+| m20261124_000001 | `m20261124_000001_kb_hybrid.rs` | 增量：知识库检索质量二期（ADR-065）——`kb_chunks` 增 `content_tokens text NOT NULL DEFAULT ''`（应用侧分词 FTS tokens）与 `content_tsv tsvector`（生成列 `to_tsvector('simple', content_tokens) STORED`）+ `idx_kb_chunks_tsv`（GIN）；存量 chunk 批量回填 tokens（回填分词与 shared::kb::tokenizer 同口径，单测断言一致） |
+
 ### 初始迁移（m000001）覆盖范围
 
 - 全部 11 张表的 `CREATE TABLE`
