@@ -49,6 +49,7 @@ pub mod m20261118_000001_knowledge_base;
 pub mod m20261119_000001_kb_embedding_model;
 pub mod m20261120_000001_kb_dim2048;
 pub mod m20261124_000001_kb_hybrid;
+pub mod m20261125_000001_kb_kg;
 
 use sea_orm_migration::prelude::*;
 
@@ -92,6 +93,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000001_kb_embedding_model::Migration),
             Box::new(m20261120_000001_kb_dim2048::Migration),
             Box::new(m20261124_000001_kb_hybrid::Migration),
+            Box::new(m20261125_000001_kb_kg::Migration),
         ]
     }
 }

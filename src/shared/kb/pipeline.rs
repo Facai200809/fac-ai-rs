@@ -87,3 +87,33 @@ pub async fn embed_chunks(
     }
     Ok(())
 }
+
+/// KG 抽取段（ADR-067 决策 1/6）：chunk → LLM 实体/关系抽取 → 三表落库。
+///
+/// worker 与 kbval 共用入口。抽取前按 `kb_chunk_entities` 反查跳过已建图
+/// chunk（增量/重跑不重复付费）；失败 Err 上抛，由调用方决定降级语义
+///（worker：文档已 ready，仅图增强缺失，warn 不阻塞）。
+#[allow(clippy::too_many_arguments)]
+pub async fn extract_kg(
+    db: &DatabaseConnection,
+    extractor: &dyn crate::shared::kb::kg::KgExtractor,
+    provider: Arc<dyn EmbeddingProvider>,
+    kb_cfg: &crate::shared::config::loader::KbConfig,
+    tenant_id: i64,
+    kb_id: i64,
+    document_id: i64,
+    chunks: &[Chunk],
+) -> anyhow::Result<(usize, usize)> {
+    let results = extractor.extract(chunks).await?;
+    crate::shared::kb::kg_store::apply_extract(
+        db,
+        provider.as_ref(),
+        tenant_id,
+        kb_id,
+        document_id,
+        chunks,
+        &results,
+        kb_cfg.kg_similarity_threshold,
+    )
+    .await
+}

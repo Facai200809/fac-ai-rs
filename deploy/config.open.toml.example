@@ -93,3 +93,10 @@ rerank-enable = false                # rerank 精排（ADR-065，缺省关；失
 rerank-base-url = "https://api.jina.ai/v1"
 rerank-api-key = ""
 rerank-model = "jina-reranker-v2-base-multilingual"
+# KG 通道（ADR-067，缺省关：开启需 kb.kg_enabled=true 且以下配置齐全；失败自动降级双通道）
+kg-enable = false                     # 检索 KG 第三通道开关（查询期关键词提取 LLM）
+kg-base-url = "https://api.deepseek.com/v1"  # OpenAI 兼容 /chat/completions 根地址
+kg-api-key = ""
+kg-model = "deepseek-chat"            # 抽取/关键词提取模型（建议便宜小模型）
+kg-max-gleaning = 0                   # 抽取追问轮数（0 = 不追问）
+kg-similarity-threshold = 0.9         # 实体向量相似合并阈值

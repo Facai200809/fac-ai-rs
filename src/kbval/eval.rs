@@ -12,6 +12,7 @@ pub async fn run(
     dataset_path: &str,
     top_k: usize,
     no_vector: bool,
+    kg: bool,
     limit: Option<usize>,
     keep: bool,
 ) -> anyhow::Result<()> {
@@ -22,13 +23,13 @@ pub async fn run(
         None => ds.queries,
     };
     println!(
-        "▶ 数据集 {}：语料 {} 篇 / 评测 query {} 条（top_k={top_k}, no_vector={no_vector}）",
+        "▶ 数据集 {}：语料 {} 篇 / 评测 query {} 条（top_k={top_k}, no_vector={no_vector}, kg={kg}）",
         dataset_path,
         ds.corpus.len(),
         queries.len()
     );
 
-    let session = harness::create_temp_kb(cfg, "eval", no_vector).await?;
+    let session = harness::create_temp_kb_opts(cfg, "eval", no_vector, kg).await?;
     let result = eval_inner(&session, &ds.corpus, &queries, top_k).await;
     match (&result, keep) {
         (Err(_), true) => {

@@ -83,6 +83,7 @@
 | 064 | [知识库一期（pgvector+解析插件+流水线+门禁）](./064-knowledge-base-phase1.md) | Accepted | 2026-11-18 | pgvector 存储、markdown 解析插件、worker 自动流水线与三层门禁 |
 | 065 | [知识库检索质量二期（混合检索+RRF+rerank+验证模块）](./065-kb-retrieval-quality-phase2.md) | Accepted | 2026-11-24 | 向量+关键词双通道 RRF 融合、应用侧中文分词 FTS、可选 rerank provider、命中测试 API、kbval 独立验证模块与数据集评测 |
 | 066 | [管理面资源租户隔离](./066-admin-tenant-scope.md) | Accepted | 2026-11-12 | 管理面补租户过滤，TenantAdmin 仅管本租户普通用户（修订059决策4） |
+| 067 | [知识库三期（知识图谱抽取+图召回融合）](./067-kb-knowledge-graph-phase3.md) | Accepted | 2026-11-25 | LightRAG 式实体/关系抽取、PG 三表一体化、KG 第三通道参与 RRF、kbval 门禁与数据集验证 |
 
 ## 历史决策前身（docs/design/，不迁移）
 

@@ -2,7 +2,7 @@
 //!
 //! 解析插件（parser）→ 结构化切片（chunker）→ Embedding（embedding）→
 //! 检索（retrieval，含三层门禁的服务层封装 service）。
-//! 三期 KG 抽取器占位 trait 见 kg。
+//! 三期 KG 抽取与图存储见 kg / kg_store（ADR-067）。
 //!
 //! 依赖方向：本模块属 shared 层，只依赖 shared::models / shared::db / shared::config，
 //! 不引 agent / gateway / worker。
@@ -10,6 +10,7 @@
 pub mod chunker;
 pub mod embedding;
 pub mod kg;
+pub mod kg_store;
 pub mod parser;
 pub mod pipeline;
 pub mod rerank;
