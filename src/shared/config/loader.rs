@@ -609,6 +609,10 @@ impl AppConfig {
         "kb.rerank-api-key",        // 可为空（rerank 缺省关闭，ADR-065）
         "kb.rerank-base-url",       // 同上
         "kb.rerank-model",          // 同上
+        "kb.kg-api-key",            // 可为空（KG 缺省关闭，ADR-067；开启时校验由 from_config 兜底）
+        "kb.kg-base-url",           // 同上
+        "kb.kg-model",              // 同上
+        "kb.kg-max-gleaning",       // 0 = 不追问（合法缺省，ADR-067 决策 3）
         "llm.public-key-pem",       // [llm] 密钥按角色加载：gateway 持公钥，可空
         "llm.private-key-pem",      // [llm] 密钥按角色加载：agent/worker 持私钥，可空
     ];
