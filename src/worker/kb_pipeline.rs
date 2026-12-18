@@ -237,7 +237,85 @@ async fn process_document_inner(
         model = provider.model(),
         "kb 文档 ingestion 完成"
     );
+
+    // ── KG 抽取段（ADR-067，增强不依赖）：文档已 ready，抽取失败仅 warn 不回滚 ──
+    if kb_row.kg_enabled {
+        match crate::shared::kb::kg::from_config(kb_cfg) {
+            Some(extractor) => {
+                // 只抽未建图的 chunk（增量/重跑不重复付费）
+                let pending: Vec<Chunk> = pending_kg_chunks(db, doc.id, &chunks).await?;
+                if !pending.is_empty() {
+                    match crate::shared::kb::pipeline::extract_kg(
+                        db,
+                        &extractor,
+                        provider.clone(),
+                        kb_cfg,
+                        doc.tenant_id,
+                        doc.kb_id,
+                        doc.id,
+                        &pending,
+                    )
+                    .await
+                    {
+                        Ok((entities, relations)) => tracing::info!(
+                            document_id = doc.id,
+                            entities,
+                            relations,
+                            model = %extractor.model,
+                            "kb 文档 KG 抽取完成"
+                        ),
+                        Err(e) => tracing::warn!(
+                            document_id = doc.id,
+                            error = %e,
+                            "KG 抽取失败：文档已 ready，仅图增强缺失（可重跑补抽）"
+                        ),
+                    }
+                }
+            }
+            None => tracing::warn!(
+                kb_id = doc.kb_id,
+                "kb.kg_enabled=true 但 [kb] kg 模型未配置，跳过 KG 抽取"
+            ),
+        }
+    }
     Ok(())
+}
+
+/// 过滤出尚未建图的 chunk（kb_chunk_entities 无映射，ADR-067 抽取缓存语义）。
+async fn pending_kg_chunks(
+    db: &DatabaseConnection,
+    document_id: i64,
+    chunks: &[Chunk],
+) -> anyhow::Result<Vec<Chunk>> {
+    let rows = kb_chunk::Entity::find()
+        .filter(kb_chunk::Column::DocumentId.eq(document_id))
+        .filter(kb_chunk::Column::DeletedAt.is_null())
+        .all(db)
+        .await?;
+    let mut mapped: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    if !rows.is_empty() {
+        let ids: Vec<i64> = rows.iter().map(|c| c.id).collect();
+        use sea_orm::Statement;
+        let sql = "SELECT chunk_id FROM kb_chunk_entities
+                   WHERE deleted_at IS NULL AND chunk_id = ANY($1)";
+        let stmt = Statement::from_sql_and_values(db.get_database_backend(), sql, [ids.into()]);
+        for row in db.query_all_raw(stmt).await? {
+            let cid: i64 = row.try_get_by("chunk_id")?;
+            mapped.insert(cid);
+        }
+    }
+    let mut id_by_seq = std::collections::HashMap::new();
+    for c in &rows {
+        id_by_seq.insert(c.seq, c.id);
+    }
+    Ok(chunks
+        .iter()
+        .filter(|c| match id_by_seq.get(&c.seq) {
+            Some(id) => !mapped.contains(id),
+            None => true,
+        })
+        .cloned()
+        .collect())
 }
 
 /// 把新切片批量插入 kb_chunks（不含 embedding，由 embed 段回写）。

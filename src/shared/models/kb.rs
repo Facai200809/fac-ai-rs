@@ -25,6 +25,8 @@ pub mod kb {
         /// 向量维度（一期支持 1024 / 2048；绑定模型库模型时取模型标注维度，
         /// 未绑定时取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列）
         embedding_dim: i32,
+        /// KG 建图开关（ADR-067 决策 6，缺省 false：worker 不抽取、检索不含 KG 通道）
+        kg_enabled: bool,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -94,6 +96,84 @@ pub mod kb_chunk {
         /// FTS tokens（空格分隔，ADR-065：应用侧分词，与 tokenizer::tokenize_for_fts 同口径；
         /// content_tsv 生成列由 PG 维护，不入 Entity）
         content_tokens: String,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod kb_entity {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    // KG 实体（ADR-067）：跨 chunk 抽取 + 归一合并（name_norm 唯一约束 +
+    // 向量相似合并），向量列为名+类型 embedding（与 kb_chunks 同维度双列口径）。
+    entity_base_with_tenant!("kb_entities", {
+        /// FK → kb.id
+        kb_id: i64,
+        /// 规范名（prompt 要求全称优先）
+        name: String,
+        /// 归一键（trim + 小写 + 全角→半角），部分唯一索引 (kb_id, tenant_id, name_norm)
+        name_norm: String,
+        /// 实体类型（人物/组织/地点/时间/产品/概念/技术/其他）
+        entity_type: String,
+        /// 描述（合并时择长保留）
+        description: String,
+        /// 别名列表（text[]）
+        aliases: Vec<String>,
+        /// 名+类型向量（vector(1024)，HNSW cosine）
+        #[sea_orm(column_type = "Vector(None)")]
+        embedding: Option<pgvector::Vector>,
+        /// 名+类型向量（vector(2048)，halfvec 表达式索引）
+        #[sea_orm(column_type = "Vector(None)")]
+        embedding_2048: Option<pgvector::Vector>,
+        /// 产出向量的 embedding 模型名（换模型 → stale 重建同 kb_chunks 口径）
+        embedding_model: String,
+        /// 抽到次数（合并时累加）
+        weight: i32,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod kb_entity_relation {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    // KG 关系（ADR-067）：src/dst 实体对 + 类型唯一；keywords 为 global 主题关键词
+    //（high-level 检索载体），weight 为同对重复抽到次数。
+    entity_base_with_tenant!("kb_entity_relations", {
+        /// FK → kb.id
+        kb_id: i64,
+        /// FK → kb_entities.id（源实体）
+        src_entity_id: i64,
+        /// FK → kb_entities.id（目标实体）
+        dst_entity_id: i64,
+        /// 关系类型（中文短语）
+        relation_type: String,
+        /// 关系描述（中文短语）
+        description: String,
+        /// global keywords（text[]）
+        keywords: Vec<String>,
+        /// 抽到次数（合并时累加）
+        weight: i32,
+    });
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+}
+
+pub mod kb_chunk_entity {
+    use crate::shared::models::base::entity_base_with_tenant;
+
+    // chunk↔entity 映射（ADR-067，LightRAG source_id 语义）：检索命中实体后
+    // 经本表回链原文 chunk；(chunk_id, entity_id) 部分唯一。
+    entity_base_with_tenant!("kb_chunk_entities", {
+        /// FK → kb.id
+        kb_id: i64,
+        /// FK → kb_chunks.id
+        chunk_id: i64,
+        /// FK → kb_entities.id
+        entity_id: i64,
     });
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

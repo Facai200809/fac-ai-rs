@@ -134,6 +134,9 @@ pub struct KbHitTestHit {
     /// rerank 相关性分（未启用/未命中为 null）
     #[serde(default)]
     pub rerank_score: Option<f64>,
+    /// KG 通道命中分（ADR-067，未启用/未命中为 null）
+    #[serde(default)]
+    pub kg_score: Option<f64>,
     /// 最终排序分（融合=rerank 后），越大越相关
     pub score: f64,
 }

@@ -693,6 +693,7 @@ async fn hit_test(
                 keyword_score: h.keyword_score,
                 fused_score: h.fused_score,
                 rerank_score: h.rerank_score,
+                kg_score: h.kg_score,
                 score: h.score,
             })
             .collect(),

@@ -44,6 +44,8 @@ pub struct SearchHit {
     pub fused_score: Option<f64>,
     /// rerank 相关性分数（启用 rerank 时填充）
     pub rerank_score: Option<f64>,
+    /// KG 通道分数（命中实体向量相似度 best，ADR-067；其余通道 None）
+    pub kg_score: Option<f64>,
 }
 
 impl SearchHit {
@@ -67,6 +69,7 @@ impl SearchHit {
             keyword_score,
             fused_score: None,
             rerank_score: None,
+            kg_score: None,
         })
     }
 }
@@ -101,6 +104,9 @@ pub fn rrf_fuse(channels: &[Vec<SearchHit>], k: u32) -> Vec<SearchHit> {
             }
             if hit.keyword_score.is_some() {
                 entry.1.keyword_score = hit.keyword_score;
+            }
+            if hit.kg_score.is_some() {
+                entry.1.kg_score = hit.kg_score;
             }
         }
     }
@@ -282,6 +288,217 @@ impl RetrievalStage for NullRetrievalStage {
     }
     async fn search(&self, _db: &DatabaseConnection, _req: &SearchRequest) -> anyhow::Result<Vec<SearchHit>> {
         Ok(Vec::new())
+    }
+}
+
+/// KG 检索通道（ADR-067 决策 4）：local/global 关键词 → 实体向量匹配 →
+/// 一跳邻接 → kb_chunk_entities 回链 chunk。
+///
+/// 门禁口径与向量/关键词通道完全一致（kb_id 白名单 + tenant + ready + 非软删）。
+/// 失败语义：关键词提取失败 → Ok(vec![])（KG 通道跳过，检索退回双通道）；
+/// 表为空自然无命中。score/kg_score = 命中实体的 best cosine 相似度。
+pub struct KgRetrievalStage {
+    pub rewriter: std::sync::Arc<dyn crate::shared::kb::kg::KgQueryRewriter>,
+    pub provider: std::sync::Arc<dyn EmbeddingProvider>,
+}
+
+/// 单查询最大命中实体数（含一跳邻接扩展后的总量上限）
+const KG_MAX_ENTITIES: usize = 50;
+/// 每个查询关键词向量召回的实体数
+const KG_PER_KEYWORD_RECALL: usize = 20;
+
+#[async_trait::async_trait]
+impl RetrievalStage for KgRetrievalStage {
+    fn dim(&self) -> u32 {
+        self.provider.dim()
+    }
+
+    async fn search(
+        &self,
+        db: &DatabaseConnection,
+        req: &SearchRequest,
+    ) -> anyhow::Result<Vec<SearchHit>> {
+        if req.kb_ids.is_empty() || req.query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        // ① 关键词提取（失败 → 通道跳过，降级零差异）
+        let kws = self.rewriter.keywords(&req.query).await?;
+        let keywords = kws.all();
+        if keywords.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // ② 关键词向量化 + 实体向量匹配（dim 选列同向量通道口径）
+        let vectors = self.provider.embed(&keywords).await?;
+        let dim = self.provider.dim();
+        let col = super::embedding::dim_column(dim);
+        let dist_expr = if dim == 2048 {
+            format!("(e.{col}::halfvec({dim})) <=> ($1)::halfvec({dim})")
+        } else {
+            format!("e.{col} <=> $1")
+        };
+        // (entity_id, similarity) 合并去重取 best
+        let mut entity_scores: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
+        for qvec in vectors {
+            let qvec = pgvector::Vector::from(qvec);
+            let sql = format!(
+                r#"
+                SELECT e.id AS entity_id, 1 - ({dist_expr}) AS sim
+                FROM kb_entities e
+                WHERE e.deleted_at IS NULL
+                  AND e.kb_id = ANY($2)
+                  AND e.tenant_id = $3
+                  AND e.{col} IS NOT NULL
+                ORDER BY {dist_expr}
+                LIMIT $4
+            "#
+            );
+            let stmt = sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                sql,
+                [
+                    qvec.clone().into(),
+                    req.kb_ids.clone().into(),
+                    req.tenant_id.into(),
+                    (KG_PER_KEYWORD_RECALL as i64).into(),
+                ],
+            );
+            let rows = db.query_all_raw(stmt).await?;
+            for row in rows {
+                let id: i64 = row.try_get_by("entity_id")?;
+                let sim: f32 = row.try_get_by("sim")?;
+                let sim = sim as f64;
+                if sim > entity_scores.get(&id).copied().unwrap_or(0.0) {
+                    entity_scores.insert(id, sim);
+                }
+            }
+        }
+        if entity_scores.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // ③ 一跳邻接扩展（kb_entity_relations 自连接），邻接实体以较低权重并入：
+        //    sim_adj = 0.5 × 命中实体 best sim（信息弱于直接命中）
+        let entity_ids: Vec<i64> = {
+            let mut ids: Vec<i64> = entity_scores.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        let adj_sql = r#"
+            SELECT DISTINCT r.src_entity_id AS eid FROM kb_entity_relations r
+            WHERE r.deleted_at IS NULL AND r.kb_id = ANY($1) AND r.tenant_id = $2
+              AND r.dst_entity_id = ANY($3)
+            UNION
+            SELECT DISTINCT r.dst_entity_id FROM kb_entity_relations r
+            WHERE r.deleted_at IS NULL AND r.kb_id = ANY($1) AND r.tenant_id = $2
+              AND r.src_entity_id = ANY($3)
+        "#;
+        let adj_rows = db
+            .query_all_raw(sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                adj_sql,
+                [
+                    req.kb_ids.clone().into(),
+                    req.tenant_id.into(),
+                    entity_ids.clone().into(),
+                ],
+            ))
+            .await?;
+        for row in adj_rows {
+            let id: i64 = row.try_get_by("eid")?;
+            if !entity_scores.contains_key(&id) {
+                // 邻接实体 best sim 取其来源实体最大 sim 的一半
+                let inherited = entity_scores
+                    .values()
+                    .copied()
+                    .fold(0.0f64, f64::max)
+                    * 0.5;
+                entity_scores.insert(id, inherited);
+            }
+        }
+        // 截断总量上限（按 sim 降序保留 top）
+        let mut ranked: Vec<(i64, f64)> = entity_scores.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(KG_MAX_ENTITIES);
+        if ranked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let final_ids: Vec<i64> = ranked.iter().map(|(id, _)| *id).collect();
+
+        // ④ 回链 chunk（门禁口径与向量/关键词通道一致）
+        let sim_sql = r#"
+            SELECT c.id AS chunk_id, c.kb_id, c.document_id, c.seq, c.content,
+                   c.heading_path, d.title AS document_title, $4 AS sim
+            FROM kb_chunk_entities m
+            JOIN kb_chunks c ON c.id = m.chunk_id AND c.deleted_at IS NULL
+            JOIN kb_documents d ON d.id = c.document_id
+                 AND d.deleted_at IS NULL AND d.status = 'ready' AND d.stale = false
+            JOIN kb k ON k.id = c.kb_id AND k.deleted_at IS NULL
+            WHERE m.deleted_at IS NULL
+              AND m.kb_id = ANY($1)
+              AND m.tenant_id = $2
+              AND m.entity_id = ANY($3)
+        "#;
+        let rows = db
+            .query_all_raw(sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                sim_sql,
+                [
+                    req.kb_ids.clone().into(),
+                    req.tenant_id.into(),
+                    final_ids.clone().into(),
+                    0.0f64.into(),
+                ],
+            ))
+            .await?;
+        // chunk → best 实体 sim
+        let sim_by_entity: std::collections::HashMap<i64, f64> =
+            ranked.into_iter().collect();
+        // 实体 → chunk 映射（取每个 chunk 的 best sim）
+        let map_sql = r#"
+            SELECT chunk_id, entity_id FROM kb_chunk_entities
+            WHERE deleted_at IS NULL AND kb_id = ANY($1) AND tenant_id = $2
+              AND entity_id = ANY($3)
+        "#;
+        let map_rows = db
+            .query_all_raw(sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                map_sql,
+                [
+                    req.kb_ids.clone().into(),
+                    req.tenant_id.into(),
+                    final_ids.into(),
+                ],
+            ))
+            .await?;
+        let mut best_by_chunk: std::collections::HashMap<i64, f64> =
+            std::collections::HashMap::new();
+        for row in map_rows {
+            let chunk_id: i64 = row.try_get_by("chunk_id")?;
+            let entity_id: i64 = row.try_get_by("entity_id")?;
+            let sim = sim_by_entity.get(&entity_id).copied().unwrap_or(0.0);
+            if sim > best_by_chunk.get(&chunk_id).copied().unwrap_or(0.0) {
+                best_by_chunk.insert(chunk_id, sim);
+            }
+        }
+
+        let mut hits = Vec::with_capacity(rows.len());
+        for row in rows {
+            let chunk_id: i64 = row.try_get_by("chunk_id")?;
+            let Some(&sim) = best_by_chunk.get(&chunk_id) else {
+                continue;
+            };
+            let mut hit = SearchHit::from_row(&row, "sim", Channel::Vector)?;
+            // KG 通道分数归 kg_score，不污染 vector_score
+            hit.vector_score = None;
+            hit.keyword_score = None;
+            hit.kg_score = Some(sim);
+            hit.score = sim;
+            hits.push(hit);
+        }
+        hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        hits.truncate(req.top_k);
+        Ok(hits)
     }
 }
 

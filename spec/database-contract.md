@@ -190,10 +190,13 @@
 
 | 表名 | 类型 | 业务字段 |
 |------|------|----------|
-| `kb` | 多租户 | `name`（≤255）, `description`, `embedding_model_id`（FK 语义 → `llm_models.id`；NULL = 回退 `[kb]` 内联 provider）, `embedding_dim`（向量维度，一期支持 1024 / 2048；绑定模型取模型标注维度，未绑定取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列） —— 知识库 |
+| `kb` | 多租户 | `name`（≤255）, `description`, `embedding_model_id`（FK 语义 → `llm_models.id`；NULL = 回退 `[kb]` 内联 provider）, `embedding_dim`（向量维度，一期支持 1024 / 2048；绑定模型取模型标注维度，未绑定取 `[kb].embedding-dim`；决定 kb_chunks 向量写入/检索列）, `kg_enabled`（缺省 false：KG 建图与检索第三通道开关，ADR-067 决策 6） —— 知识库 |
 | `kb_documents` | 多租户 | `kb_id`（FK 语义 → `kb.id`，无显式外键）, `title`（≤512）, `content`（markdown 原文；一期上传即入库，二期其他格式解析后仍以 markdown 中间格式落此列）, `status`（uploaded / parsing / chunking / embedding / ready / failed，见下值域）, `error`（失败原因，可截断）, `embedding_model`（实际使用模型名，ready 回填）, `embedding_dim`（实际维度）, `chunk_count`, `stale`（embedding 模型变更待重建） —— ingestion 状态机主体 |
 | `kb_chunks` | 多租户 | `kb_id`（FK 语义 → `kb.id`；存储层隔离过滤列，恒出现在检索 WHERE）, `document_id`（FK 语义 → `kb_documents.id`）, `seq`（文档内序号，0 起）, `content`（chunk 原文）, `heading_path`（text[]，标题层级路径）, `char_start` / `char_end`（规范化文本中的字符区间，引用溯源）, `embedding`（pgvector `vector(1024)`，1024 维向量列）, `embedding_2048`（pgvector `vector(2048)`，2048 维向量列，ADR-064 修订 2026-11-20，智谱 Embedding-3 等）；写入/检索按 `kb.embedding_dim` 经 `dim_column` 选列（pgvector HNSW 要求固定维度，每维度一列），换模型走全量重建而非改列；也是三期 KG 抽取补跑的数据入口 |, `content_tokens`（空格分隔 FTS tokens，ADR-065：应用侧分词 `tokenizer::tokenize_for_fts`——CJK 双字 bigram + 拉丁/数字词元，与查询侧同一函数；不依赖 zhparser/pg_jieba 扩展）, `content_tsv`（tsvector 生成列 `GENERATED ALWAYS AS (to_tsvector('simple', content_tokens)) STORED`，由 PG 自动维护） —— 切片产物 + 向量 + 关键词索引；也是三期 KG 抽取补跑的数据入口 |
 | `agent_kb_bindings` | 多租户 | `agent_id`（FK 语义 → `agent_defs.id`）, `kb_id`（FK 语义 → `kb.id`）, `enabled`（false = 关联保留但不进检索白名单） —— agent ↔ 知识库关联；三层门禁的白名单事实源（ADR-064 决策 6） |
+| `kb_entities` | 多租户 | `kb_id`, `name`（规范名，全称优先）, `name_norm`（归一键：trim + 小写 + 全角→半角；部分唯一索引 (kb_id, tenant_id, name_norm)）, `entity_type`, `description`, `aliases`（text[]）, `embedding`（名+类型向量 vector(1024)）, `embedding_2048`（vector(2048)）, `embedding_model`, `weight`（抽到次数，合并累加） —— KG 实体（ADR-067，LightRAG 式抽取 + 归一合并） |
+| `kb_entity_relations` | 多租户 | `kb_id`, `src_entity_id` / `dst_entity_id`（FK 语义 → `kb_entities.id`；部分唯一 (kb_id, tenant_id, src, dst, relation_type)）, `relation_type`, `description`（中文短语）, `keywords`（text[]，global 主题关键词，high-level 检索载体）, `weight` —— KG 关系 |
+| `kb_chunk_entities` | 多租户 | `kb_id`, `chunk_id`（FK 语义 → `kb_chunks.id`）, `entity_id`（FK 语义 → `kb_entities.id`；部分唯一 (chunk_id, entity_id)） —— chunk↔entity 映射（LightRAG source_id 语义；非空即视为该 chunk 已建图，重跑跳过抽取） |
 
 **`kb_documents.status` 值域**：
 
@@ -204,7 +207,7 @@
 | `ready` | 就绪（可检索；`stale = true` 时待重建） |
 | `failed` | 失败（`error` 记原因，可 retry） |
 
-**索引**：`idx_kb_documents_kb(kb_id)`、`idx_kb_chunks_kb(kb_id)`、`idx_kb_chunks_doc(document_id)`、`idx_agent_kb_bindings_agent(agent_id, kb_id)`、`idx_kb_chunks_hnsw`（HNSW，`embedding vector_cosine_ops`，原生 SQL 创建）、`idx_kb_chunks_tsv`（GIN，`content_tsv`，ADR-065 关键词通道）。向量检索统一走原生 SQL：恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤、`deleted_at IS NULL`、仅 `status='ready' AND stale=false` 文档（存储层隔离，ADR-064 决策 6.3）。
+**索引**：`idx_kb_documents_kb(kb_id)`、`idx_kb_chunks_kb(kb_id)`、`idx_kb_chunks_doc(document_id)`、`idx_agent_kb_bindings_agent(agent_id, kb_id)`、`idx_kb_chunks_hnsw`（HNSW，`embedding vector_cosine_ops`，原生 SQL 创建）、`idx_kb_chunks_tsv`（GIN，`content_tsv`，ADR-065 关键词通道）、`uq_kb_entities_norm` / `uq_kb_entity_relations` / `uq_kb_chunk_entities`（部分唯一，ADR-067）、`idx_kb_entities_hnsw`（HNSW vector_cosine_ops）与 `idx_kb_entities_hnsw_2048`（halfvec 表达式）、`idx_kb_rel_src` / `idx_kb_rel_dst` / `idx_kb_chunk_entities_kb` / `idx_kb_chunk_entities_doc`。向量检索统一走原生 SQL：恒带 `kb_id = ANY(白名单)` + `tenant_id` 过滤、`deleted_at IS NULL`、仅 `status='ready' AND stale=false` 文档（存储层隔离，ADR-064 决策 6.3）。
 
 ### llm 模块
 

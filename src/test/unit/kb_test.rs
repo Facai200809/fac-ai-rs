@@ -132,6 +132,7 @@ fn hit(id: i64, score: f64, channel: &str) -> SearchHit {
         keyword_score,
         fused_score: None,
         rerank_score: None,
+        kg_score: None,
     }
 }
 
@@ -231,4 +232,67 @@ fn test_migration_backfill_tokenizer_matches_shared() {
             "口径不一致：{c}"
         );
     }
+}
+
+use crate::shared::kb::kg::{merge_extract_result, normalize_name, parse_loose_json, KgEntity, KgExtractResult, KgRelation};
+
+// ── KG 抽取归一/解析/合并（ADR-067，从 shared::kb::kg 内联迁出，test-rule §1）──
+
+#[test]
+fn normalize_name_fullwidth_and_case() {
+    assert_eq!(normalize_name("Ｈｕａｗｅｉ "), "huawei");
+    assert_eq!(normalize_name("华为（ＡＢＣ）"), "华为(abc)");
+    assert_eq!(normalize_name("  A  B "), "a b");
+}
+
+#[test]
+fn parse_loose_json_strips_fence_and_prefix() {
+    #[derive(serde::Deserialize)]
+    struct R {
+        v: i32,
+    }
+    let r: R = parse_loose_json("```json\n{\"v\": 1}\n```").unwrap();
+    assert_eq!(r.v, 1);
+    let r: R = parse_loose_json("结果如下：{\"v\": 2}").unwrap();
+    assert_eq!(r.v, 2);
+}
+
+#[test]
+fn merge_dedups_entities_and_relations() {
+    let mut base = KgExtractResult {
+        entities: vec![KgEntity {
+            name: "华为技术有限公司".into(),
+            aliases: vec!["华为".into()],
+            entity_type: "组织".into(),
+            description: "通信设备公司".into(),
+        }],
+        relations: vec![KgRelation {
+            src_name: "华为".into(),
+            dst_name: "鸿蒙".into(),
+            relation_type: "研发".into(),
+            description: "d".into(),
+            keywords: vec!["操作系统".into()],
+        }],
+    };
+    merge_extract_result(
+        &mut base,
+        KgExtractResult {
+            entities: vec![KgEntity {
+                name: "华为技术有限公司".into(),
+                aliases: vec!["HUAWEI".into()],
+                entity_type: "组织".into(),
+                description: "".into(),
+            }],
+            relations: vec![KgRelation {
+                src_name: "华为".into(),
+                dst_name: "鸿蒙".into(),
+                relation_type: "研发".into(),
+                description: "d".into(),
+                keywords: vec![],
+            }],
+        },
+    );
+    assert_eq!(base.entities.len(), 1);
+    assert_eq!(base.entities[0].aliases.len(), 2);
+    assert_eq!(base.relations.len(), 1);
 }

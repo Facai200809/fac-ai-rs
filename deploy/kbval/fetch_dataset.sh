@@ -4,6 +4,7 @@
 # 用法：
 #   bash deploy/kbval/fetch_dataset.sh scifact [N]     # BEIR SciFact（英文，5183 docs / 300 q）
 #   bash deploy/kbval/fetch_dataset.sh nfcorpus [N]    # BEIR NFCorpus（英文，3633 docs / 323 q）
+#   bash deploy/kbval/fetch_dataset.sh hotpotqa [N]    # BEIR HotpotQA 多跳（ADR-067 KG 通道评测，90519 docs / 7405 q；建议 N<=100）
 #
 # 依赖：python3 + huggingface_hub（pip install huggingface_hub）。下载后转换为
 # kbval JSONL 格式输出到 deploy/kbval/datasets/<name>.jsonl，之后：
@@ -19,7 +20,8 @@ mkdir -p "$OUT_DIR"
 case "$NAME" in
   scifact)  REPO="BeIR/scifact";  CORPUS_FILE="corpus.jsonl"; QRELS="qrels/test.tsv" ;;
   nfcorpus) REPO="BeIR/nfcorpus"; CORPUS_FILE="corpus.jsonl"; QRELS="qrels/test.tsv" ;;
-  *) echo "未知数据集：$NAME（支持 scifact / nfcorpus）" >&2; exit 1 ;;
+  hotpotqa) REPO="BeIR/hotpotqa"; CORPUS_FILE="corpus.jsonl"; QRELS="qrels/test.tsv" ;;
+  *) echo "未知数据集：$NAME（支持 scifact / nfcorpus / hotpotqa）" >&2; exit 1 ;;
 esac
 
 python3 - "$REPO" "$CORPUS_FILE" "$QRELS" "$LIMIT_Q" "$OUT_DIR/$NAME.jsonl" <<'PY'

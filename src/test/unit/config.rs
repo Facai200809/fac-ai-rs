@@ -511,6 +511,82 @@ db = 0
 }
 
 #[test]
+fn kb_kg字段缺省关闭时豁免校验() {
+    // ADR-067：kg 缺省关闭，kg-api-key/base-url/model 空串与 kg-max-gleaning=0
+    // 均为合法缺省，不参与通用非空/非零校验（开启时由 kg::from_config 兜底校验）
+    let toml_str = r#"
+[system]
+log-level = "info"
+snowflake-machine-id = 1
+snowflake-node-id = 1
+mode = "dev"
+
+[gateway]
+host = "0.0.0.0"
+port = 8080
+jwt-secret = "s"
+jwt-exp-hours = 24
+
+[agent]
+mcp-enable = true
+skill-enable = true
+a2a-enable = true
+workspace = "./workspace"
+deno-path = "deno"
+max-turns = 50
+max-cost-cny = 5.0
+tool-timeout-secs = 30
+compaction-threshold = 400000
+max-warm-records = 10
+tool-output-max-bytes = 51200
+
+[worker]
+max-concurrency = 10
+
+[database]
+driver = "postgres"
+host = "localhost"
+port = 5432
+username = "postgres"
+password = "postgres"
+db = "facai"
+max-connections = 10
+
+[redis]
+host = "localhost"
+port = 6379
+password = ""
+db = 0
+
+[kb]
+enable = false
+embedding-provider = "openai-compat"
+embedding-base-url = "http://localhost:1234/v1"
+embedding-api-key = ""
+embedding-model = "bge-m3"
+embedding-dim = 1024
+embedding-batch-size = 16
+search-top-k = 5
+recall-n = 50
+chunk-max-chars = 1600
+chunk-overlap-chars = 200
+rerank-enable = false
+rerank-base-url = ""
+rerank-api-key = ""
+rerank-model = ""
+kg-enable = false
+kg-base-url = ""
+kg-api-key = ""
+kg-model = ""
+kg-max-gleaning = 0
+kg-similarity-threshold = 0.9
+"#;
+    let cfg = crate::shared::config::loader::AppConfig::from_toml_str(toml_str).unwrap();
+    assert!(cfg.kb.is_some());
+    assert!(cfg.collect_errors().is_empty());
+}
+
+#[test]
 fn skill_max_catalog为零时豁免校验() {
     let mut cfg = valid_config();
     // 0 = 不限制 catalog 上限（豁免名单，不参与"必须大于 0"校验）

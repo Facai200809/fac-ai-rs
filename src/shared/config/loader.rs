@@ -102,6 +102,27 @@ pub struct KbConfig {
     /// 切片重叠字符数
     #[serde(rename = "chunk-overlap-chars", default = "default_chunk_overlap_chars")]
     pub chunk_overlap_chars: usize,
+    /// KG 通道开关（ADR-067，缺省 false：检索不含 KG 通道，与 rerank 同策略）
+    #[serde(rename = "kg-enable", default)]
+    pub kg_enable: bool,
+    /// KG 抽取/关键词提取用的 OpenAI 兼容 chat 模型名（建议便宜小模型）
+    #[serde(rename = "kg-model", default)]
+    pub kg_model: String,
+    /// KG chat 端点根地址（OpenAI 兼容 /chat/completions）
+    #[serde(rename = "kg-base-url", default)]
+    pub kg_base_url: String,
+    /// KG chat 端点 api-key（本地端点可空）
+    #[serde(rename = "kg-api-key", default)]
+    pub kg_api_key: String,
+    /// 抽取 gleaning 追问轮数（0 = 不追问，ADR-067 决策 3）
+    #[serde(rename = "kg-max-gleaning", default = "default_kg_max_gleaning")]
+    pub kg_max_gleaning: u32,
+    /// 实体向量相似合并阈值（同类型 cosine >= 阈值合并，ADR-067 决策 3）
+    #[serde(
+        rename = "kg-similarity-threshold",
+        default = "default_kg_similarity_threshold"
+    )]
+    pub kg_similarity_threshold: f32,
 }
 
 fn default_embedding_provider() -> String {
@@ -124,6 +145,12 @@ fn default_recall_n() -> usize {
 }
 fn default_chunk_max_chars() -> usize {
     1600
+}
+fn default_kg_max_gleaning() -> u32 {
+    0
+}
+fn default_kg_similarity_threshold() -> f32 {
+    0.9
 }
 fn default_chunk_overlap_chars() -> usize {
     200
@@ -582,6 +609,10 @@ impl AppConfig {
         "kb.rerank-api-key",        // 可为空（rerank 缺省关闭，ADR-065）
         "kb.rerank-base-url",       // 同上
         "kb.rerank-model",          // 同上
+        "kb.kg-api-key",            // 可为空（KG 缺省关闭，ADR-067；开启时校验由 from_config 兜底）
+        "kb.kg-base-url",           // 同上
+        "kb.kg-model",              // 同上
+        "kb.kg-max-gleaning",       // 0 = 不追问（合法缺省，ADR-067 决策 3）
         "llm.public-key-pem",       // [llm] 密钥按角色加载：gateway 持公钥，可空
         "llm.private-key-pem",      // [llm] 密钥按角色加载：agent/worker 持私钥，可空
     ];

@@ -728,7 +728,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 | DELETE | `/kb/{id}/documents/{doc_id}` | 需要 | 软删文档与其 chunks |
 | POST | `/kb/{id}/documents/{doc_id}/retry` | 需要 | 重试失败文档（仅 `failed` → `uploaded`，worker 重新入队） |
 | POST | `/kb/{id}/documents/{doc_id}/re-embed` | 需要 | 标记待重建向量（仅 `ready` → `stale = true`，worker 复用 chunk 仅补跑 embedding 段） |
-| POST | `/kb/{id}/hit-test` | 需要 | 命中测试（ADR-065）：对指定知识库执行混合检索（双通道召回 + RRF 融合 + 可选 rerank），返回 hits 附各通道分数明细（`vector_score` / `keyword_score` / `fused_score` / `rerank_score` / `score`）；管理面调参/评测对账用，不做 agent 绑定校验（tenant 归属校验同口径，跨租户 404）。`query` 必填非空，`top_k` 缺省 5、上限 50 |
+| POST | `/kb/{id}/hit-test` | 需要 | 命中测试（ADR-065）：对指定知识库执行混合检索（双通道召回 + RRF 融合 + 可选 rerank），返回 hits 附各通道分数明细（`vector_score` / `keyword_score` / `fused_score` / `rerank_score` / `kg_score`（ADR-067 KG 通道，未启用/未命中 null）/ `score`）；管理面调参/评测对账用，不做 agent 绑定校验（tenant 归属校验同口径，跨租户 404）。`query` 必填非空，`top_k` 缺省 5、上限 50 |
 | GET | `/kb/{id}/agents` | 需要 | 查询关联该知识库的 agent 绑定列表 |
 | POST | `/kb/{id}/agents` | 需要 | 绑定 agent（幂等；`agent_id` + `enabled` 开关） |
 | DELETE | `/kb/{id}/agents/{agent_id}` | 需要 | 解绑 agent（白名单即刻收窄） |

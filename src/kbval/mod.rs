@@ -13,6 +13,7 @@ pub mod dataset;
 pub mod eval;
 pub mod harness;
 pub mod metrics;
+pub mod kg_smoke;
 pub mod smoke;
 
 use clap::Subcommand;
@@ -26,11 +27,20 @@ pub enum KbvalCommand {
         #[arg(long)]
         keep: bool,
     },
+    /// KG 冒烟：临时 kb（kg_enabled）+ 内联 ingestion 含 KG 抽取 + 三表与通道断言
+    KgSmoke {
+        /// 结束后保留临时 kb（调试用，缺省清理）
+        #[arg(long)]
+        keep: bool,
+    },
     /// 数据集评测：JSONL（corpus/query 行）跑生产检索路径输出指标
     Eval {
         /// 数据集路径（deploy/kbval/datasets/*.jsonl）
         #[arg(long)]
         dataset: String,
+        /// 启用 KG 通道（ADR-067：开/关对比评测；需 [kb] kg 配置齐全）
+        #[arg(long, default_value_t = false)]
+        kg: bool,
         /// 返回条数 K
         #[arg(long, default_value_t = 10)]
         top_k: usize,
@@ -52,14 +62,16 @@ pub fn run(cfg: &crate::shared::config::loader::AppConfig, cmd: KbvalCommand) ->
     rt.block_on(async move {
         match cmd {
             KbvalCommand::Smoke { keep } => smoke::run(cfg, keep).await,
+            KbvalCommand::KgSmoke { keep } => kg_smoke::run(cfg, keep).await,
             KbvalCommand::Eval {
                 dataset,
                 top_k,
                 no_vector,
+                kg,
                 limit,
                 keep,
             } => {
-                eval::run(cfg, &dataset, top_k, no_vector, limit, keep).await
+                eval::run(cfg, &dataset, top_k, no_vector, kg, limit, keep).await
             }
         }
     })

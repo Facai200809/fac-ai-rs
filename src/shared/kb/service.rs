@@ -26,6 +26,10 @@ pub struct KbService {
     private_key_pem: Option<String>,
     /// rerank provider（rerank-enable=false 或未配置 → None/Noop，仅 RRF 序）
     reranker: Option<std::sync::Arc<dyn RerankProvider>>,
+    /// KG 查询关键词提取器（ADR-067：`[kb] kg-enable` + 模型配置齐全才 Some）
+    kg_rewriter: Option<std::sync::Arc<dyn crate::shared::kb::kg::KgQueryRewriter>>,
+    /// 回退 embedding provider（KG 通道在未绑定模型库的知识库上复用）
+    fallback_provider: Option<std::sync::Arc<dyn crate::shared::kb::embedding::EmbeddingProvider>>,
 }
 
 impl KbService {
@@ -178,6 +182,25 @@ impl KbService {
                 }
             }
         }
+        // KG 通道（ADR-067）：kb 级开启 + 配置齐全 + embedding provider 可用才参与；
+        // 任一失败降级（warn + 跳过），不影响其余通道（纯增强，降级零差异）
+        if kb_row.kg_enabled {
+            if let Some(rewriter) = &self.kg_rewriter {
+                let kg_provider = self.kg_embedding_provider(kb_row).await;
+                if let Some(provider) = kg_provider {
+                    let kg_stage = crate::shared::kb::retrieval::KgRetrievalStage {
+                        rewriter: rewriter.clone(),
+                        provider,
+                    };
+                    match kg_stage.search(&self.db, &req).await {
+                        Ok(h) => channels.push(h),
+                        Err(e) => {
+                            tracing::warn!(kb_id = kb_row.id, error = %e, "KG 通道检索失败，降级");
+                        }
+                    }
+                }
+            }
+        }
         if channels.is_empty() {
             return Ok(Vec::new());
         }
@@ -211,6 +234,33 @@ impl KbService {
         hits.truncate(top_k);
         Ok(hits)
     }
+
+    /// KG 通道的 embedding provider（与向量通道同源解析）：
+    /// 绑定模型库模型 → resolve_provider；未绑定 → `[kb]` 内联回退 provider。
+    /// 解析失败 → None（KG 通道跳过，warn）。
+    async fn kg_embedding_provider(
+        &self,
+        kb_row: &crate::shared::models::kb::kb::Model,
+    ) -> Option<std::sync::Arc<dyn crate::shared::kb::embedding::EmbeddingProvider>> {
+        if kb_row.embedding_model_id.is_some() {
+            match crate::shared::kb::embedding::resolve_provider(
+                &self.db,
+                kb_row.embedding_model_id,
+                &self.kb_cfg,
+                self.private_key_pem.as_deref(),
+            )
+            .await
+            {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    tracing::warn!(kb_id = kb_row.id, error = %e, "KG 通道 embedding 解析失败，降级");
+                    None
+                }
+            }
+        } else {
+            self.fallback_provider.clone()
+        }
+    }
 }
 
 /// 从配置构建 KbService（provider + 向量检索 stage + 可选 rerank provider）。
@@ -236,15 +286,23 @@ pub fn build_service(
         };
     Ok(KbService {
         db,
-        stage: std::sync::Arc::new(crate::shared::kb::retrieval::VectorRetrievalStage { provider }),
-        kb_cfg,
+        stage: std::sync::Arc::new(crate::shared::kb::retrieval::VectorRetrievalStage {
+            provider: provider.clone(),
+        }),
+        kb_cfg: kb_cfg.clone(),
         private_key_pem,
         reranker,
+        kg_rewriter: crate::shared::kb::kg::from_config(&kb_cfg)
+            .map(|c| std::sync::Arc::new(c) as std::sync::Arc<dyn crate::shared::kb::kg::KgQueryRewriter>),
+        fallback_provider: Some(provider),
     })
 }
 
 /// 以给定向量 stage 构建 KbService（kbval 验证模块专用：`--no-vector` 时注入
 /// 恒空 stage，混合检索自动退化为仅关键词通道；ADR-065 决策 5）。
+///
+/// 本路径不装配 KG 通道（kbval 既有评测语义保持二期口径；KG 评测走 kg-smoke
+/// 与 eval `--kg` 显式开关）。
 pub fn build_service_with_stage(
     db: DatabaseConnection,
     stage: std::sync::Arc<dyn RetrievalStage>,
@@ -257,5 +315,7 @@ pub fn build_service_with_stage(
         kb_cfg,
         private_key_pem,
         reranker: None,
+        kg_rewriter: None,
+        fallback_provider: None,
     })
 }
