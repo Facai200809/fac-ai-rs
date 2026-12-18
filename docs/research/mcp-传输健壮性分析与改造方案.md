@@ -2,7 +2,7 @@
 
 > 类型：问题分析 + 改造方案（研究文档，非实现计划）
 > 日期：2026-09-08
-> 触发问题：`http://<sse-host:port>/class-portrait-mcp/sse` 在 Trae / Qoder / DashScope 等智能体里可正常接入，接入 fac-ai 报错：
+> 触发问题：`<legacy-sse-endpoint>` 在 Trae / Qoder / DashScope 等智能体里可正常接入，接入 fac-ai 报错：
 >
 > ```
 > MCP server 握手失败（endpoint=.../sse）：Send message error
@@ -23,7 +23,7 @@
 
 ## 2. 现场证据（复现 + 协议探测）
 
-对 `http://<sse-host:port>/class-portrait-mcp/sse` 实测：
+对 `<legacy-sse-endpoint>` 实测：
 
 | 探针 | 结果 | 含义 |
 |------|------|------|

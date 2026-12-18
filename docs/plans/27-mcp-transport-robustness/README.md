@@ -7,7 +7,7 @@
 
 ## 目标
 
-把 MCP 客户端传输从「仅 Streamable HTTP」扩展为「Streamable HTTP + legacy SSE 多传输 + 按存储值强制分派 + 报错分类 + 工程加固」，使 `http://<sse-host:port>/class-portrait-mcp/sse` 这类 legacy SSE 服务可正常握手、拉取、调用工具。验证命令：`cargo test` + `cargo run -- mcp add <sse-endpoint> --name xxx --transport sse`（真实接入）+ `cargo run -- agent run "..."`。
+把 MCP 客户端传输从「仅 Streamable HTTP」扩展为「Streamable HTTP + legacy SSE 多传输 + 按存储值强制分派 + 报错分类 + 工程加固」，使 `<legacy-sse-endpoint>` 这类 legacy SSE 服务可正常握手、拉取、调用工具。验证命令：`cargo test` + `cargo run -- mcp add <sse-endpoint> --name xxx --transport sse`（真实接入）+ `cargo run -- agent run "..."`。
 
 ## 关键评审决策（已确认）
 

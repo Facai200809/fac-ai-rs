@@ -176,4 +176,4 @@ connect_and_list_tools（步骤 3）
 - [ ] `cargo check` 通过（SSE 传输 + Transport trait 实现编译无错）
 - [ ] `cargo test mcp_sse` 通过（集成测试：本地 mock legacy SSE server → GET 下发 endpoint（相对路径）/message 事件 + POST 回执 202 异步返回 initialize/tools-list → `connect_and_list_tools(transport=Sse)` 拉到工具清单）
 - [ ] 事件解析单测：`event: endpoint` 相对路径 join、多行 data 拼接、注释行/心跳跳过、`event: message` 入队
-- [ ] 真实服务：`cargo run -- mcp add http://<sse-host:port>/class-portrait-mcp/sse --name xxx --transport sse` 握手成功并打印工具清单
+- [ ] 真实服务：`cargo run -- mcp add <legacy-sse-endpoint> --name xxx --transport sse` 握手成功并打印工具清单

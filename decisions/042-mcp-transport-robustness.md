@@ -9,7 +9,7 @@
 
 ## 背景与问题
 
-- **实测失败**：`http://<sse-host:port>/class-portrait-mcp/sse` 在 Trae / Qoder / DashScope 等智能体中可正常接入，接入 FacAI 报 `Send message error ... HTTP 405 Method Not Allowed`。
+- **实测失败**：`<legacy-sse-endpoint>` 在 Trae / Qoder / DashScope 等智能体中可正常接入，接入 FacAI 报 `Send message error ... HTTP 405 Method Not Allowed`。
 - **协议探明**：该端点 `GET /sse` 返回 `Content-Type: text/event-stream` 并下发 `event: endpoint` 事件指认消息端点，而 `POST /sse` 返回 405——这是 **legacy HTTPS+SSE 传输**（MCP schema 2024-11-05）的标准形态：GET 只读事件流 + POST 消息端点（带 `session_id`）。FacAI 现状 client 首次握手**无条件 POST 到配置 URL**，对 GET-only 端点必然 405。
 - **根因不在配置，而在能力边界**：当前 `StreamableHttpClientTransport` 只认 Streamable HTTP，无自动探测、无协议降级，凡是生态中大量存在的 legacy SSE 服务都无法接入；且基线 `rmcp 3.1.2` 已移除独立 legacy SSE 客户端传输，无法仅靠配置/feature 解决。
 - **系统性脆弱**：连接代码两处重复（agent 运行时 / gateway 测试）、手握手超时语义粗糙、装配串行、失败无重试、报错透传 rmcp 内部类型而不可读、`transport` 字段留白未落地。

@@ -1,8 +1,8 @@
 # FacAI — 智能体工厂
 
-Rust 实现的智能体工厂，核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。用户用自然语言描述工作流，通过 MCP 与 Skill 扩展智能体能力，智能体在租户空间内可见、可通过 API 调用。
+Rust 实现的多租户智能体工厂（SaaS），核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。用户用自然语言描述工作流，通过 MCP 与 Skill 扩展智能体能力；智能体在租户空间内隔离可见，配套 Web 面板（fac-ai-panel）与 HTTP API。
 
-> 当前阶段：master loop 内核 + 10 个内置工具已完成闭环验证，MCP / Skill 扩展层与多 agent 编排在推进中。
+> 当前阶段：master loop 内核、内置工具集、MCP / Skill 扩展层、多租户与用量计费已完成闭环验证并接入配套 Web 面板；A2A 协议与多 Agent 编排在推进中。
 
 ---
 
@@ -12,7 +12,11 @@ Rust 实现的智能体工厂，核心是一个仿 Claude Code 的 **master loop
 - **多 LLM Provider** — 基于 [genai](https://crates.io/crates/genai) 统一适配 OpenAI / DeepSeek / Anthropic / Gemini / Ollama，内置模型计费表
 - **Tool 系统** — `Tool` trait + `ToolRegistry` 注册中心，只读工具并行执行、有状态工具串行执行
 - **Hook 引擎** — `PreToolUse`（拦截/修改）+ `PostToolUse`（审计），内置死循环检测
-- **Deno 脚本沙箱** — `run_script` 工具在 Deno V8 隔离环境中执行 LLM 生成的代码，依赖白名单 + 静态安全校验
+- **双脚本沙箱** — Deno（V8 隔离）与 Python（uv venv 白名单 + setrlimit）双运行时执行 LLM 生成的代码，静态安全校验
+- **MCP 扩展** — MCP Client 动态装配远程工具，密钥 RSA 加密落库，握手重试与装配并发可配置
+- **Skill 扩展** — 可插拔行为指令包 + 脚本执行，支持 zip 导入、目录白名单与热激活
+- **多租户 SaaS** — 租户 / 用户 / 应用密钥体系；LLM 资源（provider / model / api-key）数据库化，RSA 分离读写侧密钥，用量计费 + 可配置模型定价
+- **流式输出** — Provider 层 SSE 透传至网关与前端
 - **双模式运行** — `fac agent run "问题"` 纯内存模式快速验证；`--conversation-id` 持久化到 PostgreSQL
 - **严格分层架构** — 三层依赖（入口层 → 应用层 → 共享层），自动化自检守住红线
 
@@ -141,13 +145,18 @@ src/
 │   ├── mod.rs                     对外入口 + AgentCommand 双模式
 │   ├── loop_engine.rs             Master Loop 状态机核心
 │   ├── session.rs                 Session + 上下文 + 预算管理
-│   ├── store.rs                   ConversationContext（agent 层持久化）
-│   ├── provider/                  LLM Provider 适配（genai 封装）
+│   ├── context/                   上下文管理（压缩 / 温记忆 / 输出截断落盘）
+│   ├── llm/                       LLM 资源装配（provider / model / api-key 数据库化）
+│   ├── external/                  扩展层：mcp/（远程工具装配）+ skill/（行为指令包）+ agentdef/
+│   ├── provider/                  LLM Provider 适配（genai 封装 + SSE 流式）
 │   ├── tool/                      Tool trait + Registry + 内置工具集
-│   │   └── builtin/               10 个内置工具（script/data/http/search/memory/control）
-│   └── hook/                      Hook 引擎（审计 + 死循环检测）
+│   │   └── builtin/               15 个内置工具（script/python/data/http/web/memory/control）
+│   ├── hook/                      Hook 引擎（审计 + 死循环检测）
+│   ├── store.rs                   ConversationContext（agent 层持久化）
+│   └── title.rs / cancel.rs / repl.rs   标题生成 / 取消控制 / 交互式 REPL
 │
-├── gateway/                       HTTP 网关（axum + JWT + Swagger）
+├── gateway/                       HTTP 网关（axum + JWT + Swagger + SSE）
+│                                  业务路由：租户/用户/应用密钥/对话/消息/LLM/MCP/Skill/记忆/用量/日志
 ├── worker/                        后台任务消费
 ├── migration/                     数据库版本化迁移
 │
@@ -165,13 +174,17 @@ src/
 
 | 工具 | 模块 | 只读 | 终止 | 说明 |
 |------|------|:----:|:----:|------|
-| `run_script` | script | | | Deno 沙箱执行 LLM 生成代码 |
-| `read_file` | data | ✓ | | 读取工作区文件（路径安全检查，不限类型） |
+| `run_script_by_deno` | script | | | Deno 沙箱执行 LLM 生成代码 |
+| `run_python_script` | python | | | uv venv 沙箱执行 Python（白名单库 + setrlimit） |
+| `read_file` | data | ✓ | | 读取工作区文件（路径安全检查 + 按行分页） |
 | `write_file` | data | | | 写入工作区文件（仅限 md/json/html/ts/tsx/svg） |
+| `edit_file` | data | | | 编辑工作区文件 |
+| `ls_dir` | data | ✓ | | 列出目录结构 |
 | `delete_file` | data | | | 删除工作区文件/目录（目录需 recursive=true；workspace 根与 .agents 禁删） |
 | `http_request` | http | | | 受限 HTTP 调用（域名白名单） |
-| `web_search` | search | ✓ | | 网页搜索 |
+| `web_structure` | search | ✓ | | 网页结构提取 |
 | `web_fetch` | search | ✓ | | 网页内容抓取 |
+| `web_search` | search | ✓ | | 元搜索引擎搜索（自托管 SearXNG，可选） |
 | `memory_read` | memory | ✓ | | 读取持久记忆 |
 | `memory_write` | memory | | | 写入持久记忆 |
 | `finish` | control | | ✓ | 正常结束循环 |
@@ -242,11 +255,12 @@ git config core.hooksPath .githooks
 ## 路线图
 
 - [x] Master Loop 内核（LoopEngine + Session + Provider + Hook）
-- [x] 10 个内置工具（script / data / http / search / memory / control）
+- [x] 内置工具集（script / python / data / http / web / memory / control，15 个）
 - [x] CLI 双模式（内存 / 持久化）
 - [x] HTTP Gateway + JWT 认证 + Swagger UI
-- [ ] MCP Client 接入（动态扩展远程工具）
+- [x] 流式输出（Provider 层 SSE → 网关 → 前端）
+- [x] MCP Client 接入（动态装配远程工具，密钥加密落库）
+- [x] Skill 系统（可插拔行为指令包 + 脚本沙箱，热激活）
+- [x] 多租户 + 用量计费（LLM 资源数据库化 + RSA 密钥分离 + 可配置定价）
 - [ ] A2A 协议支持（外部 Agent 注册 / 发现 / 互操作）
-- [ ] Skill 系统（可插拔行为指令包，热加载）
 - [ ] 多 Agent 编排（Orchestrator 持有多个 LoopEngine）
-- [ ] 流式输出（Provider 层 SSE → 前端）

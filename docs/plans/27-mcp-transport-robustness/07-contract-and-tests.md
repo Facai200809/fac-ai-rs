@@ -61,7 +61,7 @@ src/test/integration/
   ```
 - [ ] 契约同步已执行（`facai-contract`），三项入口更新后 `selfcheck` 契约检查 0 WARN
 - [ ] 握手收敛验证：gateway `test_mcp_connection` 不再构造 `StreamableHttpClientTransport`（grep 确认）
-- [ ] 真实 legacy SSE 服务接入：`cargo run -- mcp add http://<sse-host:port>/class-portrait-mcp/sse --name class-portrait --transport sse` 握手成功并打印工具清单（`--transport auto` 亦应探测为 SSE 成功）
+- [ ] 真实 legacy SSE 服务接入：`cargo run -- mcp add <legacy-sse-endpoint> --name class-portrait --transport sse` 握手成功并打印工具清单（`--transport auto` 亦应探测为 SSE 成功）
 - [ ] 回归验证：既有 Streamable HTTP 类 server（如 `doc-mcp-server`）`inspect` / `add` 仍正常，未被多传输改造破坏
 
 ---
