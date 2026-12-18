@@ -237,11 +237,11 @@ HTTP Request
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤；**恒定追加 `kind = platform`**（查询参数无法覆盖，ADR-058 决策 10） |
-| GET | `/user/{id}` | 需要 | 查询单条用户（**不**过滤 `kind`——管理面仍需按 ID 查看影子行以排查问题） |
-| POST | `/user/create` | 需要 | 创建用户（含密码哈希 + 角色，自定义 handler）；`kind` 由服务端显式置 `platform` |
-| PUT | `/user/{id}` | 需要 | 更新用户（password / role / email / phone / display_name / group_id / status）；**恒定过滤 `kind = platform`**，影子行一律 404 |
-| DELETE | `/user/{id}` | 需要 | 删除用户（软删）；**恒定过滤 `kind = platform`**，影子行一律 404 |
+| GET | `/user/list` | 需要 | 分页查询用户，支持 `group_id` / `status` 过滤；**恒定过滤 `kind = platform`**；**租户与角色隔离**（ADR-066）：`TenantAdmin` 仅本租户且仅 `role = user` 的普通用户，`SuperAdmin` 全量 |
+| GET | `/user/{id}` | 需要 | 查询单条用户；过滤与 List 同源（`kind = platform` + 租户与角色隔离），不可见一律 404（ADR-066 决策 4） |
+| POST | `/user/create` | 需要 | 创建用户（含密码哈希 + 角色，自定义 handler）；`kind` 由服务端显式置 `platform`；**`TenantAdmin` 的 `role` 恒置 `user`（请求中的管理员角色值被忽略）**，新用户恒落本租户 |
+| PUT | `/user/{id}` | 需要 | 更新用户（password / role / email / phone / display_name / group_id / status）；**恒定过滤 `kind = platform`** + 租户与角色隔离，不可见一律 404；**管理员角色的授予/回收仅 `SuperAdmin` 可做（`TenantAdmin` 的 `role` 值被忽略）** |
+| DELETE | `/user/{id}` | 需要 | 删除用户（软删）；**恒定过滤 `kind = platform`** + 租户与角色隔离，影子行与不可见用户一律 404 |
 
 > **`User` DTO 含 `kind` 字段**（ADR-058 决策 2）：取值 `platform`（平台用户，FacAI 自有账号）
 > / `external`（外部身份，影子行）。前端可据此隐藏外部身份的管理操作入口。
@@ -251,18 +251,19 @@ HTTP Request
 > 管理员豁免，造成跨用户读产物）或删除（软删会让该外部身份**永久失效且无法重新开户**）。
 > 详见 [auth-contract.md](./auth-contract.md) §5「管理面过滤与写路径守卫」。
 >
-> ⚠️ 该过滤是**handler 级「记得做」的约束**（ADR-058 负面后果 5），无框架级强制：
-> 新增管理面用户端点时**必须**自行带上。
+> **租户与角色隔离（ADR-066）**：`TenantAdmin` 的可见范围 = 本租户内 `role = user` 的
+> 普通用户——本租户的管理员账号对其不可见也不可管；`SuperAdmin` 行为不变。
+> 过滤项由 `admin_scope_filters` 单点组装，五个端点共用（列表可见 = 按 ID 可见 = 可改可删）。
 
 ### 用户组管理（`/group`）
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/group/list` | 需要 | 分页查询用户组 |
-| GET | `/group/{id}` | 需要 | 查询单条用户组 |
-| POST | `/group/create` | 需要 | 创建用户组 |
-| PUT | `/group/{id}` | 需要 | 更新用户组（name / description） |
-| DELETE | `/group/{id}` | 需要 | 删除用户组（软删） |
+| GET | `/group/list` | 需要 | 分页查询用户组；**租户隔离（ADR-066）**：`TenantAdmin` 仅本租户，`SuperAdmin` 全量 |
+| GET | `/group/{id}` | 需要 | 查询单条用户组；租户隔离与 List 同源，不可见一律 404 |
+| POST | `/group/create` | 需要 | 创建用户组（恒落本租户） |
+| PUT | `/group/{id}` | 需要 | 更新用户组（name / description）；租户隔离与 List 同源 |
+| DELETE | `/group/{id}` | 需要 | 删除用户组（软删）；租户隔离与 List 同源 |
 
 ### 租户 key 管理（`/app-key`，ADR-057）
 
@@ -334,15 +335,15 @@ HTTP Request
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/access-log/list` | 需要 | 分页查询访问日志，支持 `user_id` / `method` / `path` 过滤 |
-| GET | `/access-log/{id}` | 需要 | 查询单条访问日志 |
+| GET | `/access-log/list` | 需要 | 分页查询访问日志，支持 `user_id` / `method` / `path` 过滤；**租户隔离（ADR-066）**：`TenantAdmin` 仅本租户，`SuperAdmin` 全量 |
+| GET | `/access-log/{id}` | 需要 | 查询单条访问日志；租户隔离与 List 同源，不可见一律 404 |
 
 ### 智能体日志（`/agent-log`）
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| GET | `/agent-log/list` | 需要 | 分页查询智能体日志，支持 `conversation_id` / `level` 过滤 |
-| GET | `/agent-log/{id}` | 需要 | 查询单条智能体日志 |
+| GET | `/agent-log/list` | 需要 | 分页查询智能体日志，支持 `conversation_id` / `level` 过滤；**租户隔离（ADR-066）**：`TenantAdmin` 仅本租户，`SuperAdmin` 全量 |
+| GET | `/agent-log/{id}` | 需要 | 查询单条智能体日志；租户隔离与 List 同源，不可见一律 404 |
 
 ### 记忆管理（`/memory`）
 
@@ -707,7 +708,7 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 
 ---
 
-### 知识库管理（`/kb`，ADR-064）
+### 知识库管理（`/kb`，ADR-066）
 
 > **权限**：登录用户（JWT），全部资源按 `tenant_id` 隔离，跨租户访问表现为 404（ADR-059 对齐）。
 > 检索不在本组——agent 侧检索走 `kb_search` 工具（见 agent-contract §9 与门禁语义），
@@ -732,10 +733,10 @@ Chat 端点不经过声明式 Endpoint 框架，直接注册为 axum handler：`
 | POST | `/kb/{id}/agents` | 需要 | 绑定 agent（幂等；`agent_id` + `enabled` 开关） |
 | DELETE | `/kb/{id}/agents/{agent_id}` | 需要 | 解绑 agent（白名单即刻收窄） |
 
-**文档状态机（ADR-064 决策 5）**：`uploaded → parsing → chunking → embedding → ready / failed`。
+**文档状态机（ADR-066 决策 5）**：`uploaded → parsing → chunking → embedding → ready / failed`。
 每步落库、失败短路（`error` 记原因）、失败可经 retry 复跑；embedding 模型变更走 re-embed 重建（复用 chunk，不重新解析）。
 
-**配置依赖**：`[kb]` 段（ADR-064）——`enable` 关闭时 worker 不跑 ingestion、agent 不装配 `kb_search`。
+**配置依赖**：`[kb]` 段（ADR-066）——`enable` 关闭时 worker 不跑 ingestion、agent 不装配 `kb_search`。
 
 ---
 

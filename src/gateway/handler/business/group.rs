@@ -4,7 +4,7 @@
 
 use sea_orm::Set;
 
-use crate::gateway::handler::view::{active_from_body_tenant, Create, Resource};
+use crate::gateway::handler::view::{active_from_body_tenant, AuthScopes, Create, Resource};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::system::group;
@@ -14,11 +14,11 @@ use crate::shared::schema::system::{
 
 /// 用户组资源路由组，包含完整 CRUD（声明式 View）。
 ///
-/// **显式声明「无归属作用域」**（ADR-059 决策 4，不是遗漏）：`/group` 是管理面接口
-/// （`role_auth` 的 `ADMIN_PATHS`），用户组列表本就是**租户内的跨用户管理视图**，
-/// 按 `user_id` 过滤会破坏管理功能；ADR-059 明确不借机收紧管理面。
+/// 管理面资源，**租户内跨用户管理视图**（`role_auth` 的 `ADMIN_PATHS`）：
+/// 按 `AuthScopes::tenant_unless_super` 隔离——`TenantAdmin` 仅本租户可见可管，
+/// `SuperAdmin` 跨租户全量（ADR-066 决策 1 / 3）。
 pub fn group() -> Namespace<AppState> {
-    let res = Resource::unscoped();
+    let res = Resource::scoped(AuthScopes::tenant_unless_super("tenant_id"));
 
     let list = res
         .list::<group::Entity, GroupDto>()

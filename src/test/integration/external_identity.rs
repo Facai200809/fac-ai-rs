@@ -464,12 +464,12 @@ async fn 影子账号登录_401而非500且文案与密码错误一致() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// 管理端视图：列表隐藏、按 ID 可查
+// 管理端视图：列表隐藏、按 ID 亦不可查（ADR-066 决策 4 取代 ADR-058 决策 10 的按 ID 排查通道）
 // ════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
-async fn 管理端列表_隐藏外部影子身份_而按ID仍可查() {
+async fn 管理端列表_隐藏外部影子身份_按ID亦不可查() {
     let cfg = load_config();
     let fx = setup(&cfg).await;
     cleanup_identity(&fx.db, TENANT_EXT, APP_ID, EXT_ID).await;
@@ -506,7 +506,7 @@ async fn 管理端列表_隐藏外部影子身份_而按ID仍可查() {
         "列表应仍包含平台身份（证明过滤未把整张表滤空）：{json}"
     );
 
-    // Detail：按 ID 仍可查（ADR-058 只要求列表默认隐藏）
+    // Detail：按 ID 亦不可查（ADR-066 决策 4：kind 恒定过滤扩展到全部端点，含 Detail）
     let (status, json) = send(
         &fx.app,
         &fx.admin,
@@ -515,8 +515,7 @@ async fn 管理端列表_隐藏外部影子身份_而按ID仍可查() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "按 ID 查影子行应 200：{json}");
-    assert_eq!(json["kind"].as_str(), Some("external"));
+    assert_eq!(status, StatusCode::NOT_FOUND, "按 ID 查影子行应 404：{json}");
 
     cleanup_user(&fx.db, platform_id).await;
     cleanup_identity(&fx.db, TENANT_EXT, APP_ID, EXT_ID).await;
@@ -570,7 +569,8 @@ async fn 管理面写路径_影子身份不可改不可删_平台身份不受影
     assert_eq!(after.role, "user", "影子行角色不得被改动");
     assert!(after.deleted_at.is_none(), "影子行不得被软删");
 
-    // 反向断言：守卫不得把管理面对平台身份的写路径一起打死
+    // 反向断言：守卫不得把管理面对平台身份的写路径一起打死。
+    // ADR-066 决策 2：TenantAdmin 不可授予管理员角色——role 值被忽略，恒保持 user。
     let (status, json) = send(
         &fx.app,
         &fx.admin,
@@ -580,7 +580,11 @@ async fn 管理面写路径_影子身份不可改不可删_平台身份不受影
     )
     .await;
     assert_eq!(status, StatusCode::OK, "平台身份应仍可更新：{json}");
-    assert_eq!(json["role"].as_str(), Some("tenant_admin"));
+    assert_eq!(
+        json["role"].as_str(),
+        Some("user"),
+        "TenantAdmin 的管理员角色授予应被忽略：{json}"
+    );
 
     let (status, json) = send(
         &fx.app,
@@ -593,5 +597,152 @@ async fn 管理面写路径_影子身份不可改不可删_平台身份不受影
     assert_eq!(status, StatusCode::OK, "平台身份应仍可删除：{json}");
 
     cleanup_user(&fx.db, platform_id).await;
+    cleanup_identity(&fx.db, TENANT_EXT, APP_ID, EXT_ID).await;
+}
+
+// ════════════════════════════════════════════════════════════════
+// 管理面租户隔离（ADR-066）：TenantAdmin 仅本租户、仅普通用户；SuperAdmin 全量
+// ════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+#[ignore = "需要活体 PostgreSQL + Redis，手动运行（表需已迁移）"]
+async fn 管理面租户隔离_租户管理员仅本租户普通用户_超管全量() {
+    let cfg = load_config();
+    let fx = setup(&cfg).await;
+    cleanup_identity(&fx.db, TENANT_EXT, APP_ID, EXT_ID).await;
+
+    // 本租户普通用户 + 跨租户用户（TENANT_EXT_B）
+    let own_id = insert_platform_user(&fx.db, TENANT_EXT, "scope-own-user").await;
+    let foreign_id = insert_platform_user(&fx.db, TENANT_EXT_B, "scope-foreign-user").await;
+
+    // 1) 列表：不得含跨租户用户
+    let (status, json) = send(
+        &fx.app,
+        &fx.admin,
+        Method::GET,
+        "/user/list?per_page=200",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "列表应 200：{json}");
+    let items = json["items"].as_array().expect("items 应为数组");
+    let foreign_str = foreign_id.to_string();
+    assert!(
+        items.iter().all(|it| it["id"].as_str() != Some(foreign_str.as_str())),
+        "TenantAdmin 列表不得含跨租户用户：{json}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|it| it["id"].as_str() == Some(own_id.to_string().as_str())),
+        "TenantAdmin 列表应含本租户普通用户：{json}"
+    );
+
+    // 2) 跨租户按 ID 读 / 改 / 删 → 一律 404（不可见 = 不存在，不泄露存在性）
+    for (method, label) in [
+        (Method::GET, "读"),
+        (Method::PUT, "改"),
+        (Method::DELETE, "删"),
+    ] {
+        let body = if method == Method::PUT {
+            Some(serde_json::json!({"status": "disabled"}))
+        } else {
+            None
+        };
+        let (status, json) = send(
+            &fx.app,
+            &fx.admin,
+            method,
+            &format!("/user/{foreign_id}"),
+            body,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "跨租户{label}用户应 404：{json}"
+        );
+    }
+
+    // 3) 本租户普通用户可见可改；但管理员角色授予被忽略（ADR-066 决策 2）
+    let (status, json) = send(
+        &fx.app,
+        &fx.admin,
+        Method::PUT,
+        &format!("/user/{own_id}"),
+        Some(serde_json::json!({"role": "tenant_admin"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "本租户普通用户应可更新：{json}");
+    assert_eq!(
+        json["role"].as_str(),
+        Some("user"),
+        "TenantAdmin 不得授予管理员角色：{json}"
+    );
+
+    // 4) 创建：管理员角色值被忽略，恒为普通用户（ADR-066 决策 2）
+    let (status, json) = send(
+        &fx.app,
+        &fx.admin,
+        Method::POST,
+        "/user/create",
+        Some(serde_json::json!({
+            "username": "scope-create-user",
+            "password": "Str0ng!Pass",
+            "role": "super_admin",
+            "status": "active"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "创建应 200：{json}");
+    assert_eq!(
+        json["role"].as_str(),
+        Some("user"),
+        "TenantAdmin 创建的用户不得为管理员角色：{json}"
+    );
+    let created_id: i64 = json["id"]
+        .as_str()
+        .expect("id 应为雪花字符串")
+        .parse()
+        .expect("id 解析失败");
+    cleanup_user(&fx.db, created_id).await;
+
+    // 5) SuperAdmin 跨租户全量：列表含跨租户用户，按 ID 可改、可授予管理员角色
+    let state = make_state(&cfg).await;
+    let super_token = issue_token(&state, 9299, TENANT_EXT, "ext-super", UserRole::SuperAdmin)
+        .expect("签发超管 token 失败");
+    let super_app = build_app(state);
+
+    let (status, json) = send(
+        &super_app,
+        &super_token,
+        Method::GET,
+        "/user/list?per_page=200",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "超管列表应 200：{json}");
+    let items = json["items"].as_array().expect("items 应为数组");
+    let foreign_str = foreign_id.to_string();
+    assert!(
+        items
+            .iter()
+            .any(|it| it["id"].as_str() == Some(foreign_str.as_str())),
+        "SuperAdmin 列表应含跨租户用户：{json}"
+    );
+
+    let (status, json) = send(
+        &super_app,
+        &super_token,
+        Method::PUT,
+        &format!("/user/{own_id}"),
+        Some(serde_json::json!({"role": "tenant_admin"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "超管应可授予管理员角色：{json}");
+    assert_eq!(json["role"].as_str(), Some("tenant_admin"));
+
+    cleanup_user(&fx.db, own_id).await;
+    cleanup_user(&fx.db, foreign_id).await;
     cleanup_identity(&fx.db, TENANT_EXT, APP_ID, EXT_ID).await;
 }

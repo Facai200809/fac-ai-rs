@@ -315,7 +315,9 @@ pub struct AuthUser {
 
 ### 管理面过滤与写路径守卫
 
-外部影子身份**MUST NOT** 污染管理视图，也**MUST NOT** 可被管理面改写或删除：
+外部影子身份**MUST NOT** 污染管理视图，也**MUST NOT** 可被管理面改写或删除。
+`kind = platform` 恒定过滤由 `admin_scope_filters` 单点组装、**全部管理端点（含 Detail）共用**
+（ADR-066 决策 4 取代了 ADR-058 决策 10 的「按 ID 查看影子行」排查通道——排查外部身份直连数据库）：
 
 | 端点 | 保证 | 依据 |
 |---|---|---|
@@ -323,16 +325,28 @@ pub struct AuthUser {
 | `POST /user/create` | **MUST** 显式置 `kind = platform`（不依赖 DB 默认值） | ADR-058 决策 10 的对称面 |
 | `PUT /user/{id}` | **MUST** 恒定过滤 `kind = platform`；影子行一律 `404` | ADR-058 决策 3 的必要强制 |
 | `DELETE /user/{id}` | **MUST** 恒定过滤 `kind = platform`；影子行一律 `404` | 同上 |
-| `GET /user/{id}` | **不**过滤——管理面仍需能按 ID 查看影子行以排查问题 | ADR-058 只要求列表隐藏 |
+| `GET /user/{id}` | **MUST** 恒定过滤 `kind = platform`；影子行一律 `404`（与 List 同源，ADR-059 决策 2） | ADR-066 决策 4 |
 
 > **写路径守卫为什么是必需的**（README 偏差表 #5）：影子行若被管理面改写角色，即可命中
 > `/media` 的管理员豁免分支跨用户读取本租户全部产物（ADR-058 负面后果 1）；若被**软删**，
 > `ext_user_identities` 的映射行仍在 → 该外部身份将**永久 500 且无法重新开户**。
 > 二者都是不可逆的越权路径，故写入路径必须与列表**同等**强约束。
 
-> **这是「记得做」的约束，不是机制保证**（ADR-058 负面后果 5）：`kind` 过滤写在各 handler
-> 里，没有框架级强制。新增管理面用户端点时**必须**自行带上该过滤——这是 ADR-059 决策 4
-> 的延伸约束（新资源必须显式声明作用域），也是 ADR-057 待回填的决策 18。
+> **过滤单点组装**（ADR-066）：`kind` 过滤与租户 / 角色隔离条件集中在
+> `admin_scope_filters`（`gateway/handler/business/user.rs`），五个端点共用——
+> 列表可见 = 按 ID 可见 = 可改可删。新增管理面用户端点时**必须**复用该函数。
+
+### 管理面租户与角色隔离（ADR-066）
+
+| 保证 | 说明 |
+|---|---|
+| **`/user` 租户 + 角色隔离** | `TenantAdmin` 的可见与管理对象**恒定**为本租户内 `role = user` 的普通用户（本租户的 `tenant_admin` / `super_admin` 账号对其不可见也不可管，按 ID 访问一律 `404`）；`SuperAdmin` 跨租户全量，行为不变 |
+| **`/group` / `/access-log` / `/agent-log` 租户隔离** | `TenantAdmin` 仅本租户可见可管（经 `AuthScopes::tenant_unless_super`，框架级注入）；`SuperAdmin` 全量 |
+| **管理员角色授予/回收仅超管** | `POST /user/create` 与 `PUT /user/{id}` 的 `role` 字段对 `TenantAdmin` **静默忽略**（恒置/保持 `user`）；`tenant_admin` / `super_admin` 的授予与回收仅 `SuperAdmin` 可操作 |
+| **不可见 = 不存在** | 越界访问一律 `404`，不得用 `403` 区分「不存在」与「无权」（对齐 ADR-059 决策 2） |
+
+> **为什么角色字段是静默忽略而非 422**：调用方语义最简（同一请求体在两种角色下都可用），
+> 契约已在 OpenAPI 与本表显式标注；若需强提示可另行决策。
 
 ### key 的签发与审计（ADR-057）
 
@@ -411,8 +425,8 @@ pub struct AuthUser {
 
 | 角色 | DB 值 | 权限范围 |
 |------|--------|----------|
-| 超级管理员 | `super_admin` | 全部接口（含跨租户操作） |
-| 租户管理员 | `tenant_admin` | 租户内管理接口 + 普通接口 |
+| 超级管理员 | `super_admin` | 全部接口（含跨租户操作）；管理面资源跨租户全量 |
+| 租户管理员 | `tenant_admin` | 租户内管理接口 + 普通接口；管理面资源仅本租户（`/user` 进一步仅 `role = user` 的普通用户，ADR-066） |
 | 普通用户 | `user` | 普通业务接口 |
 
 ### 路径级权限控制

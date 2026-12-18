@@ -44,6 +44,7 @@ use crate::gateway::error::ApiError;
 use crate::gateway::handler::endpoint::{Endpoint, EndpointRegister, NoBody, NoQuery, Req};
 use crate::gateway::handler::namespace::{extract_path_params, DocEntry, EndpointDoc};
 use crate::gateway::middleware::jwt::AuthUser;
+use crate::shared::schema::system::UserRole;
 use crate::gateway::AppState;
 use crate::shared::db::{operator, reader, SoftDeletableEntity};
 use crate::shared::db::reader::FilterBuilder;
@@ -122,6 +123,11 @@ pub enum AuthScope {
     TenantId,
     /// 取 `auth.user_id`
     UserId,
+    /// 取 `auth.tenant_id`，但 `SuperAdmin` 豁免（不加该条件）。
+    ///
+    /// 管理面资源专用（ADR-066 决策 1）：`TenantAdmin` 锁定本租户，
+    /// `SuperAdmin` 保持跨租户全量管理能力不变。
+    TenantUnlessSuper,
 }
 
 /// 资源归属作用域声明：一组 `(字段, 取值来源)`。
@@ -146,6 +152,13 @@ impl AuthScopes {
     pub fn tenant(field: &'static str) -> Self {
         Self {
             items: vec![(field.to_string(), AuthScope::TenantId)],
+        }
+    }
+
+    /// 按当前租户过滤指定字段，但 `SuperAdmin` 豁免（管理面资源，ADR-066 决策 1）。
+    pub fn tenant_unless_super(field: &'static str) -> Self {
+        Self {
+            items: vec![(field.to_string(), AuthScope::TenantUnlessSuper)],
         }
     }
 
@@ -180,16 +193,19 @@ impl AuthScopes {
     pub(crate) fn to_filters(&self, auth: &AuthUser) -> Vec<FilterItem> {
         self.items
             .iter()
-            .map(|(field, scope)| {
+            .filter_map(|(field, scope)| {
+                // 豁免角色返回 None → 不生成该条件（`TenantUnlessSuper` 对超管）
                 let value = match scope {
-                    AuthScope::TenantId => auth.tenant_id,
-                    AuthScope::UserId => auth.user_id,
+                    AuthScope::TenantId => Some(auth.tenant_id),
+                    AuthScope::UserId => Some(auth.user_id),
+                    AuthScope::TenantUnlessSuper => (auth.role != UserRole::SuperAdmin)
+                        .then_some(auth.tenant_id),
                 };
-                FilterItem {
+                value.map(|value| FilterItem {
                     field: field.clone(),
                     func: FilterFunc::EQ,
                     value: Some(FilterValue::Int(value)),
-                }
+                })
             })
             .collect()
     }

@@ -7,7 +7,7 @@
 
 // selfcheck:ignore-coverage
 
-use crate::gateway::handler::view::Resource;
+use crate::gateway::handler::view::{AuthScopes, Resource};
 use crate::gateway::handler::Namespace;
 use crate::gateway::AppState;
 use crate::shared::models::system::{access_log, agent_log};
@@ -15,10 +15,11 @@ use crate::shared::schema::system::{AccessLog, AgentLog};
 
 /// 访问日志资源路由组，仅包含 List + Detail（只读）。
 ///
-/// **显式声明「无归属作用域」**（ADR-059 决策 4，不是遗漏）：审计只读视图，
-/// 按操作者 / 路径等维度查询，语义上不是「本人名下资源」，不按 `user_id` 过滤。
+/// 审计只读视图，按操作者 / 路径等维度查询，语义上不是「本人名下资源」，不按
+/// `user_id` 过滤；但**按租户隔离**——`TenantAdmin` 仅本租户日志可见，
+/// `SuperAdmin` 跨租户全量（ADR-066 决策 1 / 3）。
 pub fn access() -> Namespace<AppState> {
-    let res = Resource::unscoped();
+    let res = Resource::scoped(AuthScopes::tenant_unless_super("tenant_id"));
 
     let list = res
         .list::<access_log::Entity, AccessLog>()
@@ -36,9 +37,9 @@ pub fn access() -> Namespace<AppState> {
 
 /// 智能体日志资源路由组，仅包含 List + Detail（只读）。
 ///
-/// **显式声明「无归属作用域」**（ADR-059 决策 4，不是遗漏）：同访问日志，审计只读视图。
+/// 审计只读视图，租户隔离语义同访问日志（ADR-066 决策 1 / 3）。
 pub fn agent() -> Namespace<AppState> {
-    let res = Resource::unscoped();
+    let res = Resource::scoped(AuthScopes::tenant_unless_super("tenant_id"));
 
     let list = res
         .list::<agent_log::Entity, AgentLog>()

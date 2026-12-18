@@ -10,6 +10,7 @@
 //! - [`namespace`]：`gateway::handler::namespace` 模块（路径参数提取、类型判断）。
 //! - [`logger`]：`shared/logger` 模块（日志路径裁剪）。
 //! - [`user_role`]：`UserRole` 枚举（DB 字符串转换、serde snake_case）。
+//! - [`user_admin_scope`]：管理面用户过滤项折算（租户与角色隔离，ADR-066）。
 //! - [`user_kind`]：`UserKind` 身份来源枚举（DB 字符串转换、与 `UserRole` 正交，ADR-058 / plan 057-058）。
 //! - [`identity`]：外部身份影子账号（用户名构造 / 标识规范化 / 哨兵密码值，ADR-058 / plan 057-058）。
 //! - [`agent_core`]：`agent` 核心数据结构（ContentBlock / Message / Tool trait）。
@@ -94,6 +95,7 @@ pub mod turn_stream;
 pub mod repl_stream;
 pub mod identity;
 pub mod user_role;
+pub mod user_admin_scope;
 pub mod user_kind;
 pub mod db_reader;
 pub mod jwt_auth;

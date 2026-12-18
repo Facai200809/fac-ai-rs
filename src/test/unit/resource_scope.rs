@@ -86,6 +86,50 @@ fn 字段名原样保留_供列名运行时解析() {
     assert_eq!(filters[1].field, "org_id");
 }
 
+// ── 管理面租户隔离（ADR-066 决策 1） ──
+
+/// 测试身份：tenant = 7 / user = 11 的租户管理员。
+fn tenant_admin_auth() -> AuthUser {
+    AuthUser {
+        user_id: 11,
+        tenant_id: 7,
+        username: "tenant-admin".into(),
+        role: UserRole::TenantAdmin,
+    }
+}
+
+/// 测试身份：tenant = 7 / user = 11 的超级管理员。
+fn super_admin_auth() -> AuthUser {
+    AuthUser {
+        user_id: 11,
+        tenant_id: 7,
+        username: "super-admin".into(),
+        role: UserRole::SuperAdmin,
+    }
+}
+
+#[test]
+fn 租户豁免作用域_租户管理员折算为租户条件() {
+    let scopes = AuthScopes::tenant_unless_super("tenant_id");
+
+    let filters = scopes.to_filters(&tenant_admin_auth());
+    assert_eq!(filters.len(), 1, "TenantAdmin 应产生租户条件");
+    assert_eq!(filters[0].field, "tenant_id");
+    match filters[0].value.as_ref() {
+        Some(FilterValue::Int(v)) => assert_eq!(*v, 7, "取值应来自 auth.tenant_id"),
+        other => panic!("租户作用域取值应为 Int(7)，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn 租户豁免作用域_超管豁免不产生条件() {
+    let scopes = AuthScopes::tenant_unless_super("tenant_id");
+    assert!(
+        scopes.to_filters(&super_admin_auth()).is_empty(),
+        "SuperAdmin 跨租户全量，不得产生任何租户条件（ADR-066 决策 1）"
+    );
+}
+
 #[test]
 fn 资源组合器_作用域由资源单点承载() {
     let scoped = Resource::scoped(AuthScopes::tenant("tenant_id").and_user("user_id"));
