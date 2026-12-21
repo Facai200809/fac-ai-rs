@@ -1,0 +1,44 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif","primaryColor":"#eef2ff","primaryTextColor":"#1e293b","primaryBorderColor":"#6366f1","lineColor":"#64748b","secondaryColor":"#f8fafc","tertiaryColor":"#fff7ed"},"flowchart":{"curve":"basis","nodeSpacing":30,"rankSpacing":60}} }%%
+flowchart TB
+    UI["客户端<br/>fac-ai-panel / 外部系统"]
+
+    GWIN["gateway · 写侧<br/>JWT / 租户 key 鉴权<br/>POST /chat"]
+
+    JOB[("agent_run_jobs<br/>pending → claimed → 收口")]
+
+    LOOP["worker · LoopEngine<br/>reason → tool → feedback<br/>预算 / 取消 / 收口"]
+
+    HOOK["HookEngine<br/>PreToolUse · PostToolUse<br/>死循环检测"]
+
+    REG["ToolRegistry<br/>15 内置 + MCP + Skill"]
+
+    TOOLS["工具运行时<br/>文件 · Deno · uv Python<br/>受限 HTTP · SearXNG · 记忆"]
+
+    LLM["LLM Provider（genai）<br/>OpenAI / DeepSeek /<br/>Anthropic / Gemini / Ollama"]
+
+    STATE[("PostgreSQL<br/>消息 · checkpoint · 租户<br/>LLM 资源 · usage")]
+
+    EVENTS[("Redis Stream<br/>当前 turn 原始事件")]
+
+    GWOUT["gateway · 读侧<br/>GET /chat/stream"]
+
+    VIEW["前端 AG-UI reducer<br/>流式渲染 · 断线续接"]
+
+    WS[("workspace<br/>上传 · 产物 · 脚本")]
+
+    CANCEL[("Redis<br/>取消标志")]
+
+    UI -->|"1 POST /chat"| GWIN
+    GWIN -->|"2 同事务写用户消息"| STATE
+    GWIN -->|"3 入队"| JOB
+    JOB -->|"4 claim SKIP LOCKED"| LOOP
+    LOOP -->|"5 chat_stream"| LLM
+    LOOP --> HOOK
+    HOOK --> REG
+    REG --> TOOLS
+    TOOLS --> WS
+    LOOP -->|"6 每步 checkpoint<br/>单事务"| STATE
+    LOOP -->|"7 XADD AG-UI 事件"| EVENTS
+    EVENTS -->|"8 XREAD 订阅"| GWOUT
+    GWOUT -->|"9 SSE 透传"| VIEW
+    CANCEL -.->|"run 入口 / 轮头 / chunk 检查"| LOOP

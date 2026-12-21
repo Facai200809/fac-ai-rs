@@ -1,266 +1,166 @@
-# FacAI — 智能体工厂
+# FacAI · 多租户智能体工厂（fac-ai-rs）
 
-Rust 实现的多租户智能体工厂（SaaS），核心是一个仿 Claude Code 的 **master loop**：LLM 推理 → 工具调用 → 结果反馈循环，支持多 provider、可控工具执行、Hook 拦截、预算熔断。用户用自然语言描述工作流，通过 MCP 与 Skill 扩展智能体能力；智能体在租户空间内隔离可见，配套 Web 面板（fac-ai-panel）与 HTTP API。
+> **一句话定位**：用 Rust 从零实现、可私有化部署的「智能体工厂」——把 Claude Code 式的 Agent 主循环产品化，做成可管理、可扩展、可计费的多租户平台。
+>
+> **One-liner**: A self-hosted, multi-tenant agent factory in Rust — the Claude Code-style agent loop turned into a manageable, extensible and billable platform.
 
-> 当前阶段：master loop 内核、内置工具集、MCP / Skill 扩展层、多租户与用量计费已完成闭环验证并接入配套 Web 面板；A2A 协议与多 Agent 编排在推进中。
+**中文** | [English](#english)
 
 ---
 
-## 核心特性
+## 要解决的问题
 
-- **Master Loop 状态机** — `reason → tool → feedback` 循环，支持轮次/成本双预算熔断、终止工具自动退出
-- **多 LLM Provider** — 基于 [genai](https://crates.io/crates/genai) 统一适配 OpenAI / DeepSeek / Anthropic / Gemini / Ollama，内置模型计费表
-- **Tool 系统** — `Tool` trait + `ToolRegistry` 注册中心，只读工具并行执行、有状态工具串行执行
-- **Hook 引擎** — `PreToolUse`（拦截/修改）+ `PostToolUse`（审计），内置死循环检测
-- **双脚本沙箱** — Deno（V8 隔离）与 Python（uv venv 白名单 + setrlimit）双运行时执行 LLM 生成的代码，静态安全校验
-- **MCP 扩展** — MCP Client 动态装配远程工具，密钥 RSA 加密落库，握手重试与装配并发可配置
-- **Skill 扩展** — 可插拔行为指令包 + 脚本执行，支持 zip 导入、目录白名单与热激活
-- **多租户 SaaS** — 租户 / 用户 / 应用密钥体系；LLM 资源（provider / model / api-key）数据库化，RSA 分离读写侧密钥，用量计费 + 可配置模型定价
-- **流式输出** — Provider 层 SSE 透传至网关与前端
-- **双模式运行** — `fac agent run "问题"` 纯内存模式快速验证；`--conversation-id` 持久化到 PostgreSQL
-- **严格分层架构** — 三层依赖（入口层 → 应用层 → 共享层），自动化自检守住红线
+企业想把自己的数据、工具和流程接进大模型，但常见的「套壳聊天页」缺四件事：
+
+1. **工具执行不可控**——模型能调什么、能写哪些文件、脚本能跑多久，没有硬边界；
+2. **长任务不可恢复**——进程崩了、页面刷新了，跑到一半的 Agent 就丢了；
+3. **多租户与成本不可管**——谁用了多少 token、花了多少钱、能看到哪个 Agent，平台侧说不清；
+4. **能力不可扩展**——接一个新工具就要改一次代码。
+
+FacAI 把这四件事做成平台能力：主循环 + 工具注册表 + Hook 拦截 + MCP / Skill 扩展 + PG 队列异步执行 + 租户隔离与用量计费。
 
 ---
 
 ## 架构总览
 
-```
-┌─────────────────────────────────────────────┐
-│  入口层    main.rs / cli/                    │
-├─────────────────────────────────────────────┤
-│  应用层    agent/   gateway/   worker/       │
-├─────────────────────────────────────────────┤
-│  共享层    shared/                           │
-│            ├─ config/   schema/   logger/    │  ← 叶子（零跨模块依赖）
-│            ├─ models/                        │  ← sea-orm Entity
-│            └─ db/                            │  ← 泛型 CRUD
-└─────────────────────────────────────────────┘
-```
+![FacAI 运行时数据流](docs/diagrams/fac-ai-rs-dataflow.svg)
 
-依赖只能从上往下，`use crate::` 路径禁止反向。详见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+*图 1：一次对话的运行时数据流。gateway 只负责鉴权、入队与 SSE 桥接；worker 独立消费任务并执行主循环；PostgreSQL 存状态，Redis Stream 承载当前 turn 的实时事件。*
 
-### Master Loop 循环
+| 视图 | 图 |
+|---|---|
+| 数据流（上图） | [SVG](docs/diagrams/fac-ai-rs-dataflow.svg) · [PNG](docs/diagrams/fac-ai-rs-dataflow.png) · [Mermaid](docs/diagrams/fac-ai-rs-dataflow.mmd) |
+| 单机部署形态 | [SVG](docs/diagrams/fac-ai-rs-deployment.svg) · [PNG](docs/diagrams/fac-ai-rs-deployment.png) · [Mermaid](docs/diagrams/fac-ai-rs-deployment.mmd) |
+| 关键失败恢复路径 | [SVG](docs/diagrams/fac-ai-rs-failure-recovery.svg) · [PNG](docs/diagrams/fac-ai-rs-failure-recovery.png) · [Mermaid](docs/diagrams/fac-ai-rs-failure-recovery.mmd) |
+
+**三段式架构**（依赖只能自上而下）：
 
 ```
-INIT → REASON(LLM 推理) → CAP(预算/状态)
-                                │
-                    ┌───────────┼───────────────┐
-                    ▼           ▼               ▼
-                EndTurn     ToolUse         预算耗尽
-                    │           │               │
-                Completed   DISPATCH         BudgetExhausted
-                              (并行只读/串行有状态)
-                                │
-                            FEEDBACK ↺ 回到 REASON
+入口层   main.rs / cli/
+应用层   agent / gateway / worker / migration / mcp_server
+共享层   shared（config · schema · models · db · mcp · redis · auth · policy · logger）
 ```
+
+主循环只有一条：`reason → tool → feedback`，直到 `finish`、挂起（HITL）、预算耗尽、用户停止或不可恢复错误。模型、工具、Hook、上下文管理都挂在同一条循环上，不为场景复制编排逻辑。
 
 ---
 
-## 快速开始
+## 截图 / GIF 占位说明
 
-### 前置依赖
+> 本仓库当前**没有**提交运行截图。下面三处是首屏建议补齐的视觉证据，按顺序补即可，不要用设计稿冒充实拍。
 
-- Rust 1.85+（edition 2024）
-- PostgreSQL 14+
-- Redis 6+
-- Deno 1.40+（`run_script` 工具需要）
+| 位置 | 内容 | 采集要求 |
+|---|---|---|
+| `docs/assets/screenshots/chat.png` | 对话工作台：一次包含工具调用与流式回答的完整对话 | 露出左侧会话列表、工具调用卡片、最终回答；隐去真实域名与 API Key |
+| `docs/assets/screenshots/agent-console.png` | Agent / Skill / MCP 管理页 | 展示资源列表与绑定关系，证明「平台」而不只是「聊天」 |
+| `docs/assets/gifs/tool-loop.gif` | 12–20 秒：发送 → 工具卡片出现 → 流式输出 → 产物预览 | 1080p、≤8MB、首帧即对话页；录屏时用固定测试数据 |
 
-### 配置
-
-```bash
-cp src/shared/config/config.example.toml src/shared/config/config.toml
-# 编辑 config.toml，填入数据库、Redis、LLM API Key 等信息
-```
-
-关键配置项：
-
-```toml
-[agent.llm]
-base-url = "https://api.deepseek.com"
-provider = "deepseek"          # openai / deepseek / anthropic / gemini / ollama
-api-key = "sk-xxx"
-model = "deepseek-v4-flash"
-
-[agent]
-workspace = "./workspace"      # agent 工作目录
-max-turns = 0                 # 单次循环最大轮次（0 = 无限制）
-max-cost-cny = 5.0             # 单次循环成本上限（元，0 = 无限制）
-```
-
-### 运行
-
-```bash
-# 数据库迁移（首次运行）
-cargo run migration
-
-# 启动 agent（纯内存模式，不连数据库）
-cargo run agent run "你好"
-
-# 启动 agent（持久化模式，关联到已有 conversation）
-cargo run agent run "帮我分析这段代码" --conversation-id 123
-
-# Provider 连通性验证
-cargo run agent demo chat
-
-# 启动全部服务（gateway + worker）
-# 开发态：两个独立终端分别启动（serve 命令已废弃，参见 scripts/deploy.sh 说明）
-cargo run gateway
-cargo run worker
-
-# 生产部署：一键编译 + 装沙箱环境 + 停旧/启新（详见「生产部署」节）
-bash scripts/deploy.sh deploy
-
-# 后台用户管理
-cargo run admin create-superadmin
-```
+配套前端 [fac-ai-panel](https://github.com/Facai200809/fac-ai-panel) 的仓库内已有可用的真实界面截图（模型管理、知识库管理），可作为管理面证据直接引用。
 
 ---
 
-## 生产部署
+## 一条命令跑起来
 
-> **部署形态：当前阶段只建议单机部署。** 项目当前实现偏轻量应用，**暂不考虑分机部署与多实例部署**。单机形态即：一台机器上跑 gateway + worker 两个独立进程，共用 PostgreSQL 单库、Redis 单实例与本地 workspace 目录。分机形态的完整推演与将来转分机的策略见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
-
-`scripts/deploy.sh` 负责生产发布全流程：校验/安装沙箱依赖（Deno、uv、Python venv + 预装白名单库）→ 编译 release → 停旧进程 → 启新进程 → 状态确认。
-
-gateway 与 worker 作为**两个独立进程**由 nohup 托管（`serve` 单进程串行启动已被废弃，参见脚本头部说明），PID 写入 `deploy/run/*.pid`，日志写入 `deploy/logs/*.log`。
+前置：Rust 1.85+、PostgreSQL 14+、Redis 6+、Deno 1.40+。验证内核只需一条命令——纯内存模式不连数据库，LLM 端点由环境变量注入：
 
 ```bash
-bash scripts/deploy.sh deploy      # 全流程
-bash scripts/deploy.sh status      # 查看 gateway/worker 状态
-bash scripts/deploy.sh restart     # 停旧 + 启新
+LLM_BASE_URL=https://api.deepseek.com LLM_PROVIDER=deepseek \
+LLM_API_KEY=sk-xxx LLM_MODEL=deepseek-chat \
+cargo run agent run "用一句话介绍你自己"
 ```
 
-首次部署后请编辑 `deploy/config.toml`（自动基于模板生成，含数据库/Redis/JWT/LLM 密钥），再执行 `restart` 生效。沙箱二进制路径（`deno-path` / `python-path`）由脚本在**每次 start 时幂等补齐**为实际安装位置——缺失则补、仍是模板裸名则改写、已自定义则原样保留（改动前自动备份）；venv 预装白名单库为 `pandas numpy openpyxl python-docx pypdf requests jinja2 matplotlib pillow python-pptx lxml XlsxWriter pydantic`（对应 `run_python_script` 可用的库，`run_skill_script` 的 `.py` 脚本经 `VIRTUAL_ENV` 共用同一 venv）。
+> LLM 资源已数据库化（ADR-033），CLI 模式因此改为从 `LLM_*` 环境变量读取端点，不再读配置文件里的 api-key。
+
+跑完整服务（两个独立进程）：
+
+```bash
+cargo run migration            # 首次建表
+cargo run gateway              # HTTP + SSE
+cargo run worker               # PG 队列消费 + 主循环
+```
+
+生产单机部署：
+
+```bash
+bash scripts/deploy.sh deploy  # 校验/安装沙箱依赖 → 编译 release → 停旧 → 启新 → 状态确认
+```
+
+> 当前只建议**单机双进程**部署（gateway + worker 共用 PG / Redis / workspace）；接入外部平台时再加一个 `open-gateway`。分机与多实例形态已推演但未启用，详见 `DEPLOYMENT.md`。
 
 ---
 
-## 项目结构
+## 实测指标
 
-```
-src/
-├── main.rs                        进程入口
-├── cli/                           clap 命令解析与子命令分发
-│
-├── agent/                         Agent 核心运行时
-│   ├── mod.rs                     对外入口 + AgentCommand 双模式
-│   ├── loop_engine.rs             Master Loop 状态机核心
-│   ├── session.rs                 Session + 上下文 + 预算管理
-│   ├── context/                   上下文管理（压缩 / 温记忆 / 输出截断落盘）
-│   ├── llm/                       LLM 资源装配（provider / model / api-key 数据库化）
-│   ├── external/                  扩展层：mcp/（远程工具装配）+ skill/（行为指令包）+ agentdef/
-│   ├── provider/                  LLM Provider 适配（genai 封装 + SSE 流式）
-│   ├── tool/                      Tool trait + Registry + 内置工具集
-│   │   └── builtin/               15 个内置工具（script/python/data/http/web/memory/control）
-│   ├── hook/                      Hook 引擎（审计 + 死循环检测）
-│   ├── store.rs                   ConversationContext（agent 层持久化）
-│   └── title.rs / cancel.rs / repl.rs   标题生成 / 取消控制 / 交互式 REPL
-│
-├── gateway/                       HTTP 网关（axum + JWT + Swagger + SSE）
-│                                  业务路由：租户/用户/应用密钥/对话/消息/LLM/MCP/Skill/记忆/用量/日志
-├── worker/                        后台任务消费
-├── migration/                     数据库版本化迁移
-│
-└── shared/                        共享层
-    ├── config/                    TOML 配置 + 校验
-    ├── schema/                    纯数据结构（DTO / 分页 / 请求响应体）
-    ├── models/                    sea-orm Entity 定义
-    ├── db/                        数据库连接池 + 泛型 CRUD
-    ├── logger/                    tracing 日志初始化
-    ├── auth/                      JWT + Argon2 密码
-    └── redis/                     Redis 连接池
-```
+> 口径：**代码静态清点**（commit [`f4b3b89`](https://github.com/Facai200809/fac-ai-rs/commit/f4b3b89)，2026-12-21），不是压测或线上数据。每项都给了可复现命令，欢迎抽查。
 
-### 内置工具集
+| 指标 | 数值 | 复现命令 |
+|---|---:|---|
+| Rust 源码行数 | 72,898 | `find src -name '*.rs' \| xargs wc -l \| tail -1` |
+| 内置工具 | 15 | `grep -rn 'fn name(&self)' -A2 src/agent/tool/builtin \| grep -c '"'` |
+| 测试函数 | **1,210**（`#[test]` 886 + `#[tokio::test]` 324） | `grep -rc '#\[test\]\|#\[tokio::test' --include=*.rs src \| awk -F: '{s+=$2} END{print s}'` |
+| 其中依赖活体环境的用例 | 150（`#[ignore]`） | `grep -rn '#\[ignore' --include=*.rs src \| wc -l` |
+| 数据库迁移 | 31 | `ls src/migration/m*_*.rs \| wc -l` |
+| 架构决策记录（ADR） | 67 | `ls decisions/*.md \| grep -v 'README\|TEMPLATE' \| wc -l` |
+| 网关业务 handler 域 | 18 | `ls src/gateway/handler/business \| grep -v '^mod.rs$' \| wc -l` |
 
-| 工具 | 模块 | 只读 | 终止 | 说明 |
-|------|------|:----:|:----:|------|
-| `run_script_by_deno` | script | | | Deno 沙箱执行 LLM 生成代码 |
-| `run_python_script` | python | | | uv venv 沙箱执行 Python（白名单库 + setrlimit） |
-| `read_file` | data | ✓ | | 读取工作区文件（路径安全检查 + 按行分页） |
-| `write_file` | data | | | 写入工作区文件（仅限 md/json/html/ts/tsx/svg） |
-| `edit_file` | data | | | 编辑工作区文件 |
-| `ls_dir` | data | ✓ | | 列出目录结构 |
-| `delete_file` | data | | | 删除工作区文件/目录（目录需 recursive=true；workspace 根与 .agents 禁删） |
-| `http_request` | http | | | 受限 HTTP 调用（域名白名单） |
-| `web_structure` | search | ✓ | | 网页结构提取 |
-| `web_fetch` | search | ✓ | | 网页内容抓取 |
-| `web_search` | search | ✓ | | 元搜索引擎搜索（自托管 SearXNG，可选） |
-| `memory_read` | memory | ✓ | | 读取持久记忆 |
-| `memory_write` | memory | | | 写入持久记忆 |
-| `finish` | control | | ✓ | 正常结束循环 |
-| `ask_user` | control | | ✓ | 暂停循环等待用户输入 |
+**已修正**：旧版 README 写「261 个单元测试」，与当前代码不符；按上面的口径应为 **1,210 个测试函数**（其中 150 个需活体 PostgreSQL / Redis，默认 `#[ignore]`）。本仓库未在 CI 中执行全量测试，故不宣称通过率。
 
 ---
 
-## 开发指南
-
-### 构建
-
-```bash
-cargo build          # 编译
-cargo check --tests  # 含测试的编译检查
-cargo test           # 运行全部测试（261 个单元测试；集成冒烟用例默认 #[ignore]，需活体数据库）
-```
-
-### 代码自检
-
-项目内置自动化自检脚本，覆盖依赖方向红线、错误处理规范、Entity 约定、测试归口、行为契约同步：
-
-```bash
-bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh          # 增量检查
-bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --all    # 全量检查
-bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh --fast   # 跳过编译，仅静态检查
-```
-
-### 质量门禁（本地强制）
-
-仓库内置 pre-commit hook（`.githooks/pre-commit`），涉及 `src/**/*.rs` 或 `.agents/` 变更时自动运行 `selfcheck.sh --fast`，红线 FAIL 会拦截提交。启用方式（仓库内共享，只需配置一次）：
-
-```bash
-git config core.hooksPath .githooks
-```
-
-说明：
-- WARN 不阻塞提交（与自检语义一致，需人工确认）；`git commit --no-verify` 可绕过 hook，但 gitee CI 流水线（需在 gitee 平台开通后配置，监听 main 分支 push）是最终防线，建议补齐。
-- 完整自检（含 `cargo check`）请在提交前另行运行：`bash .agents/skills/facai-selfcheck/scripts/selfcheck.sh`
-
-### 技术栈
+## 技术栈
 
 | 领域 | 技术 |
-|------|------|
+|---|---|
 | 语言 | Rust 2024 edition |
-| Web 框架 | axum 0.8 + tower-http |
-| OpenAPI | utoipa + swagger-ui |
-| 数据库 | sea-orm 2.0 + PostgreSQL |
-| 缓存 | redis + deadpool-redis |
-| LLM | genai 0.6（统一多 provider API） |
-| 脚本沙箱 | Deno（V8 隔离 + 依赖白名单） |
-| 认证 | jsonwebtoken + argon2 |
-| 日志 | tracing + tracing-subscriber + tracing-appender |
+| Web | axum 0.8 + tower-http + utoipa / Swagger UI |
+| 数据 | sea-orm 2.0 + PostgreSQL；Redis（deadpool-redis） |
+| LLM | genai 0.6（OpenAI / DeepSeek / Anthropic / Gemini / Ollama） |
+| 脚本沙箱 | Deno（V8 隔离）+ uv venv Python（白名单库 + setrlimit） |
+| 认证 | JWT（jsonwebtoken）+ Argon2 |
 
 ---
 
-## 文档索引
+## 文档
 
 | 文档 | 内容 |
-|------|------|
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | 架构边界与依赖红线 |
-| [DEPLOYMENT.md](./DEPLOYMENT.md) | 部署形态策略（当前只建议单机部署；含分机策略备查） |
-| [spec/](./spec/) | 行为契约（API / 数据库 / 认证 / 迁移） |
-| [docs/design/](./docs/design/) | 方案决策与调研对比 |
-| [docs/plans/01-master-loop/](./docs/plans/01-master-loop/) | Master Loop 实现计划（9 步拆解） |
+|---|---|
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | 分层边界与依赖红线 |
+| [DEPLOYMENT.md](./DEPLOYMENT.md) | 部署形态与分机策略推演 |
+| [spec/](./spec/) | 行为契约（API / 数据库 / 认证 / 迁移 / Agent） |
+| [decisions/](./decisions/) | 67 篇 ADR，记录「为什么这么做」 |
+| [docs/plans/](./docs/plans/) | 分步实现计划 |
 
 ---
 
-## 路线图
+<a id="english"></a>
+## English
 
-- [x] Master Loop 内核（LoopEngine + Session + Provider + Hook）
-- [x] 内置工具集（script / python / data / http / web / memory / control，15 个）
-- [x] CLI 双模式（内存 / 持久化）
-- [x] HTTP Gateway + JWT 认证 + Swagger UI
-- [x] 流式输出（Provider 层 SSE → 网关 → 前端）
-- [x] MCP Client 接入（动态装配远程工具，密钥加密落库）
-- [x] Skill 系统（可插拔行为指令包 + 脚本沙箱，热激活）
-- [x] 多租户 + 用量计费（LLM 资源数据库化 + RSA 密钥分离 + 可配置定价）
-- [ ] A2A 协议支持（外部 Agent 注册 / 发现 / 互操作）
-- [ ] 多 Agent 编排（Orchestrator 持有多个 LoopEngine）
+### What it is
+
+FacAI is a **multi-tenant agent platform written in Rust**, built around a single Claude Code-style master loop: `reason → tool → feedback`, with budget guardrails, hook interception, MCP / Skill extension layers, HITL suspension and resumption, and per-tenant usage billing.
+
+### The problem
+
+Teams want their own data and tools connected to LLMs, but typical chat wrappers lack hard boundaries on tool execution, crash-safe long-running tasks, tenant-level resource control, and a real extension mechanism. FacAI turns those into platform primitives instead of one-off glue code.
+
+### Architecture
+
+See the runtime data-flow diagram above: the gateway only authenticates, enqueues jobs and bridges SSE; workers independently claim jobs from PostgreSQL and run the loop; Redis Streams carry the current turn's raw AG-UI events; every step is persisted through a single transactional checkpoint.
+
+### Quick start
+
+```bash
+LLM_BASE_URL=https://api.deepseek.com LLM_PROVIDER=deepseek \
+LLM_API_KEY=sk-xxx LLM_MODEL=deepseek-chat \
+cargo run agent run "introduce yourself in one sentence"   # in-memory, no DB
+
+cp src/shared/config/config.example.toml src/shared/config/config.toml
+cargo run migration && cargo run gateway   # full service needs PostgreSQL/Redis
+cargo run worker
+```
+
+### Verified metrics (static snapshot, not a benchmark)
+
+72,898 lines of Rust · 15 built-in tools · **1,210 test functions** (150 `#[ignore]`, need live PostgreSQL/Redis) · 31 migrations · 67 ADRs · commit `f4b3b89`.
+
+> The previous README claimed 261 unit tests; that number no longer matched the code. No pass-rate claim is made because full tests are not run in CI.

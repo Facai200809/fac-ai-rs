@@ -1,0 +1,37 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif","primaryColor":"#eef2ff","primaryTextColor":"#1e293b","primaryBorderColor":"#6366f1","lineColor":"#64748b","secondaryColor":"#f8fafc","tertiaryColor":"#fff7ed"},"flowchart":{"curve":"basis","nodeSpacing":40,"rankSpacing":50}} }%%
+flowchart TB
+    BROWSER["浏览器 / 外部系统"]
+
+    subgraph HOST["单台 Linux 主机（当前唯一建议形态，nohup 托管）"]
+        NGINX["Nginx / 反向代理<br/>TLS 终结 + 静态资源"]
+
+        PANEL["fac-ai-panel<br/>静态构建产物"]
+
+        GW["fac gateway 进程<br/>HTTP + SSE + JWT"]
+        OG["fac open-gateway（可选）<br/>仅接入外部平台时启动<br/>与 gateway/worker 共享<br/>同一 DB · Redis · workspace"]
+        WK["fac worker 进程<br/>PG 队列消费 + LoopEngine"]
+
+        PG[("PostgreSQL<br/>业务库 + 队列 + pgvector")]
+        REDIS[("Redis<br/>事件流 / run 元数据 / 取消标志")]
+        WS[("workspace/<br/>上传 · 产物 · 脚本")]
+
+        DENO["Deno 1.40+"]
+        UV["uv + Python venv<br/>13 个预装白名单库"]
+    end
+
+    LLM["外部 LLM 服务<br/>OpenAI / DeepSeek /<br/>Anthropic / Gemini / Ollama"]
+
+    BROWSER -->|"HTTPS"| NGINX
+    NGINX --> PANEL
+    NGINX -->|"/api"| GW
+    NGINX -->|"/open/v1"| OG
+    GW --> PG
+    GW --> REDIS
+    GW --> WS
+    OG --> PG
+    WK -->|"claim / checkpoint / 用量"| PG
+    WK -->|"事件 / 取消"| REDIS
+    WK -->|"产物"| WS
+    WK --> DENO
+    WK --> UV
+    WK -->|"流式推理"| LLM

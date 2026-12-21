@@ -1,0 +1,27 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif","primaryColor":"#eef2ff","primaryTextColor":"#1e293b","primaryBorderColor":"#6366f1","lineColor":"#64748b","secondaryColor":"#f8fafc","tertiaryColor":"#fff7ed"},"flowchart":{"curve":"basis","nodeSpacing":30,"rankSpacing":40}} }%%
+flowchart TD
+    START(["run 异常 / 中断"]) --> TYPE{"故障类型"}
+
+    TYPE -->|"worker 崩溃<br/>job 卡在 claimed"| STALE["worker 启动时 reset_stale_state<br/>claimed 超 30 分钟 → failed<br/>running 会话 → active"]
+    TYPE -->|"SSE 断连 / 刷新页面"| RESUB["重新订阅 GET /chat/stream"]
+    TYPE -->|"用户点击停止"| CANCEL["写 Redis agent:cancel:{cid}<br/>（TTL 兜底）"]
+    TYPE -->|"LLM 不可恢复错误"| FAIL["push StreamError<br/>checkpoint status=failed<br/>job 标记 failed"]
+    TYPE -->|"成本预算耗尽"| BUDGET["BudgetExhausted<br/>已生成部分文本照常落盘"]
+    TYPE -->|"上下文将超窗口"| COMPACT["LLM 总结压缩<br/>summary + compacted_upto_seq 落库"]
+
+    STALE --> RETRY["前端重新发送<br/>新 job 入队"]
+    RESUB --> RUNNING{"会话是否 running？"}
+    RUNNING -->|"是"| REPLAY["补发 RUN_STARTED<br/>+ 当前 turn 原始事件重放<br/>（Redis Stream 单调游标）"]
+    RUNNING -->|"否"| REST["REST 拉取已落盘历史"]
+    CANCEL --> SAFE["安全点检查<br/>run 入口 / 每轮循环头 / 流式 chunk"]
+    SAFE --> STOPPED["persist_step(status=stopped)<br/>RUN_FINISHED stopReason=stopped<br/>job completed"]
+    COMPACT --> REBUILD["重建上下文：<br/>最新 summary + 其后消息"]
+
+    REPLAY --> UI["前端 AG-UI reducer<br/>无断档续接"]
+    REST --> UI
+    STOPPED --> UI
+    FAIL --> UI
+    BUDGET --> UI
+    RETRY --> UI
+    REBUILD --> NEXT["下一轮循环继续"]
+    NEXT --> UI
